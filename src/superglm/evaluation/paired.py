@@ -29,7 +29,6 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
-from superglm.distributional.shared_noise import refuse_shared
 from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
@@ -262,8 +261,6 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
-    for model in (a, b):
-        refuse_shared(model, "compare()")
     if X is not None and y is not None and np.ndim(y) == 0:
         y = np.full(len(as_eager_frame(X)), y)
     bounded = _reads_bounds(truncation, censored, X, y, sample_weight, (a, b))

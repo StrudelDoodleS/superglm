@@ -23,7 +23,6 @@ from superglm._row_arrays import as_numbers
 from superglm._weight_units import unit_log_likelihood
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import LSSFolds, parts_ratio
-from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributions import prior_weights_in_normalizer
 from superglm.model.base import NoPredictedMeanError, unpriced_rows
 
@@ -1144,7 +1143,6 @@ def cross_validate(
     (Bates, Hastie and Tibshirani, 2024).
     """
     # ── Validation ────────────────────────────────────────────────
-    refuse_shared(model, "cross_validate()")
     folds = fold_adapter(model)
     if not hasattr(cv, "split") or not callable(cv.split):
         raise TypeError("cv must be a splitter object with a .split() method")

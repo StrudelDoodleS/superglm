@@ -1993,7 +1993,9 @@ def _stacked_columns(frames, template) -> tuple[list[str], dict[str, str]]:
     """
     # A SuperLSS view names its columns; a SuperGLM reads its declared features.
     names = list(
-        template.data_columns()
+        dict.fromkeys(
+            [*template.data_columns(), *fold_adapter(template.lss).read_columns(frames[0])]
+        )
         if isinstance(template, LSSModelView)
         else _fingerprint_columns(template, frames[0])
     )

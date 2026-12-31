@@ -2399,13 +2399,14 @@ def _check_signature(fit) -> tuple[Any, ...]:
     edit keeps the fit's covariance; a refit in place may keep the coefficients and move the
     covariance. Two fits can hold the same arrays and read other designs, so a cache entry is
     read only for the fit object it was computed from."""
+    from superglm.distributional.link_predictors import _drawn_covariance
     from superglm.distributional.splice_law import SplicedFit
 
     if isinstance(fit, SplicedFit):
         # Each piece's fit, revision and coefficients; a hand edit keeps every covariance.
         return fit.signature()
     coefficients = np.asarray(fit.coefficients, dtype=np.float64)
-    covariance = np.ascontiguousarray(fit.inference.covariance, np.float64)
+    covariance = np.ascontiguousarray(_drawn_covariance(fit), np.float64)
     digest = hashlib.blake2b(covariance.tobytes(), digest_size=16).hexdigest()
     family = (type(fit.family).__qualname__, repr(fit.family.to_config()))
     return (*family, coefficients.tobytes(), covariance.shape, digest)

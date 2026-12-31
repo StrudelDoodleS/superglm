@@ -156,14 +156,3 @@ def shared_of(fitted: Any, covariance: Any = "fixed") -> JointNoise | None:
     if not isinstance(covariance, str):
         return None
     return getattr(getattr(fitted, "fit_state", None), "shared_noise", None)
-
-
-def refuse_shared(model: Any, what: str) -> None:
-    """NEON: Raise ``NotImplementedError`` where a ``SuperLSS`` was made with ``cluster=`` and ``what``
-    does not read it yet, rather than show numbers for rows that share nothing."""
-    column = getattr(model, "_cluster", None)
-    if column is not None and hasattr(model, "_weight_contract"):
-        raise NotImplementedError(
-            f"NEON: {what} does not yet read a SuperLSS with cluster= (cluster={column!r}): its "
-            "errors would be those of rows that share nothing."
-        )

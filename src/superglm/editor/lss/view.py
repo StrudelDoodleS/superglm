@@ -27,7 +27,6 @@ from superglm.distributional.offsets import offset_columns, prediction_offsets
 from superglm.distributional.prediction_design import _required_columns, _term_indices
 from superglm.distributional.response import require_scalar_response
 from superglm.distributional.revision import ShapeRepairedWarning
-from superglm.distributional.shared_noise import refuse_shared
 from superglm.distributional.terms import (
     _coefficient_columns,
     _compiled_predictor,
@@ -212,6 +211,7 @@ def _same_read_columns(lss: SuperLSS, frame: EagerFrame, positions: NDArray[np.i
         (
             *_required_columns(fitted.compiled_predictors),
             *offset_columns(fitted.fit_state.predictor_templates),
+            *(() if lss._cluster is None else (lss._cluster,)),
         )
     )
     return all(
@@ -275,7 +275,6 @@ class LSSModelView:
         splits: Mapping[str, Any] | None = None,
     ) -> None:
         fitted = lss._require_fitted()
-        refuse_shared(lss, "the editor")
         require_scalar_response(lss.family, "editor")
         self.lss = lss
         # The session's splits, shared, not copied (``share_splits``): their "train" split gives

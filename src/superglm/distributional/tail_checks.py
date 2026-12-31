@@ -402,7 +402,7 @@ def shape_likelihood(
         or ``scale_points`` is below 2.
     """
     warn_experimental("shape_likelihood")
-    z = _normal_quantile(level)
+    _normal_quantile(level)  # Checks it.
     u = _one_threshold(threshold)
     if min(points, scale_points) < 2:
         raise ValueError("points and scale_points must each be 2 or more.")
@@ -483,7 +483,7 @@ def shape_likelihood(
         model, "fit", pd.DataFrame(index=rows), excess, counts, None, rows, {}
     )
     _reemit(foreign)
-    fit = _estimates(model, u, z, None)
+    fit = _estimates(model, u, level, None)
     wald = {
         "shape": fit["shape"],
         "lower": fit["shape_lower"],

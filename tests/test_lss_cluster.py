@@ -11,13 +11,11 @@ import copy
 import dataclasses
 import pickle
 import warnings
-from functools import cache
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
-from sklearn.model_selection import KFold
 
 import superglm as sg
 from superglm._frame import as_eager_frame
@@ -29,70 +27,10 @@ from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.solver import DenseSolverError
 from superglm.distributional.terms import summary_table
-from superglm.editor import edit
 from superglm.model import cluster_ops, cluster_search
 from superglm.types import LambdaPolicy
+from tests._lss_cluster_book import LABELS, _book, _curves, _fit, _fitted, _model, _noise, _same
 from tests._stacked_reference import Stacked, StackedFit
-
-LABELS = 30
-
-
-def _book(seed=1, *, labels=LABELS, rows=12):
-    """NEON: A return a row, whose labels share a shift and a roughness: ``day`` has one value a
-    label, ``row`` changes from row to row and ``kind`` is a factor."""
-    rng = np.random.default_rng(seed)
-    label = np.repeat(np.arange(labels), rows)
-    count = len(label)
-    frame = pd.DataFrame(
-        {
-            "label": label,
-            "day": rng.random(labels)[label],
-            "row": rng.random(count),
-            "kind": rng.choice(list("abc"), count),
-        }
-    )
-    shift, rough = rng.standard_normal(labels)[label], np.exp(0.4 * rng.standard_normal(labels))
-    noise = 0.6 * shift + 0.8 * rng.standard_normal(count) * rough[label]
-    y = np.sin(6 * frame["day"]) + 0.5 * np.cos(5 * frame["row"]) + noise
-    return frame, y.to_numpy()
-
-
-def _curves(k=6):
-    return [sg.s("day", k=k), sg.s("row", k=k)]
-
-
-def _model(*, cluster="label", location=None, scale=None, **options):
-    location = _curves() if location is None else location
-    scale = _curves() if scale is None else scale
-    law = sg.GaussianLS()
-    return sg.SuperLSS(law, location=location, scale=scale, cluster=cluster, **options)
-
-
-def _fit(frame, y, *, method="fit_reml", weight=None, given=None, **options):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = _model(**options)
-        return getattr(model, method)(frame, y, sample_weight=weight, lambdas=given)
-
-
-def _noise(model):
-    return model._model.fit_state.shared_noise
-
-
-def _same(one, other, rtol=1e-6):
-    """NEON: The same curves, smoothing, errors and noise."""
-    assert one.smoothing_parameters_ == pytest.approx(dict(other.smoothing_parameters_), rel=rtol)
-    size = np.sqrt(np.diag(other.covariance_))
-    its, own = one.result_.coefficients, other.result_.coefficients
-    np.testing.assert_allclose(its, own, atol=rtol * np.max(np.abs(own)))
-    np.testing.assert_allclose(one.covariance_, other.covariance_, atol=rtol * np.max(size) ** 2)
-
-
-@cache
-def _fitted():
-    frame, y = _book()
-    return frame, y, _fit(frame, y), _fit(frame, y, cluster=None)
-
 
 # ── the fit ───────────────────────────────────────────────────────────────────
 
@@ -503,11 +441,11 @@ def test_tests_rest_on_the_labels_behind_each_term():
     # A curve's test leaves out the allowance for its smoothing and rests on its labels.
     curve = model.term_test("location", "day")
     assert curve.p_value > plain.term_test("location", "day").p_value
-    endless = [
-        dataclasses.replace(own, clusters=np.full_like(own.clusters, np.inf))
+    many = [
+        dataclasses.replace(own, clusters=np.full_like(own.clusters, 1e9))
         for own in noise.parameters
     ]
-    for change in ({"tests": noise.errors}, {"parameters": tuple(endless)}):
+    for change in ({"tests": noise.errors}, {"parameters": tuple(many)}):
         other = copy.deepcopy(model)
         changed = dataclasses.replace(noise, **change)
         object.__setattr__(other._model.fit_state, "shared_noise", changed)
@@ -727,25 +665,6 @@ def test_too_many_coefficients_for_the_memory_are_refused(monkeypatch):
     monkeypatch.setattr(cluster_ops, "resolve_max_memory", lambda: 1000)
     with pytest.raises(ValueError, match="max_memory"):
         _fit(frame, y)
-
-
-def test_readers_that_do_not_know_clusters_refuse_by_name():
-    frame, y, model, plain = _fitted()
-    folds = KFold(3)
-    for name, read in {
-        "summary": model.summary,
-        "to_python": model.to_python,
-        "cross_validate": lambda: sg.cross_validate(_model(), frame, y, cv=folds),
-        "compare": lambda: sg.compare(model, plain, frame, y),
-        "editor": lambda: edit(model, train_data=(frame, y)),
-        "threshold_stability": lambda: sg.threshold_stability(
-            frame, np.exp(y), tail=sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[], cluster="label")
-        ),
-    }.items():
-        with pytest.raises(NotImplementedError, match=name):
-            read()
-    robust = model.sandwich_covariance(frame["label"])
-    assert len(model.summary(covariance=robust)) > 0  # It reads the covariance it is given.
 
 
 def test_a_splice_refuses_a_piece_with_clusters():

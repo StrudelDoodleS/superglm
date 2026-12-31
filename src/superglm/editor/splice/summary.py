@@ -156,12 +156,7 @@ def shape_limit(
 
 
 def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
-    from superglm.distributional.thresholds import (
-        _Book,
-        _estimates,
-        _is_one_number,
-        _normal_quantile,
-    )
+    from superglm.distributional.thresholds import _Book, _estimates, _is_one_number
 
     tail = state.tail
     shape = next(predictor for predictor in tail._predictors if predictor.name == "shape")
@@ -185,7 +180,7 @@ def _read_tail_shape(view: SpliceModelView, state: Any) -> dict[str, Any]:
         book = _Book(
             as_eager_frame(as_eager_frame(train.X).take_rows(rows)), counts[rows], offsets or None
         )
-    fit = _estimates(tail, view.threshold, _normal_quantile(SHAPE_LEVEL), book)
+    fit = _estimates(tail, view.threshold, SHAPE_LEVEL, book)
     fitted_shape = next(p for p in tail.predictors_ if p.name == "shape")
     varies = [*map(str, fitted_shape.features), *map(str, fitted_shape.interaction_specs)]
     limit, banded = shape_limit(
