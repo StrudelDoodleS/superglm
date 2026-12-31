@@ -108,12 +108,11 @@ def record_separated_slopes(
     findings: list[SeparatedTerm] = []
     for item in found:
         if item.place is None:
-            names = {name for terms in item.terms for name in terms}
-            curve = specs.get(next(iter(names))) if len(names) == 1 else None
-            if curve is None or isinstance(curve, Numeric):
+            name, *more = dict.fromkeys(name for terms in item.terms for name in terms)
+            if more or isinstance(specs.get(name), Numeric | None):
                 findings += _number_findings(item, specs, interaction_specs, known, frame)
             else:
-                findings += _record_ends(item, *names, curve, frame)
+                findings += _record_ends(item, name, specs[name], frame)
             continue
         for term in {name for terms in item.terms for name in terms}:
             spec = interaction_specs[term]
@@ -388,8 +387,8 @@ def release_hand_set(groups, name, spec, values: NDArray, levels: Collection[str
         )
     if isinstance(spec, OrderedCategorical):
         values = read_at(spec, [level for level in spec._ordered_levels if settled(level)])
-    ways, moved = _own_ways(groups, name, spec, values) if len(values) else ([], None)
-    if ways:
+    if len(values) and getattr(spec, "_separated_sets_at_fit", ()):
+        ways, moved = _own_ways(groups, name, spec, values)
         gone = [its for its, by in zip(ways, moved.any(axis=0), strict=True) if by]
         spec._separated_sets_at_fit = tuple(
             its for its in spec._separated_sets_at_fit if its not in gone

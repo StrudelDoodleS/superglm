@@ -1514,7 +1514,10 @@ def rule_rows(groups: Sequence, width: int) -> Any:
         if g.constraints is None:
             continue
         parts = [(g.name, g.constraints.A), *g.constraints.linked]
-        cells = [(first[name], part, *np.nonzero(part)) for name, part in parts]
+        cells = [
+            (first[name], part, *np.divmod(np.flatnonzero(part != 0.0), part.shape[1]))
+            for name, part in parts
+        ]
         row = np.concatenate([rows for *_, rows, _ in cells])
         column = np.concatenate([start + columns for start, _, _, columns in cells])
         value = np.concatenate([part[rows, columns] for _, part, rows, columns in cells])
@@ -1732,8 +1735,8 @@ def separated_sets(
     for hit in parts:
         every = np.zeros((1 + design.p, hit.shape[1]))
         every[column] = hit
-        held.append(_pinned(every[:, :-1], every[:, -1], list(ways)))
-    held = [found[:2] for found in held if found is not None]
+        if (found := _pinned(every[:, :-1], every[:, -1], list(ways))) is not None:
+            held.append(found[:2])
     if not held:
         return None
     pins = np.concatenate([pinned for pinned, _ in held])
@@ -1781,8 +1784,10 @@ def separated_sets(
 
 def allowed_cells(found: Sequence[SeparatedTerm], runs: NDArray | None) -> list:
     """NEON: ``found`` with the labels alone whose rows run off (``separated_sets``, ``runs_only``)."""
-    left = []
-    for f in found if runs is not None else ():
+    left: list[SeparatedTerm] = []
+    if runs is None:
+        return left
+    for f in found:
         own = [(at, rows) for at, rows in zip(f.labels, f.rows, strict=True) if runs[rows[0]]]
         if own:
             labels, rows = zip(*own)
