@@ -499,6 +499,24 @@ def test_a_short_series_of_overlapping_responses_has_few_degrees_of_freedom(rati
     assert reach == pytest.approx(t.ppf(0.975, exact), rel=0.12) or reach > t.ppf(0.975, exact)
 
 
+def test_a_grouped_ordered_term_is_drawn_with_each_groups_own_count():
+    """The explorer shows one entry a group, and its interval is the one the table gives."""
+    site, x, y = _sites(40)
+    grade = np.where(site < 4, "9", np.tile(["1", "2", "3", "4", "5"], len(site) // 5))
+    groups = sg.collapse_levels(pd.Series(grade), groups={"12": ["1", "2"]})
+    basis = sg.Polynomial(degree=1)
+    ordered = sg.OrderedCategorical(
+        order=list("12345"), specials=["9"], grouping=groups, basis=basis
+    )
+    frame = pd.DataFrame({"site": site, "grade": grade, "x": x})
+    model = _fit(frame, y, [sg.term("grade", ordered), "x"])
+    table = model.term_inference("grade")
+    assert np.unique(np.round(table.interval_df, 6)).size > 1
+    drawn = [trace.customdata for trace in model.plot(engine="plotly").data]
+    upper = np.concatenate([rows for rows in drawn if rows is not None])[:, 2].astype(float)
+    np.testing.assert_allclose(upper, table.ci_upper[[0, 2, 3, 4, 5]], rtol=1e-6)
+
+
 def test_a_mean_far_out_on_a_column_uses_the_sites_that_move_it():
     """A predicted mean's df weights a numeric slope's df by its share of the variance."""
     site, _, y = _sites(40)
