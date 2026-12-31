@@ -1061,8 +1061,9 @@ class SuperGLM:
         needed. Saving the model saves the sums, so the next update can start from a file.
 
         The updated model has no training rows, as after ``retain_fit_state=False``: methods that
-        need them ask for a refit. With ``discrete=True`` values are read exactly, not binned.
-        A value outside the first fit's range is read as ``predict`` reads it.
+        need them ask for a refit, and ``free_levels_model_`` is ``None``. With ``discrete=True``
+        values are read exactly, not binned. A value outside the first fit's range is read as
+        ``predict`` reads it.
 
         Parameters
         ----------
@@ -1082,7 +1083,8 @@ class SuperGLM:
             times. It applies to this fit only: the sums are kept unfaded.
         replace : bool, default False
             Put the new rows in place of all rows held for their labels, as for a date whose
-            figures were corrected. Without it a label already held is an error.
+            figures were corrected. New rows of weight zero alone withdraw their label. Without
+            it a label already held is an error.
 
         Returns
         -------
@@ -1929,11 +1931,6 @@ class SuperGLM:
         """
         if self._result is None:
             raise RuntimeError("Model must be fitted before calling design_summary().")
-        if self._dm is None:
-            raise RuntimeError(
-                "retain_fit_state=False discarded the fitted design; refit with "
-                "retain_fit_state=True before calling design_summary()."
-            )
         from superglm.model.design_summary import build_design_summary
 
         return build_design_summary(self)

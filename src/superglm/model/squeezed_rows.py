@@ -44,13 +44,46 @@ def squeeze(
         return rows, response, weights
     whole = np.sqrt(weights)[:, None] * np.column_stack([np.ones(len(rows)), rows, response])
     factor = scipy.linalg.qr(whole, mode="r", overwrite_a=True, check_finite=False)[0][:most]
+    even, w = _evened(factor)
+    return even[:, :-1], even[:, -1], w
+
+
+def _evened(factor: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """NEON: Return rows ``r`` and one weight ``w`` with ``factor``'s sums ``sum w (1, r)' (1, r)``.
+
+    ``factor`` is zero below the first entry of its first column.
+    """
+    most = len(factor)
     # The reflection that takes the first axis to the even direction (1, ..., 1) / sqrt(most).
-    turn = np.full(most, -1.0 / np.sqrt(most))
+    turn = np.full(most, 1.0 / np.sqrt(most))
     turn[0] += 1.0
     turn /= np.linalg.norm(turn)
     factor = factor - 2.0 * np.outer(turn, turn @ factor)
     first = factor[:, 0]
-    return factor[:, 1:-1] / first[:, None], factor[:, -1] / first, first**2
+    return factor[:, 1:] / first[:, None], first**2
+
+
+def level_rows(
+    columns: NDArray[np.float64], weights: NDArray[np.float64], distinct: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """NEON: Return a few rows, and their weights, with the sums of the real rows of one level.
+
+    ``columns`` is a basis that adds up to one on the level's rows and is zero on all others, held
+    on squeezed rows of all levels. ``distinct`` counts the values the level's rows are at, any
+    number above two as three: rows at one or two values are given back as one or two.
+    """
+    share = weights * columns.sum(axis=1)
+    mass = float(share @ columns.sum(axis=1))
+    middle = share @ columns / mass
+    apart = np.sqrt(weights)[:, None] * (columns - np.outer(columns.sum(axis=1), middle))
+    factor, order = scipy.linalg.qr(apart, mode="r", pivoting=True, check_finite=False)
+    spread = np.zeros((min(len(factor), columns.shape[1]), columns.shape[1]))
+    spread[:, order] = factor[: len(spread)]
+    spread = spread[: distinct - 1] if distinct < 3 else spread
+    factor = np.zeros((1 + len(spread), 1 + columns.shape[1]))
+    factor[0, 0], factor[0, 1:], factor[1:, 1:] = 1.0, middle, spread / np.sqrt(mass)
+    rows, w = _evened(factor)
+    return rows, mass * w
 
 
 @dataclass(frozen=True)
@@ -58,11 +91,12 @@ class SqueezedRows:
     """NEON: Each label's squeezed rows and what they stand for; every array but ``basis`` is a label's.
 
     ``basis``, ``response`` and ``weights`` hold the squeezed rows, label after label, and
-    ``sizes`` how many each label has. ``given`` counts the real rows and ``counts`` those with a
-    positive weight. ``plain`` and ``heavy`` are sums over the latter of the raw and the averaged
-    columns, unweighted and weighted. ``logs`` sums the log weights. ``ends`` holds, for each
-    column a prediction reads as a two-valued number, its lowest and highest value, and ``between``
-    whether a value lies between them. ``changed`` says whether a weight differs from one.
+    ``sizes`` how many each label has. ``given`` counts the real rows, and then those of weight zero
+    at each raw column that marks a level; ``counts`` counts those with a positive weight. ``plain`` and ``heavy`` are sums over the latter of the raw and the averaged
+    columns, unweighted and weighted. ``mass`` and ``logs`` sum the weights and their logarithms. ``ends`` holds the lowest and
+    the highest value of each column whose values are counted, blank where no row counts, and
+    ``between`` whether a value lies between them. ``changed`` says whether a weight differs from
+    one, a weight of zero included, and ``shifted`` whether the rows came with an offset.
     """
 
     labels: pd.Index
@@ -70,14 +104,16 @@ class SqueezedRows:
     response: NDArray[np.float64]
     weights: NDArray[np.float64]
     sizes: NDArray[np.intp]
-    given: NDArray[np.intp]
+    given: NDArray[np.float64]
     counts: NDArray[np.intp]
     plain: NDArray[np.float64]
     heavy: NDArray[np.float64]
+    mass: NDArray[np.float64]
     logs: NDArray[np.float64]
     ends: NDArray[np.float64]
     between: NDArray[np.bool_]
     changed: NDArray[np.bool_]
+    shifted: NDArray[np.bool_]
 
     @property
     def label_of(self) -> NDArray[np.intp]:
@@ -98,6 +134,12 @@ class SqueezedRows:
             weights=self.weights[rows],
             **found,
         )
+
+    def distinct(self, j: int) -> int:
+        """NEON: Return how many values column ``j`` of ``ends`` takes, any number above two as 3."""
+        ends = self.ends[:, j]
+        values = np.unique(ends[~np.isnan(ends)])
+        return 3 if self.between[:, j].any() else min(len(values), 3)
 
     def joined(self, more: SqueezedRows) -> SqueezedRows:
         """NEON: Return these labels and ``more``, in order; a label in both keeps all its rows."""
@@ -132,10 +174,10 @@ def _merged(whole: SqueezedRows, codes: NDArray, labels: pd.Index) -> SqueezedRo
     basis, response, weights, sizes = by_label(whole.basis, whole.response, whole.weights, rows)
     summed = {
         name: np.add.reduceat(getattr(whole, name), starts, axis=0)
-        for name in ("given", "counts", "plain", "heavy", "logs")
+        for name in ("given", "counts", "plain", "heavy", "mass", "logs")
     }
-    low = np.minimum.reduceat(whole.ends[:, :, 0], starts, axis=0)
-    high = np.maximum.reduceat(whole.ends[:, :, 1], starts, axis=0)
+    low = np.fmin.reduceat(whole.ends[:, :, 0], starts, axis=0)
+    high = np.fmax.reduceat(whole.ends[:, :, 1], starts, axis=0)
     inner = (whole.ends > low[codes][:, :, None]) & (whole.ends < high[codes][:, :, None])
     return SqueezedRows(
         labels,
@@ -147,6 +189,7 @@ def _merged(whole: SqueezedRows, codes: NDArray, labels: pd.Index) -> SqueezedRo
         ends=np.stack([low, high], axis=2),
         between=np.logical_or.reduceat(whole.between | inner.any(axis=2), starts, axis=0),
         changed=np.logical_or.reduceat(whole.changed, starts),
+        shifted=np.logical_or.reduceat(whole.shifted, starts),
     )
 
 
@@ -200,12 +243,12 @@ def summed(
 ) -> SqueezedRows:
     """NEON: Return rows of positive weight, sorted by label (``codes`` into ``labels``), squeezed.
 
-    ``singles`` holds the columns whose two-valued ones are told apart (``SqueezedRows.ends``).
+    ``singles`` holds the columns whose values are counted (``SqueezedRows.ends``).
     """
     present, own = np.unique(codes, return_inverse=True)
     starts = np.flatnonzero(np.diff(own, prepend=-1))
     columns = np.column_stack([basis, averaged])
-    low, high = (each.reduceat(singles, starts, axis=0) for each in (np.minimum, np.maximum))
+    low, high = (each.reduceat(singles, starts, axis=0) for each in (np.fmin, np.fmax))
     inner = (singles > low[own]) & (singles < high[own])
     squeezed, z, w, sizes = by_label(basis, response, weights, own)
     counts = np.bincount(own)
@@ -215,12 +258,14 @@ def summed(
         response=z,
         weights=w,
         sizes=sizes,
-        given=counts,
+        given=np.column_stack([counts, np.zeros((len(counts), basis.shape[1]))]),
         counts=counts,
         plain=np.add.reduceat(columns, starts, axis=0),
         heavy=np.add.reduceat(weights[:, None] * columns, starts, axis=0),
+        mass=np.add.reduceat(weights, starts),
         logs=np.add.reduceat(np.log(weights), starts),
         ends=np.stack([low, high], axis=2),
         between=np.logical_or.reduceat(inner, starts, axis=0),
         changed=np.logical_or.reduceat(weights != 1.0, starts),
+        shifted=np.zeros(len(present), dtype=bool),
     )

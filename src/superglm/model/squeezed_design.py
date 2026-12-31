@@ -10,9 +10,9 @@ Not here: the first fit's layout (``model.squeezed_layout``), the learned maps
 from __future__ import annotations
 
 import copy
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,10 +21,17 @@ from superglm._group_matrix._group_matrix_core import SqueezedLevelsMatrix
 from superglm._group_matrix._group_matrix_discretized import SqueezedLevelCurveMatrix
 from superglm._predictor_compiler import BinnedRows, _term_test_basis
 from superglm.dm_builder import _CARRIED, _process_info
-from superglm.features.interaction import SplineCategorical, TensorInteraction
+from superglm.features.categorical import Categorical
+from superglm.features.interaction import (
+    SplineCategorical,
+    TensorInteraction,
+)
+from superglm.features.missing import has_level
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, DiscretizedSSPGroupMatrix
+from superglm.inference.coef_tables import is_thin
 from superglm.model.learned_terms import (
     Told,
+    columns_left,
     curve_info_of,
     keep_slope_averages,
     learned,
@@ -32,7 +39,7 @@ from superglm.model.learned_terms import (
     tensor_infos,
 )
 from superglm.model.reml_state import update_reml_r_inv
-from superglm.model.squeezed_layout import Layout, told_of
+from superglm.model.squeezed_layout import Block, Layout, told_of
 from superglm.model.squeezed_rows import SqueezedRows, squeeze
 from superglm.types import GroupInfo, GroupSlice
 
@@ -42,10 +49,12 @@ class PreparedRows:
     """NEON: A design on squeezed rows and the terms it was made for, ready for one REML fit.
 
     ``total`` holds the design, response and weights of all labels squeezed together: REML reads
-    no more than their sums, and only the noise shared inside a label needs the labels' own rows.
+    no more than their sums, and only the noise shared inside a label needs the labels' own rows,
+    whose ``columns`` go in the same blocks. ``experience`` is what the coefficient table says of
+    each level: its rows, share of the weight, and whether it is thin.
     """
 
-    design: DesignMatrix
+    columns: Sequence[NDArray[np.float64]]
     groups: list[GroupSlice]
     terms: dict[Hashable, Any]
     interactions: dict[Hashable, Any]
@@ -53,6 +62,7 @@ class PreparedRows:
     response: NDArray[np.float64]
     weights: NDArray[np.float64]
     total: tuple[DesignMatrix, NDArray[np.float64], NDArray[np.float64]]
+    experience: Mapping[str, dict[int, tuple[int, float, bool]]]
 
     def install(self, model) -> tuple[NDArray, NDArray, None]:
         """NEON: Give a fit's private ``model`` the design and its terms; return its rows' vectors."""
@@ -62,7 +72,7 @@ class PreparedRows:
 
         model._distribution = resolve_distribution(configured_family(model))
         model._link = resolve_link(configured_link(model), model._distribution)
-        model._dm, model._groups = self.design, self.groups
+        model._dm, model._groups = self._on_labels(self.total[0]), self.groups
         model._specs, model._feature_order = self.terms, list(self.terms)
         model._interaction_specs, model._interaction_order = (
             self.interactions,
@@ -80,9 +90,14 @@ class PreparedRows:
 
     def end_search(self, model) -> None:
         """NEON: Give ``model`` the labels' own rows back, in the coordinates the search ended in."""
-        ended = zip(self.design.group_matrices, model._dm.group_matrices, strict=True)
-        matrices = [_in_coordinates_of(matrix, other) for matrix, other in ended]
-        model._dm = DesignMatrix(matrices, self.design.n, self.design.p)
+        model._dm = self._on_labels(model._dm)
+
+    def _on_labels(self, total: DesignMatrix) -> DesignMatrix:
+        matrices = [
+            _on_rows(matrix, columns)
+            for matrix, columns in zip(total.group_matrices, self.columns, strict=True)
+        ]
+        return DesignMatrix(matrices, len(self.weights), total.p)
 
     def record_blanks(self, mean: NDArray[np.float64]) -> None:
         """NEON: Record the real blank rows' response and fitted totals (``missing.record_claims``)."""
@@ -95,9 +110,10 @@ class PreparedRows:
 
     def column_means(self, name: Hashable, spec: Any) -> NDArray[np.float64]:
         """NEON: Return the average of a curve's fitted columns over the real rows with a value."""
-        own = self.told[name].average
+        told = self.told[name]
+        own = told.average
         if getattr(spec, "_blank", None) is not None:
-            own = own[:-1] / (1.0 - own[-1])
+            own = own[:-1] / told.averaged[0]
         width = len(spec._R_inv)
         return np.concatenate([own[:width] @ spec._R_inv, own[width:]])
 
@@ -116,92 +132,147 @@ def prepared(
     told = told_of(layout, rows, fade, copies)
     terms: dict[Hashable, Any] = {}
     for name, spec in layout.terms.items():
-        terms[name] = learned(spec, told[name], terms)
+        terms[name] = learned(name, spec, told, terms)
     interactions = {
-        name: learned(spec, told[name], terms) for name, spec in layout.interactions.items()
+        name: learned(name, spec, told, terms) for name, spec in layout.interactions.items()
     }
-    keep_slope_averages(interactions, told)
-    weights = fade[rows.label_of] * rows.weights
-    every = {**terms, **interactions}
-    design, groups = _design(layout, rows, every, told, (rows.basis, weights), lambda2)
+    for number, at in layout.sloped.items():
+        sums = fade @ rows.heavy[:, layout.width + at.start : layout.width + at.stop]
+        keep_slope_averages(layout.lines[number], number, interactions, told, sums)
+    every, weights = {**terms, **interactions}, fade[rows.label_of] * rows.weights
     basis, response, one = squeeze(rows.basis, rows.response, weights)
-    whole = _design(layout, rows, every, told, (basis, one), lambda2)[0]
+    made = [
+        _block(layout, rows, told, every, each, one, lambda2)
+        for each in _parts(layout, every, told, basis)
+    ]
+    ends = np.cumsum([0, *(matrix.shape[1] for matrix, _ in made)])
+    groups = [
+        replace(group, start=int(ends[j]), end=int(ends[j + 1]))
+        for j, (_, group) in enumerate(made)
+    ]
+    design = DesignMatrix([matrix for matrix, _ in made], len(one), int(ends[-1]))
     return PreparedRows(
-        design,
+        [part.columns for part in _parts(layout, every, told, rows.basis)],
         groups,
         terms,
         interactions,
         told,
         rows.response,
         weights,
-        (whole, response, one),
+        (design, response, one),
+        _experience(layout, rows, fade, every, told, copies),
     )
 
 
-def _design(
-    layout: Layout, rows: SqueezedRows, every: Mapping, told: Mapping, on: tuple, lambda2
-) -> tuple[DesignMatrix, list[GroupSlice]]:
-    """NEON: Return the design and groups of learned terms on squeezed ``(basis, weights)``."""
-    basis, weights = on
-    made = [
-        each
-        for name, spec in every.items()
-        for each in _blocks(layout, rows, name, spec, told[name], basis, weights, lambda2)
-    ]
-    matrices = [matrix for matrix, _ in made]
-    ends = np.cumsum([0, *(matrix.shape[1] for matrix in matrices)])
-    groups = [
-        replace(group, start=int(ends[j]), end=int(ends[j + 1]))
-        for j, (_, group) in enumerate(made)
-    ]
-    return DesignMatrix(matrices, len(weights), int(ends[-1])), groups
+class _Part(NamedTuple):
+    """NEON: A block of the first fit on some rows: the columns it keeps, and its place in its term."""
+
+    name: Hashable
+    place: int
+    block: Block
+    columns: NDArray[np.float64]
 
 
-def _in_coordinates_of(matrix: Any, other: Any) -> Any:
-    """NEON: Return ``matrix`` with the smoothing transform of ``other``, the same group's block."""
-    if not isinstance(matrix, DiscretizedSSPGroupMatrix):
-        return matrix
-    found = copy.copy(matrix)
-    found.R_inv, found.R_inv_local = other.R_inv, other.R_inv_local
-    return found
+def _parts(
+    layout: Layout, every: Mapping, told: Mapping[Hashable, Told], basis: NDArray[np.float64]
+) -> Iterator[_Part]:
+    """NEON: Yield each block that still has columns, with them on raw ``basis`` rows."""
+    for name, found in every.items():
+        first = layout.first(name)
+        own, start = own_columns(first, found, told[name], basis[:, layout.at[name]]), 0
+        for place, block in enumerate(layout.blocks[name]):
+            # The groups of a decomposed tensor share its columns.
+            whole = isinstance(first, TensorInteraction)
+            columns = own if whole else own[:, start : start + block.width]
+            columns, start = (
+                columns[:, columns_left(first, found, block.group)],
+                start + block.width,
+            )
+            if columns.shape[1]:
+                yield _Part(name, place, block, columns)
 
 
-def _blocks(layout, rows, name, spec, told, basis, weights, lambda2) -> list[tuple]:
-    """NEON: Return a learned term's group matrices on ``basis`` rows, each with its slice."""
-    own, blocks = own_columns(spec, basis[:, layout.at[name]]), layout.blocks[name]
+def _block(
+    layout: Layout,
+    rows: SqueezedRows,
+    told: Mapping[Hashable, Told],
+    every: Mapping[Hashable, Any],
+    part: _Part,
+    weights: NDArray[np.float64],
+    lambda2: float | Mapping[str, float],
+) -> tuple[Any, GroupSlice]:
+    """NEON: Return the group matrix of a ``part`` on rows of ``weights``, and its slice."""
+    name, place, block, columns = part
+    first, spec, its = layout.first(name), every[name], told[name]
     if isinstance(spec, TensorInteraction):
-        split = any(block.group.subgroup_type == "bilinear" for block in blocks)
-        infos = tensor_infos(spec, split)
-        return [
-            _penalised(info, block.group, own, weights, lambda2)
-            for info, block in zip(infos, blocks, strict=True)
-        ]
-    ends = np.cumsum([0, *(block.width for block in blocks)])
-    found = []
-    for j, block in enumerate(blocks):
-        columns = own[:, ends[j] : ends[j + 1]]
-        if block.kind == "curve":
-            info = curve_info_of(spec, told, block.group, columns, weights)
-            level = isinstance(spec, SplineCategorical)
-            # A row's basis sums to one, and to zero where the row is not the level's.
-            share = float(told.weighted[ends[j] : ends[j + 1]].sum()) if level else None
-            found.append(_penalised(info, block.group, columns, weights, lambda2, share))
-        elif block.kind == "levels" or _two_valued(layout, rows, (name, j)):
-            found.append((SqueezedLevelsMatrix(columns), block.group))
-        elif block.kind == "sparse":
-            whole = np.eye(block.width), np.arange(len(columns))
-            found.append((DiscretizedSSPGroupMatrix(columns, *whole), block.group))
-        else:
-            found.append((DenseGroupMatrix(columns), block.group))
-    return found
+        split = any(each.group.subgroup_type == "bilinear" for each in layout.blocks[name])
+        return _penalised(tensor_infos(spec, split)[place], block.group, columns, weights, lambda2)
+    if block.kind == "curve":
+        info = curve_info_of(first, spec, its, block.group, columns, weights)
+        # A row's basis sums to one, and to zero where the row is not the level's.
+        level = isinstance(spec, SplineCategorical)
+        share = float(weights @ columns.sum(axis=1) / weights.sum()) if level else None
+        return _penalised(info, block.group, columns, weights, lambda2, share)
+    marks = block.kind == "levels" and not _mixes_blanks(spec)
+    kind = (
+        SqueezedLevelsMatrix
+        if marks or _two_valued(layout, rows, its, spec, part)
+        else DenseGroupMatrix
+    )
+    return kind(columns), block.group
 
 
-def _two_valued(layout: Layout, rows: SqueezedRows, block: tuple[Hashable, int]) -> bool:
-    """NEON: Return whether a term's block is one column with at most two values on the real rows."""
-    if block not in layout.singles:
+def _mixes_blanks(spec: Any) -> bool:
+    """NEON: Return whether blank rows read a term's average, so its levels' columns mark them no more."""
+    blank = getattr(spec, "_blank", None)
+    return blank is not None and blank.n_rows > 0 and not blank.fitted
+
+
+def _two_valued(layout: Layout, rows: SqueezedRows, told: Told, found: Any, part: _Part) -> bool:
+    """NEON: Return whether a part is one column with at most two values on the real rows."""
+    first, level = layout.first(part.name), part.block.group.level
+    if part.columns.shape[1] > 1 or part.block.kind != "plain":
         return False
-    j = list(layout.singles).index(block)
-    return not (rows.between[:, j].any() or len(np.unique(rows.ends[:, j])) > 2)
+    if part.name in layout.by_level:
+        # A level's own line is zero on the other levels' rows, which is a value of its own.
+        j = first._non_base.index(found._non_base[0] if level is None else level)
+        j += layout.by_level[part.name].start + 1
+        return rows.distinct(j) + (level is not None or 0.0 not in rows.ends[:, j]) <= 2
+    if (part.name, part.place) not in layout.singles:
+        return False
+    gaps = layout.singles[part.name, part.place][1] >= 0 and told.met[0] < told.total
+    return rows.distinct([*layout.singles].index((part.name, part.place))) + gaps <= 2
+
+
+def _experience(
+    layout: Layout,
+    rows: SqueezedRows,
+    fade: NDArray[np.float64],
+    every: Mapping[Hashable, Any],
+    told: Mapping[Hashable, Told],
+    copies: bool,
+) -> dict[str, dict[int, tuple[int, float, bool]]]:
+    """NEON: Return each level's rows, share of the weight and thinness, by group and column.
+
+    It is what ``inference.coef_tables._level_diagnostics`` reads off the design of real rows.
+    """
+    mass = fade @ rows.mass
+    table = np.stack([rows.plain.sum(axis=0), fade @ rows.plain, fade @ rows.heavy / mass])
+    table = table[:, : layout.width]
+    table[0] += rows.given[:, 1:].sum(axis=0)
+    averaging = [at for name, at in layout.blanks.items() if not has_level(layout.first(name))]
+    table[:, averaging] = 0.0  # A blank row that reads the average is no level's.
+    size, found = mass if copies else fade @ rows.counts, {}
+    for part in _parts(layout, every, told, table):
+        spec = every[part.name]
+        if part.block.kind == "levels" and (
+            isinstance(spec, Categorical) or not _mixes_blanks(spec)
+        ):
+            count, faded, share = part.columns
+            thin = is_thin(share * size if copies else faded, share * size)
+            each = zip(count.astype(int).tolist(), share.tolist(), thin.tolist(), strict=True)
+            found[part.block.group.name] = dict(enumerate(each))
+    return found
 
 
 def _penalised(
@@ -230,3 +301,14 @@ def _penalised(
     for name in (*_CARRIED, "R_inv_local", "term_roots", "structural_ranks", "reparametrize"):
         setattr(level, name, getattr(matrix, name))
     return level, group
+
+
+def _on_rows(matrix: Any, columns: NDArray[np.float64]) -> Any:
+    """NEON: Return a group ``matrix`` with other rows of the same raw columns."""
+    found = copy.copy(matrix)
+    if isinstance(matrix, DenseGroupMatrix):
+        found.M, found.shape = columns, columns.shape
+        return found
+    found.B_unique, found.bin_idx, found.n_bins = columns, np.arange(len(columns)), len(columns)
+    found.shape = len(columns), matrix.shape[1]
+    return found

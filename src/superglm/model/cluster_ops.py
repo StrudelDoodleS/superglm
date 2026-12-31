@@ -113,7 +113,25 @@ def read_clusters(model, X, weights: NDArray[np.float64]) -> Clusters | None:
 
     frame = as_eager_frame(X)
     require_cluster_column(frame, column)
-    on = np.asarray(weights) > 0.0
+    codes, labels = read_labels(frame, column, np.asarray(weights) > 0.0)
+    if len(labels) < 2:
+        raise ValueError(
+            f"cluster={column!r} requires at least two different labels among positive-weight rows."
+        )
+    horizon = getattr(model, "_horizon", None) or 1
+    if horizon > 1:
+        require_time_order(column, labels, "horizon=")
+    return Clusters(codes, len(labels), horizon)
+
+
+def read_labels(
+    frame, column: Hashable, on: NDArray[np.bool_]
+) -> tuple[NDArray[np.intp], pd.Index]:
+    """NEON: Return each row's place among the sorted labels of the rows ``on``, -1 off them.
+
+    Raises ``ValueError`` if one of those rows has no label. Labels of the other rows do not count
+    and do not pad runs.
+    """
     found, labels = pd.factorize(frame.column_labels(column)[on], sort=True)
     blank = int(np.count_nonzero(found < 0))
     if blank:
@@ -121,20 +139,21 @@ def read_clusters(model, X, weights: NDArray[np.float64]) -> Clusters | None:
             f"{blank} positive-weight row(s) have a missing label in {column!r} (named by "
             "cluster=); assign each row a label (its own if unrelated to other rows)."
         )
-    # Drop labels with only zero-weight rows so they do not count as labels or pad runs.
     codes = np.full(len(on), -1, dtype=np.intp)
     codes[on] = found
-    if len(labels) < 2:
+    return codes, pd.Index(labels)
+
+
+def require_time_order(column: Hashable, labels, asked: str) -> None:
+    """NEON: Raise ``ValueError`` if sorted ``labels`` are text that is not in time order.
+
+    ``asked`` names the argument that orders them.
+    """
+    if not _in_time_order(labels):
         raise ValueError(
-            f"cluster={column!r} requires at least two different labels among positive-weight rows."
-        )
-    horizon = getattr(model, "_horizon", None) or 1
-    if horizon > 1 and not _in_time_order(labels):
-        raise ValueError(
-            f"horizon= orders the labels of {column!r}, and text values such as {str(labels[0])!r} "
+            f"{asked} orders the labels of {column!r}, and text values such as {str(labels[0])!r} "
             "do not sort in time; convert the column with pandas.to_datetime or use numeric dates."
         )
-    return Clusters(codes, len(labels), horizon)
 
 
 def _in_time_order(labels) -> bool:

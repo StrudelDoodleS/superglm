@@ -95,6 +95,10 @@ _COUNTED = (
     "fixed inputs (smoothing, a family size or power, or terms held in the offset). Running "
     "this script on the same data reproduces the fit with a lower AIC."
 )
+_UPDATED = (
+    "This model was updated: fit_reml on the rows kept places its own knots where none are "
+    "stated, and repeats no last=, half_life= or replace= of the updates."
+)
 _SEARCHED = (
     "This model's standard errors allow for selecting the smoothing with cluster=. This script "
     "fixes the smoothing parameters instead, so running it reproduces the fitted curves but not "
@@ -248,6 +252,8 @@ def _glm(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
             text.head.append(_COUNTED.format(df=df))
         if held and model._reml_result is not None and model._shared_noise is not None:
             text.head.append(_SEARCHED)
+        if getattr(model, "_squeezed_rows", None) is not None:
+            text.head.append(_UPDATED)
     if (beside := model.free_levels_model_) is not None:
         written = [(name, model._specs[c], beside._specs[c]) for c, name in variables.items()]
         arguments["compare_free_levels"] = _compared(written)

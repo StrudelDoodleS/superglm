@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from superglm._frame import as_eager_frame
 from superglm._weight_units import likelihood_scale
 from superglm.model import fit_method, fit_ops
-from superglm.model.cluster_ops import warn_shared_noise
+from superglm.model.cluster_ops import read_labels, require_time_order, warn_shared_noise
 from superglm.model.fit_data_guard import require_unchanged_fit_data
 from superglm.model.fit_state import _install_fit_state, capture_fit_state, configured_lambda2
 from superglm.model.fit_workspace import FitWorkspace
@@ -30,12 +30,13 @@ from superglm.model.squeezed_design import prepared
 from superglm.model.squeezed_layout import Kept, first_rows, replicates
 from superglm.model.squeezed_rows import SqueezedRows
 from superglm.model.update_checks import (
+    alike,
     check_case_weights,
     check_model,
     check_rows,
     check_window,
 )
-from superglm.offset_input import OFFSET, _with_column, model_reads_offset
+from superglm.offset_input import OFFSET, _with_column, model_reads_offset, offset_frame
 from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
     FREQUENCY_WEIGHTS,
@@ -59,18 +60,30 @@ def update(
     """NEON: Refit ``model`` with the new rows added and return it; see ``SuperGLM.update``."""
     check_model(model)
     check_window(model, last, half_life, replace)
-    frame, y, weights, shift = fit_ops._validate_entrypoint_input(
-        model, X, y, sample_weight, offset
-    )
+    frame, y, weights, shift = _validated(model, X, y, sample_weight, offset, bool(replace))
     kept = _rows_so_far(model)
-    more = _new_rows(model, kept, frame, y, weights, shift)
-    rows = kept.rows.without(more.labels) if replace else _refuse_held(model, kept.rows, more)
-    rows = rows.joined(more) if len(rows.labels) else more
+    layout, rows, column = kept.layout, kept.rows, getattr(model, "_cluster", None)
+    codes, labels = _labels(model, frame, weights)
+    if column is not None:
+        held, labels = alike(column, rows.labels, labels)
+        rows = changed(rows, labels=held)
+        rows = rows.without(labels) if replace else _refuse_held(column, rows, labels)
+        for asked, on in (("last=", last), ("half_life=", half_life)):
+            if on is not None:
+                require_time_order(column, rows.labels.append(labels).sort_values(), asked)
+    live = np.flatnonzero(weights > 0.0)
+    if len(live):  # Otherwise the call only withdraws labels.
+        check_rows(layout.terms, layout.interactions, as_eager_frame(frame.take_rows(live)))
+        more = layout.squeezed(frame, y, weights, shift, codes, labels)
+        rows = rows.joined(more) if len(rows.labels) else more
+    elif not len(rows.labels):
+        raise ValueError(
+            "replace=True would withdraw every label kept, which leaves no rows to fit."
+        )
     rows = rows if last is None else rows.latest(int(last))
-    kept = Kept(kept.layout, rows, kept.offset or offset is not None)
     back = np.arange(len(rows.labels))[::-1]
     fade = np.ones(len(back)) if half_life is None else 0.5 ** (back / float(half_life))
-    workspace = _fitted(model, kept, fade)
+    workspace = _fitted(model, Kept(layout, rows), fade)
     candidate = capture_fit_state(workspace, model, revision=model._fit_revision + 1)
     _install_fit_state(model, candidate)
     fit_ops.warn_published_reml_nonconvergence(model)
@@ -81,53 +94,50 @@ def update(
 # ── the rows ──────────────────────────────────────────────────────────────────
 
 
+def _validated(model, X, y, sample_weight, offset, replace: bool) -> tuple:
+    """NEON: Return the new rows as a fit reads them: frame, response, weights and offset."""
+    # A few new rows can share an offset, which a fit of its smooth on them alone refuses.
+    frame = as_eager_frame(offset_frame(model, X, offset))
+    # Weights of zero alone withdraw the labels they come with.
+    withdrawn = replace and sample_weight is not None and not np.any(sample_weight)
+    frame, y, weights, shift = fit_ops._validate_entrypoint_input(
+        model, frame, y, None if withdrawn else sample_weight, offset
+    )
+    if model_weight_semantics(model) == CASE_WEIGHTS:
+        check_case_weights(weights)
+    return frame, y, np.zeros(len(y)) if withdrawn else weights, shift
+
+
 def _rows_so_far(model) -> Kept:
     """NEON: Return the rows ``model`` holds squeezed, read from its fit's own rows the first time."""
     kept = getattr(model, "_squeezed_rows", None)
     if kept is not None:
         return kept
-    y = model._fit_data_guard.y_snapshot
+    y, weights = model._fit_data_guard.y_snapshot, model._fit_weights
     require_unchanged_fit_data(model, model._fit_X_ref, y)
-    offset = np.zeros(len(y)) if model._fit_offset is None else model._fit_offset
     frame = as_eager_frame(model._fit_X_ref)
-    layout, rows = first_rows(model, frame, y, model._fit_weights, offset, _labels(model))
-    return Kept(layout, rows, model._fit_offset is not None)
+    codes, labels = _labels(model, frame, weights)
+    return Kept(*first_rows(model, frame, y, weights, model._fit_offset, codes, labels))
 
 
-def _labels(model):
-    return getattr(model, "_cluster", None)
+def _labels(model, frame, weights) -> tuple[NDArray[np.intp], pd.Index]:
+    """NEON: Return each row's place among the sorted labels of ``cluster=``, or one label for all.
+
+    A row of weight zero may have none, as in a fit, and then has the place -1.
+    """
+    column = getattr(model, "_cluster", None)
+    if column is None:
+        return np.zeros(len(weights), dtype=np.intp), pd.Index([0])
+    blank = np.asarray(pd.isna(frame.column_labels(column)))
+    return read_labels(frame, column, (weights > 0.0) | ~blank)
 
 
-def _new_rows(model, kept: Kept, frame, y, weights, offset) -> SqueezedRows:
-    """NEON: Return the new rows squeezed, or raise where the first fit has no place for one."""
-    if model_weight_semantics(model) == CASE_WEIGHTS:
-        check_case_weights(weights)
-    column, layout = _labels(model), kept.layout
-    if column is not None:
-        blank = int(np.count_nonzero(pd.isna(pd.Series(frame.column_array(column)))))
-        if blank:
-            raise ValueError(
-                f"{blank} new row(s) have a missing label in {column!r} (named by cluster=); "
-                "give each row a label."
-            )
-    live = as_eager_frame(frame.take_rows(np.flatnonzero(weights > 0.0)))
-    check_rows(layout.terms, layout.interactions, live)
-    offset = np.zeros(len(y)) if offset is None else offset
-    more = layout.squeezed(frame, y, weights, offset, column)
-    if column is not None and more.labels.dtype != kept.rows.labels.dtype:
-        raise ValueError(
-            f"X column {column!r} holds {more.labels.dtype} labels and the rows kept hold "
-            f"{kept.rows.labels.dtype}; convert it so that new labels compare with the old ones."
-        )
-    return more
-
-
-def _refuse_held(model, rows: SqueezedRows, more: SqueezedRows) -> SqueezedRows:
-    """NEON: Return ``rows``, or raise if ``more`` has a label they hold already."""
-    held = [] if _labels(model) is None else more.labels[more.labels.isin(rows.labels)]
+def _refuse_held(column, rows: SqueezedRows, labels: pd.Index) -> SqueezedRows:
+    """NEON: Return ``rows``, or raise if ``labels`` has one they hold already."""
+    held = labels[labels.isin(rows.labels)]
     if len(held):
         raise ValueError(
-            f"{len(held)} label(s) of {_labels(model)!r} are already in the fit (such as "
+            f"{len(held)} label(s) of {column!r} are already in the fit (such as "
             f"{held[0]!r}), so their rows would count twice; leave them out, or pass replace=True "
             "to put the new rows in place of all rows held for those labels."
         )
@@ -139,9 +149,11 @@ def _refuse_held(model, rows: SqueezedRows, more: SqueezedRows) -> SqueezedRows:
 
 def _fitted(model, kept: Kept, fade: NDArray[np.float64]) -> FitWorkspace:
     """NEON: Return a workspace holding the REML fit on the rows ``kept``, ready to publish."""
-    rows, copies = kept.rows, replicates(model)
-    ready = prepared(kept.layout, rows, fade, copies, configured_lambda2(model))
-    frame, z, weights = _stand_in(model, rows), ready.response, ready.weights
+    rows, live = kept.rows, np.flatnonzero(fade > 0.0)  # A fade can fall below float64's range.
+    ready = prepared(
+        kept.layout, rows.taken(live), fade[live], replicates(model), configured_lambda2(model)
+    )
+    frame, z, weights = _stand_in(model, rows.taken(live)), ready.response, ready.weights
     workspace = FitWorkspace.start(
         model,
         mode="fit_reml",
@@ -171,6 +183,7 @@ def _fitted(model, kept: Kept, fade: NDArray[np.float64]) -> FitWorkspace:
     )
     fit_method.annotate(work, arguments=arguments)
     _restore(work, model, kept, fade)
+    work._fit_inference_info["level_experience"] = ready.experience
     return workspace
 
 
@@ -182,8 +195,8 @@ def _stand_in(model, rows: SqueezedRows):
     columns: dict[Any, Any] = {
         name: np.zeros(len(rows.weights)) for name in names if name != OFFSET
     }
-    if _labels(model) is not None:
-        columns[_labels(model)] = rows.labels.take(rows.label_of)
+    if (column := getattr(model, "_cluster", None)) is not None:
+        columns[column] = rows.labels.take(rows.label_of)
     frame = as_eager_frame(pd.DataFrame(columns, index=range(len(rows.weights))))
     if model_reads_offset(model):
         frame = _with_column(frame, np.zeros(len(frame)))
@@ -195,7 +208,8 @@ def _restore(work, model, kept: Kept, fade: NDArray[np.float64]) -> None:
     del work._prepared_rows
     rows, stats = kept.rows, work._fit_stats
     weighted = bool(np.any(rows.changed) or np.any(fade != 1.0))
-    if model_weight_semantics(model) == PRIOR_WEIGHTS:
+    # A fit without spread has no likelihood (``fit_ops._prime_fit_caches``).
+    if model_weight_semantics(model) == PRIOR_WEIGHTS and math.isfinite(stats.log_likelihood):
         # A precision enters the likelihood by its logarithm, which sums cannot carry.
         logs = float(fade @ rows.logs)
         scale, size = likelihood_scale(work._result).phi, float(fade @ rows.counts)
@@ -205,8 +219,8 @@ def _restore(work, model, kept: Kept, fade: NDArray[np.float64]) -> None:
             log_likelihood=level - 0.5 * work._result.deviance / (scale or 1.0),
             null_log_likelihood=level - 0.5 * stats.null_deviance / (scale or 1.0),
         )
-    work._fit_stats = changed(stats, n_obs=int(rows.given.sum()), weighted=weighted)
-    work._fit_used_weights, work._fit_used_offset = weighted, kept.offset
+    work._fit_stats = changed(stats, n_obs=int(rows.given[:, 0].sum()), weighted=weighted)
+    work._fit_used_weights, work._fit_used_offset = weighted, bool(np.any(rows.shifted))
     work._weight_semantics = model_weight_semantics(model)
     work._retain_fit_state = model._retain_fit_state
     work._fit_geometry_guard = None

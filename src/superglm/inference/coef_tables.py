@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping
 from copy import copy
 from dataclasses import dataclass
 from functools import cache, partial
@@ -99,6 +99,11 @@ def _thin_levels(
     rows = np.bincount(codes, weights=counted, minlength=n_levels + 1)[:n_levels]
     weight = np.bincount(codes, weights=weights, minlength=n_levels + 1)[:n_levels]
     rows_of_average_weight = weight * (np.sum(counted) / max(float(np.sum(weights)), 1e-300))
+    return is_thin(rows, rows_of_average_weight)
+
+
+def is_thin(rows: NDArray, rows_of_average_weight: NDArray) -> NDArray[np.bool_]:
+    """NEON: Return which levels are thin, given their rows and their weight in average rows."""
     return (rows < _THIN_LEVEL_ROWS) & (rows_of_average_weight < _THIN_LEVEL_ROWS)
 
 
@@ -417,6 +422,7 @@ class _CoefTable:
     information_underflowed: bool | None
     intercept_centre: NDArray | None
     shared_noise: SharedNoise | None
+    level_experience: Mapping[str, dict[int, tuple[int, float, bool]]] | None
 
     def __post_init__(self) -> None:
         from superglm.model.separated_levels import separated_coefficients
@@ -460,7 +466,7 @@ class _CoefTable:
             self.interaction_specs,
             held=getattr(result, "held_directions", None),
         )
-        self.level_diag = _level_diagnostics(
+        self.level_diag = self.level_experience or _level_diagnostics(
             self.groups, self.group_matrices, self.specs, self.sample_weights, self.weight_semantics
         )
         self.repaired = self.monotone_repairs or {}
@@ -1698,6 +1704,7 @@ def build_coef_rows(
     information_underflowed: bool | None = None,
     intercept_centre: NDArray | None = None,
     shared_noise: SharedNoise | None = None,
+    level_experience: Mapping[str, dict[int, tuple[int, float, bool]]] | None = None,
 ) -> list[_CoefRow]:
     """Build coefficient table rows for summary output.
 
@@ -1741,6 +1748,8 @@ def build_coef_rows(
     shared_noise : the fit's ``SharedNoise`` when ``cluster=`` was set and ``XtWX_inv_aug``
         holds its printed covariance. Curve tests use its ``tests`` matrix, and all tests and
         intervals use the equal-cluster degrees of freedom behind their coefficients.
+    level_experience : NEON: each level's rows, share of the weight and thinness by group and
+        column, for a fit on sums of rows; read from ``group_matrices`` when omitted.
     """
     # The arguments are the table's inputs, field for field.
     return _CoefTable(**locals()).rows()

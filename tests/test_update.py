@@ -19,11 +19,21 @@ from superglm import cat, interaction, s, term, ti
 from superglm._frame import as_eager_frame
 from superglm.model import squeezed_rows
 from superglm.model.learned_terms import own_columns
-from superglm.model.squeezed_layout import first_rows
+from superglm.model.squeezed_layout import first_rows, told_of
 from superglm.model.squeezed_rows import joined, squeeze, summed
+from tests._update_reference import (
+    CLOSE,
+    KNOTS,
+    assert_same,
+    curve,
+    number,
+    ordered,
+    pair,
+    poly,
+    slopes,
+)
 
-DATES, SHARES, CLOSE = 36, 25, 1e-6
-KNOTS = {"knots": [0.2, 0.4, 0.6, 0.8], "boundary": (0, 1)}
+DATES, SHARES = 36, 25
 
 
 @pytest.fixture(scope="module")
@@ -53,35 +63,6 @@ def book():
         day=day,
         weights=rng.choice([0.0, 0.5, 1.0, 2.0, 3.0], n),
         offset=0.2 * rng.standard_normal(n),
-    )
-
-
-def curve(column, **options):
-    return s(column, **{**KNOTS, **options})
-
-
-def pair(first, second, *rest):
-    return [first, second, interaction(first, second), *rest]
-
-
-def slopes(first, number, *others):
-    """Everything given, and the number's slope along or beside each of the others."""
-    every = [first, *others]
-    return [first, number, *others, *(interaction(each, number) for each in every)]
-
-
-def poly(column, degree, **options):
-    return term(column, sg.Polynomial(degree, **options))
-
-
-def number(column, **options):
-    return term(column, sg.Numeric(**options))
-
-
-def ordered(*specials, column="o", **options):
-    order = ["lo", "mid", "hi", "top"]
-    return term(
-        column, sg.OrderedCategorical(order=order, base="mid", specials=[*specials], **options)
     )
 
 
@@ -155,49 +136,6 @@ def updated(kind, book, cuts=(12, 24), weighted=True, window=None, **options):
     return found
 
 
-def table(found):
-    """Every row of the coefficient table: value, error, p-values and degrees of freedom."""
-    names = ("coef", "se", "p", "wald_p", "wald_chi2", "edf", "ref_df")
-    rows = [[getattr(row, name, None) for name in names] for row in found.summary()._coef_rows]
-    return np.array(rows, dtype=np.float64)
-
-
-def assert_same(found, expected, at, offset=None):
-    """Assert that everything a user reads of two fits agrees, in standard errors or relative."""
-    read = {} if offset is None else {"offset": offset}
-    mean, error = expected.predict_link(at, se_fit=True, **read)
-    its_mean, its_error = found.predict_link(at, se_fit=True, **read)
-    assert np.max(np.abs(its_mean - mean) / error) < CLOSE
-    np.testing.assert_allclose(its_error, error, rtol=CLOSE)
-    intervals = [each.mean_interval(at, **read).to_numpy(float) for each in (found, expected)]
-    assert np.max(np.abs(intervals[0] - intervals[1])[:, :3] / error[:, None]) < CLOSE
-    np.testing.assert_allclose(table(found), table(expected), rtol=CLOSE, atol=1e-9)
-    for name in dict.fromkeys(group.feature_name for group in expected._groups):
-        assert_same_curve(found.term_inference(name), expected.term_inference(name))
-    relativities = found.relativities()
-    for name, frame in expected.relativities().items():
-        pd.testing.assert_frame_equal(relativities[name], frame, rtol=CLOSE, atol=CLOSE)
-    for name in ("phi", "effective_df", "deviance"):
-        assert getattr(found.result, name) == pytest.approx(getattr(expected.result, name), CLOSE)
-    ours, theirs = found._fit_stats, expected._fit_stats
-    for name in ("log_likelihood", "null_log_likelihood", "explained_deviance", "n_obs"):
-        assert getattr(ours, name) == pytest.approx(getattr(theirs, name), CLOSE)
-    shared, its = expected._shared_noise, found._shared_noise
-    assert (shared is None) == (its is None)
-    if shared is not None:
-        assert its.factors == pytest.approx(shared.factors, CLOSE)
-        assert its.carried == pytest.approx(shared.carried, CLOSE)
-
-
-def assert_same_curve(found, expected):
-    """Assert that two terms' curves and bands agree in units of the curve's largest error."""
-    for name in ("log_relativity", "se_log_relativity", "ci_lower", "ci_upper"):
-        ours, theirs = getattr(found, name, None), getattr(expected, name, None)
-        if isinstance(theirs, np.ndarray):
-            size = np.nanmax(np.append(getattr(expected, "se_log_relativity", 1.0), 1e-9))
-            np.testing.assert_allclose(ours, theirs, rtol=CLOSE, atol=CLOSE * size)
-
-
 # ── the sums ──────────────────────────────────────────────────────────────────
 
 
@@ -206,11 +144,15 @@ def test_raw_rows_in_a_fitted_terms_coordinates_are_its_design_blocks(kind, book
     rows = book.weights > 0
     found = fitted(kind, book, rows, weighted=False)
     frame, nothing = as_eager_frame(book.frame[rows]), np.zeros(rows.sum())
-    layout, _ = first_rows(found, frame, book.y[rows], nothing + 1.0, nothing, None)
-    raw = layout.rows_of(frame, np.arange(rows.sum()), nothing)[0]
+    every = np.zeros(rows.sum(), dtype=np.intp), pd.Index([0])
+    layout, kept = first_rows(found, frame, book.y[rows], nothing + 1.0, None, *every)
+    raw, told = (
+        layout.rows_of(frame, np.arange(rows.sum()), nothing)[0],
+        told_of(layout, kept, np.ones(1), False),
+    )
     blocks = dict(zip([g.name for g in found._groups], found._dm.group_matrices, strict=True))
     for name, spec in {**found._specs, **found._interaction_specs}.items():
-        own, start = own_columns(spec, raw[:, layout.at[name]]), 0
+        own, start = own_columns(layout.first(name), spec, told[name], raw[:, layout.at[name]]), 0
         for block in layout.blocks[name]:
             matrix, whole = blocks[block.group.name], isinstance(spec, sg.TensorInteraction)
             columns = own if whole else own[:, start : start + block.width]
@@ -264,7 +206,7 @@ def test_joining_squeezed_rows_is_squeezing_all_of_them():
     whole, both = part(odd | True), joined([part(odd), part(~odd)])
     assert both.labels.tolist() == [10, 20, 30]
     assert both.between.tolist() == [[False, True, True]] * 3
-    for name in ("sizes", "counts", "plain", "heavy", "logs", "ends", "between"):
+    for name in ("sizes", "counts", "plain", "heavy", "mass", "logs", "ends", "between"):
         np.testing.assert_allclose(getattr(both, name), getattr(whole, name))
     for label in range(3):
         on = both.label_of == label
@@ -408,7 +350,11 @@ def test_an_updated_model_reads_like_a_released_fit(book):
     every = np.ones(len(book.y), dtype=bool)
     found = updated("blank average", book, cluster="day")
     expected = fitted("blank average", book, every, cluster="day")
-    assert found.to_python() == expected.to_python()
+    said, code = found.to_python().split("import superglm", 1)
+    assert (
+        "This model was updated" in said
+        and code == expected.to_python().split("import superglm", 1)[1]
+    )
     assert found.reml_diagnostics()["objective"] == pytest.approx(
         expected.reml_diagnostics()["objective"], CLOSE
     )
@@ -416,8 +362,9 @@ def test_an_updated_model_reads_like_a_released_fit(book):
     read = book.frame[::9], book.y[::9]
     ours, theirs = found.metrics(*read), expected.metrics(*read)
     assert (ours.aic, ours.bic) == pytest.approx((theirs.aic, theirs.bic), CLOSE)
-    for reader in (found.design_summary, found.curve_check):
-        with pytest.raises(RuntimeError, match="retain_fit_state"):
+    readers = found.design_summary, found.curve_check, lambda: found.screen_interactions(*read)
+    for reader in readers:
+        with pytest.raises((RuntimeError, ValueError), match=r"^((?!retain_fit).)*update\(\)"):
             reader()
     before = found.__dict__
     found.fit_reml(book.frame, book.y)  # From rows again: the sums are gone.
@@ -447,6 +394,18 @@ def refusals():
     yield "blank label", day, curves(), {}, lambda x: x.assign(day=np.nan), {}, "missing label"
     yield "held label", day, curves(), {}, lambda x: x.assign(day=3), {}, "replace=True"
     yield "other labels", day, curves(), {}, lambda x: x.assign(day="x"), {}, "convert it"
+    yield "text order", day, curves(), {}, lambda x: x.assign(day="x"), {"last": 9}, "convert it"
+    yield "replace as text", day, curves(), {}, None, {"replace": "False"}, "True or False"
+    yield "text infinity", {}, curves(), {}, lambda x: x.assign(a="inf"), {}, "finite"
+    dates = pd.Timestamp("2024-01-01")
+    yield "dates for numbers", {}, curves(), {}, lambda x: x.assign(a=dates), {}, "holds dates"
+    seen = [cat("f", missing="level", unseen="base", **F), "z"]
+    yield "new level, no blank", {}, seen, {}, lambda x: x.assign(f="new"), {}, "no coefficient"
+    never = {"rows": lambda x: x.assign(f=x.f.where(x.f != "x", "u"))}
+    known = [cat("f", missing="level", levels=[*"uvwx"], **F), "z"]
+    yield "level without rows", {}, known, never, None, {}, "no coefficient"
+    gone, blank_c = [curve("c", missing="average"), "z"], lambda x: x.assign(c=np.nan)
+    yield "no value left", day, gone, {}, blank_c, {"last": 4}, "did a join fail"
     yield "blank input", {}, curves(), {}, lambda x: x.assign(a=np.nan), {}, "'a'"
     first_blank = [curve("a", missing="level")]
     yield "first blank", {}, first_blank, {}, lambda x: x.assign(a=np.nan), {}, "no coefficient"
@@ -458,19 +417,8 @@ def refusals():
     by, factor = curve("b"), cat("f", **F)
     part = [by, factor, interaction(by.within(0.2, 1.0), factor)]
     yield "stretch", {}, part, {}, None, {}, "on a stretch"
-    alike = {"rows": lambda x: x.assign(b=np.where(x.f == "x", 0.5, x.b))}
-    yield "unsettled", {}, [by, factor, interaction(by, factor)], alike, None, {}, "did not settle"
     held = [curve("c", missing="level"), number("zb", missing="level")]
     yield "held blank level", {}, held, {}, None, {}, "another column holds"
-    yield (
-        "ordered blanks",
-        {},
-        [ordered(column="ob", missing="average")],
-        {},
-        None,
-        {},
-        "ordered term whose blank",
-    )
     blanks = number("zb", missing="average")
     by_number = [blanks, factor, interaction(blanks, factor)]
     yield "number with blanks", {}, by_number, {}, None, {}, "a parent takes blanks"

@@ -1,8 +1,8 @@
 """NEON: What ``SuperGLM.update`` refuses, before anything about the model is changed.
 
 ``check_model`` refuses a fit whose rows cannot be replaced by sums, ``check_window`` arguments
-that mean nothing without ``cluster=``, and ``check_rows`` new rows the first fit has no column
-or no place for.
+that mean nothing without ``cluster=``, ``alike`` labels that cannot be compared with those held,
+and ``check_rows`` new rows a build would refuse or the first fit has no column for.
 
 Not here: the update itself (``model.update_ops``).
 """
@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from superglm.distributions import Gaussian
-from superglm.features.categorical import Categorical, _codes_against
+from superglm.features.categorical import Categorical
 from superglm.features.constraint import declared_rules
 from superglm.features.interaction import (
     CategoricalInteraction,
@@ -28,9 +28,17 @@ from superglm.features.interaction import (
     SplineCategorical,
     SplineNumeric,
     TensorInteraction,
-    _categorical_predict_labels,
 )
-from superglm.features.missing import LEVEL, blank_rows, has_level, reads_average, takes_blanks
+from superglm.features.missing import (
+    LEVEL,
+    blank_rows,
+    check_numbers,
+    has_level,
+    naming_blanks,
+    reads_average,
+    takes_blanks,
+    unrecorded_dates,
+)
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.piecewise import Piecewise
@@ -39,7 +47,7 @@ from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _BUILT_IN_SPLINES
 from superglm.links import IdentityLink
 from superglm.model import fit_method
-from superglm.model.raw_rows import term_inputs
+from superglm.model.raw_rows import places, raw_rows
 from superglm.solvers.dispersion import CASE_WEIGHTS, model_weight_semantics
 
 _TERMS = (*_BUILT_IN_SPLINES, Categorical, Numeric, OrderedCategorical, Piecewise, Polynomial)
@@ -102,20 +110,16 @@ def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
         return "a term with a change point to find"
     if getattr(spec, "_stretch", (None, None)) != (None, None):
         return "an interaction on a stretch"
-    if getattr(spec, "_unseen", None) or getattr(spec, "_levels_out", None):
-        return "an interaction with a level whose rows did not settle its curve"
     blank = getattr(spec, "_blank", None)
     if blank is not None and blank.held_by is not None:
         return "blank rows whose level another column holds"
-    if isinstance(spec, OrderedCategorical) and blank is not None and not has_level(spec):
-        return "an ordered term whose blank rows read its average"
     if isinstance(spec, NumericInteraction | NumericCategorical):
         blanks = [takes_blanks(every[parent]) for parent in spec.parent_names]
         return "an interaction of a number where a parent takes blanks" if any(blanks) else ""
     return ""
 
 
-def check_window(model, last: Any, half_life: Any, replace: bool) -> None:
+def check_window(model, last: Any, half_life: Any, replace: Any) -> None:
     """NEON: Raise if ``last``, ``half_life`` or ``replace`` is invalid or needs ``cluster=``."""
     if last is not None and (isinstance(last, bool) or not isinstance(last, Integral) or last < 1):
         raise ValueError(f"last must be a whole number of labels, at least 1, got {last!r}.")
@@ -123,6 +127,8 @@ def check_window(model, last: Any, half_life: Any, replace: bool) -> None:
         isinstance(half_life, Real) and not isinstance(half_life, bool) and 0 < half_life < np.inf
     ):
         raise ValueError(f"half_life must be a positive number of labels, got {half_life!r}.")
+    if not isinstance(replace, bool | np.bool_):
+        raise ValueError(f"replace must be True or False, got {replace!r}.")
     asked = {"last=": last is not None, "half_life=": half_life is not None, "replace=": replace}
     given = [name for name, on in asked.items() if on]
     if given and getattr(model, "_cluster", None) is None:
@@ -132,8 +138,33 @@ def check_window(model, last: Any, half_life: Any, replace: bool) -> None:
         )
 
 
+def alike(column: Hashable, held: pd.Index, new: pd.Index) -> tuple[pd.Index, pd.Index]:
+    """NEON: Return both sets of labels as one type, or raise if they do not sort together."""
+    both = held.append(new)
+    try:
+        mixed = pd.api.types.infer_dtype(both).startswith("mixed")
+        pd.factorize(both, sort=True)
+    except (TypeError, ValueError):
+        mixed = True
+    if mixed:
+        kinds = [type(labels[0]).__name__ for labels in (new, held)]
+        raise ValueError(
+            f"X column {column!r} holds {kinds[0]} labels and the rows kept hold {kinds[1]}, which "
+            "do not compare; convert it so that new labels compare with the old ones."
+        )
+    return both[: len(held)], both[len(held) :]
+
+
 def check_rows(terms: Mapping, interactions: Mapping, frame) -> None:
-    """NEON: Raise ``ValueError`` if ``frame`` has a level, or a pair of levels, new to the first fit."""
+    """NEON: Raise ``ValueError`` where a build would, or for a level or pair new to the first fit."""
+    designs = [(terms, interactions.values())]
+    for name, _, unit in unrecorded_dates(frame, designs):
+        raise ValueError(
+            f"X column {name!r} holds dates ({unit!r}) and the first fit read numbers from it; "
+            f"convert it to those numbers, or {REFIT}."
+        )
+    with naming_blanks(frame, designs):
+        check_numbers(frame, designs)
     for name, spec in terms.items():
         unseen = _new_levels(spec, frame.column_array(name))
         if unseen:
@@ -150,8 +181,9 @@ def check_rows(terms: Mapping, interactions: Mapping, frame) -> None:
 
 def _new_levels(spec: Any, column) -> list:
     """NEON: Return the levels in ``column`` that ``spec`` has no coefficient or base for."""
-    if takes_blanks(spec) and spec.missing == "level" and not has_level(spec):
-        return ["a blank"] if blank_rows(spec, column).any() else []
+    asked = takes_blanks(spec) and spec.missing == "level" and not has_level(spec)
+    if asked and getattr(spec, "_blank", None) is not None and blank_rows(spec, column).any():
+        return ["a blank"]
     if not isinstance(spec, Categorical | OrderedCategorical):
         return []
     distinct = pd.Series(np.asarray(column, dtype=object)).drop_duplicates().to_numpy()
@@ -172,25 +204,12 @@ def _new_cells(spec: CategoricalInteraction, name: Hashable, terms: Mapping, fra
     never = spec._never_seen()
     if never is None:
         return False
-    first, second = term_inputs(frame, name, spec, terms, np.arange(len(frame)))
-    labels = (
-        _categorical_predict_labels(
-            first,
-            grouping=spec._cat1_grouping,
-            universe=spec._cat1_levels,
-            unseen=spec._cat1_unseen,
-            context=spec.cat1_name,
-        ),
-        _categorical_predict_labels(
-            second,
-            grouping=spec._cat2_grouping,
-            universe=spec._cat2_levels,
-            unseen=spec._cat2_unseen,
-            context=spec.cat2_name,
-        ),
-    )
     one, other = (
-        _codes_against(labels[0], spec._non_base1),
-        _codes_against(labels[1], spec._non_base2),
+        places(raw_rows(terms[parent], [frame.column_array(parent)]))
+        for parent in spec.parent_names
     )
-    return bool(np.any(never[(one + 1) * (len(spec._non_base2) + 1) + other + 1]))
+    # Blank rows that read a factor's average are in no cell.
+    cells = one * (len(spec._non_base2) + 1) + other
+    return bool(
+        np.any(never[cells[(one <= len(spec._non_base1)) & (other <= len(spec._non_base2))]])
+    )
