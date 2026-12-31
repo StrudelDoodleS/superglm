@@ -39,6 +39,12 @@ _OTHER = "\0 any other level"
 
 # What a name in the file may not be: C and C++ keywords, what <math.h> and <stdint.h> declare or
 # define, and the words common compilers and system headers define as macros.
+_MATH = """acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh erf erfc exp exp2 expm1
+    fabs fdim floor fma fmax fmin fmod fpclassify frexp gamma hypot ilogb isfinite isgreater
+    isgreaterequal isinf isless islessequal islessgreater isnan isnormal isunordered j0 j1 jn ldexp
+    lgamma llrint llround log log10 log1p log2 logb lrint lround modf nan nearbyint nextafter
+    nexttoward pow remainder remquo rint round scalbln scalbn scalb signbit signgam significand sin
+    sincos sinh sqrt tan tanh tgamma trunc y0 y1 yn drem finite pow10 exp10 matherr"""
 _RESERVED = frozenset(
     """alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t
     char32_t class co_await co_return co_yield compl complex concept const const_cast consteval
@@ -49,18 +55,23 @@ _RESERVED = frozenset(
     static_assert static_cast struct switch template this thread_local throw true try typedef typeid
     typename typeof typeof_unqual union unsigned using virtual void volatile wchar_t while xor
     xor_eq main std
-    acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh erf erfc exp exp2 expm1 fabs
-    fdim floor fma fmax fmin fmod fpclassify frexp gamma hypot ilogb isfinite isgreater
-    isgreaterequal isinf isless islessequal islessgreater isnan isnormal isunordered j0 j1 jn ldexp
-    lgamma llrint llround log log10 log1p log2 logb lrint lround modf nan nearbyint nextafter
-    nexttoward pow remainder remquo rint round scalbln scalbn scalb signbit signgam significand sin
-    sincos sinh sqrt tan tanh tgamma trunc y0 y1 yn drem finite pow10 exp10 matherr
     double_t float_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t intptr_t
     uintptr_t intmax_t uintmax_t size_t
-    NAN INFINITY HUGE_VAL HUGE HUGE_VALF HUGE_VALL MAXFLOAT DOMAIN SING OVERFLOW UNDERFLOW PLOSS
+    NAN INFINITY HUGE MAXFLOAT DOMAIN SING OVERFLOW UNDERFLOW PLOSS
     TLOSS EDOM ERANGE NULL EOF TRUE FALSE BOOL CONST VOID IN OUT OPTIONAL ERROR I
     linux unix i386 near far small hyper interface min max assert errno stdin stdout stderr""".split()
+) | {f"{name}{end}" for name in _MATH.split() for end in ("", "f", "l")}
+_MACRO = re.compile(
+    r"U?INT(MAX|PTR|(_LEAST|_FAST)?\d+)_(MIN|MAX|C|WIDTH)|(PTRDIFF|SIZE|WCHAR|WINT|SIG_ATOMIC)_M(AX|IN)"
+    r"|FP_[A-Z]\w*|M_(E|(LN|LOG|SQRT|\d)\w+|\w*PI\w*)|HUGE_VAL\w*|MATH_ERR\w*|math_errhandling"
 )
+# An identifier, without the two underscores together that C++ keeps for itself.
+_IDENTIFIER = re.compile("[A-Za-z](_?[A-Za-z0-9])*")
+
+
+def is_free(name: str) -> bool:
+    """NEON: Whether ``name`` is an identifier that means nothing to C, C++ or their headers."""
+    return bool(_IDENTIFIER.fullmatch(name)) and not (name in _RESERVED or _MACRO.fullmatch(name))
 
 
 class Names:
@@ -72,20 +83,21 @@ class Names:
     def __init__(self, function: str) -> None:
         self.function = function
         # Beside C's own words, the variables of the functions that take the user's names.
-        self.taken = {*_RESERVED, function, "eta", "sum", "no_answer"}
+        self.taken = {function, "eta", "sum", "no_answer"}
 
     def of(self, value: Any, before: str = "") -> str:
         """NEON: ``value`` where that is a free identifier, else its letters and digits and a number."""
         text = str(value)
-        if before or not re.fullmatch("[A-Za-z][A-Za-z0-9_]*", text):
+        if before or not _IDENTIFIER.fullmatch(text):
             plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-            text = re.sub("[^A-Za-z0-9]+", "_", plain).strip("_") or "x"
-            text = before + text if before or text[0].isalpha() else f"x{text}"
+            text = re.sub("[^A-Za-z0-9]+", "_", f"{before}_{plain}").strip("_")
+            text = text if text[:1].isalpha() else f"x{text}"
         text = text.upper() if before.isupper() else text
-        name, tries = text[:63], 1
-        while name in self.taken:
+        text = f"x{text}" if _MACRO.fullmatch(text) else text
+        name, tries = text[:63].rstrip("_"), 1
+        while name in self.taken or not is_free(name):
             tries += 1
-            name = f"{text[: 62 - len(str(tries))]}_{tries}"
+            name = f"{text[: 62 - len(str(tries))].rstrip('_')}_{tries}"
         self.taken.add(name)
         return name
 

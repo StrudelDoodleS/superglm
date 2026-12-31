@@ -600,6 +600,14 @@ HOSTILE = [
     "%s %d {braces}",
     "(missing)",
     "missing",
+    "INT32_MAX",
+    "FP_NAN",
+    "M_PI",
+    "SIZE_MAX",
+    "expf",
+    "foo__bar",
+    "last_",
+    "RSI",
 ]
 
 
@@ -608,7 +616,7 @@ HOSTILE = [
 def test_no_column_or_level_can_break_the_file(within, tmp_path):
     """Text from a user's data would end a comment, start a line of C or clash with a word of it."""
     rng = np.random.default_rng(3)
-    X = pd.DataFrame({name: rng.normal(size=N) for name in HOSTILE[:19] if name.strip()})
+    X = pd.DataFrame({name: rng.normal(size=N) for name in HOSTILE if name.strip()})
     X["levels"] = np.resize(HOSTILE, N)
     y = X.iloc[:, 0].to_numpy() + rng.normal(size=N)
     terms = [sg.term(name, sg.Numeric()) for name in X.columns[:-1]] + [sg.cat("levels")]
@@ -619,6 +627,10 @@ def test_no_column_or_level_can_break_the_file(within, tmp_path):
     assert "#error" not in re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     names = re.findall(r"^    (\w+) = \d+,? /\*", text, re.M)
     assert len({name[:63] for name in names}) == len(HOSTILE) == len(names)
+    assert not re.search(
+        r"\b\w*__\w*\b", re.sub(r"/\*.*?\*/|#ifdef __FAST_MATH__", "", text, flags=re.S)
+    )
+    assert "double RSI, " in text  # a name with no meaning in C is kept
     # Each level is found by its number, and each column by its place.
     codes = np.array([sorted(HOSTILE).index(level) for level in X["levels"]])
     got = _call(text, [*X.iloc[:, :-1].to_numpy().T, codes], tmp_path)
@@ -635,8 +647,14 @@ def test_the_header_is_cpp_too_and_two_fit_in_one_file(within, tmp_path):
         text = model.to_c(within=within, name=name)
         assert f"static inline double {name}(double x, int area, double z)" in text
         (tmp_path / f"{name}.h").write_text(text, encoding="ascii")
-    main = '#include "score.h"\n#include "pure_premium.h"\n'
+    numbers = _fit([sg.s("x", k=8)])
+    for name in ("eval", "Eval"):  # alike but for the case; errno.h may define E and capitals
+        text = numbers.to_c(within=within, name=name)
+        assert f"#define SUPERGLM_{name}_H" in text
+        (tmp_path / f"{len(name)}{name}.h").write_text(text, encoding="ascii")
+    main = "".join(f'#include "{each}.h"\n' for each in ("score", "pure_premium", "4eval", "4Eval"))
     main += "double two(double x) { return score(x, SCORE_AREA_EAST, 1.0) + pure_premium(x, 0, 1.0); }\n"
+    main += "double case_counts(double x) { return eval(x) + Eval(x); }\n"
     (tmp_path / "main.cpp").write_text(main, encoding="ascii")
     command = [CXX, "-std=c++11", *STRICT, "-fsyntax-only", "main.cpp"]
     built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
@@ -712,7 +730,8 @@ def test_a_link_of_the_users_own_is_refused_by_name():
 def test_settings_that_cannot_be_met_are_refused():
     """A name that is not C, or an error no table of this kind can keep, would give a broken file."""
     model = _fit([sg.s("x", k=8).jump(at=1.3)])
-    for name in ("2nd", "a-b", "", "double", "exp", "a" * 40, None):
+    wrong = "2nd", "a-b", "", "double", "exp", "a" * 40, None, "expf", "INT32_MAX", "a__b", "score_"
+    for name in wrong:
         with pytest.raises(ValueError, match="name="):
             model.to_c(name=name)
     for within in (0, -1.0, np.nan, np.inf, True, "0.1"):

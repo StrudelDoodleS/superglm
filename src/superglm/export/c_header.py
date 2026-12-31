@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from superglm import links
 from superglm._family_link import pair_of, working_mean_band
-from superglm.export._c_parts import _RESERVED, Input, Names, Part, Parts, parts_of, refuse
+from superglm.export._c_parts import Input, Names, Part, Parts, is_free, parts_of, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.offset_input import OFFSET
 
@@ -125,7 +125,7 @@ def top_text(model: Any, parts: Parts, gap: Sequence[str]) -> str:
     ]
     if parts.offset is not None:
         lines.append(f"  {parts.offset}: NEON: added to the linear predictor, as predict(offset=).")
-    guard = names.of("H", f"{names.function}_".upper())
+    guard = f"SUPERGLM_{names.function}_H"
     text = "/* " + "\n * ".join(lines) + "\n */\n"
     text += f"#ifndef {guard}\n#define {guard}\n\n#include <math.h>\n#include <stdint.h>\n"
     for given in parts.inputs:
@@ -255,13 +255,12 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
 
 def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
     """NEON: The header of ``SuperGLM.to_c``."""
-    if not isinstance(name, str) or not re.fullmatch("[A-Za-z][A-Za-z0-9_]{0,30}", name):
+    if not isinstance(name, str) or len(name) > 31 or not is_free(name):
         raise ValueError(
-            f"NEON: name= must be a C identifier of at most 31 letters, digits and underscores that "
-            f"starts with a letter; got {name!r}"
+            "NEON: name= must be a C identifier of at most 31 letters, digits and single underscores "
+            "that starts with a letter, does not end with an underscore and has no meaning of its "
+            f"own in C; got {name!r}"
         )
-    if name in _RESERVED:
-        raise ValueError(f"NEON: name={name!r} has a meaning of its own in C; choose another")
     if within is not None and not (
         isinstance(within, Real) and not isinstance(within, bool) and 0.0 < within < math.inf
     ):
