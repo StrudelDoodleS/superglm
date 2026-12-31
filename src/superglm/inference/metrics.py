@@ -292,15 +292,16 @@ def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
     )
 
 
-def _face_influence(rows, face, decomposition, data_gram, root: NDArray, W: NDArray):
+def _face_influence(profile: tuple, root: NDArray, W: NDArray):
     """Return :class:`Influence` on an active constraint face for a re-formed face profile.
 
-    Takes ``rows``, ``face``, ``decomposition`` and ``data_gram`` from
+    ``profile`` is ``(rows, face, decomposition, data_gram)`` from
     ``ModelMetrics._reformed_ranks``, with full-coordinate quadratic penalty root ``root``
     (``P'P = S``) and working weights ``W``. Forms the projected penalty ``(PZ)'(PZ)`` and
     calls :func:`influence_on_face` with lazy projected rows from :func:`_centred_rows`.
     Evaluated while re-forming covariance so ``ModelMetrics`` stores no unpicklable closure.
     """
+    rows, face, decomposition, data_gram = profile
     projected = root @ face
     return influence_on_face(
         decomposition,
@@ -1821,7 +1822,7 @@ class ModelMetrics:
                 root,
             )
             if face is None
-            else _face_influence(*self.__dict__["_face_profile"], root(), W)
+            else _face_influence(self.__dict__["_face_profile"], root(), W)
         )
         return inverse, augmented
 

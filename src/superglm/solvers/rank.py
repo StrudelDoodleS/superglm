@@ -333,7 +333,7 @@ def _influence_from_rows(
     2015, Appendix 2; Fasiolo et al. 2020, supplement B). The slope total adds the ``free``
     count to :func:`_shared_total` on ``Q`` instead of summing rounded entries.
     """
-    first = np.count_nonzero(free)
+    first = int(np.count_nonzero(free))
     order = np.r_[np.flatnonzero(free), np.flatnonzero(penalised)]
     rest = np.linalg.qr(rows[:, order], mode="r")[first:, first:]
     orthogonal, triangle = np.linalg.qr(np.vstack((rest, root[:, penalised])))
@@ -431,6 +431,7 @@ def influence_on_basis(
     edf = np.diag(influence).copy()
     edf1 = 2.0 * edf - diagonal_of_square(influence)
     left = decomposition.factor_rhs_left_basis
+    assert left is not None  # retained above
     return Influence(edf, edf1, _shared_total(left / _safe_column_norms(left), rows.shape[0]))
 
 

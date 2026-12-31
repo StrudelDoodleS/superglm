@@ -271,8 +271,9 @@ def _feature_edf(
             )
         else:
             basis = sp.csr_array(face)  # nearly all unit vectors
-            on_face = [basis.T @ part @ basis for part in parts]
-            found = influence_on_face(decomposition, *on_face, face, factor, root, observations)
+            data, penalty = (basis.T @ part @ basis for part in parts)
+            rows = partial(factor, 0)
+            found = influence_on_face(decomposition, data, penalty, face, rows, root, observations)
     if np.all(np.isfinite(found.edf)):
         return found
     hessian = centered.hessian
@@ -296,9 +297,9 @@ def _feature_edf(
     )
     if scaled is None:
         return influence_on_basis(factor(exponent), root(exponent), face)
-    on_face = (np.ldexp(part, -exponent) for part in on_face)
+    data, penalty = (np.ldexp(part, -exponent) for part in (data, penalty))
     rows, root = partial(factor, exponent), partial(root, exponent)
-    return influence_on_face(scaled, *on_face, face, rows, root, observations)
+    return influence_on_face(scaled, data, penalty, face, rows, root, observations)
 
 
 def _retained_rank_info(

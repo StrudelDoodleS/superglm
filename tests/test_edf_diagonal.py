@@ -689,6 +689,7 @@ def test_metrics_on_new_rows_count_a_near_copy_as_the_fit_does():
     np.testing.assert_array_equal(saved.leverage, metrics.leverage)
 
 
+@pytest.mark.pins_behaviour
 def test_a_column_without_data_counts_nothing_beside_a_binding_rule():
     """Check that a zero-data column beside a binding shape rule counts as 0 EDF.
 
@@ -700,6 +701,9 @@ def test_a_column_without_data_counts_nothing_beside_a_binding_rule():
     ``1e-9``, and ``[0.0, 0.0]`` for ``z``'s ``edf`` and ``edf1`` in ``_influence_edf``.
 
     Mutation: skipping the rank check in ``influence_on_face`` counts ``z`` as 1 and fails.
+
+    Pins zero EDF beside a binding shape rule for a column non-zero only on zero-weight rows,
+    in the fit and in metrics(), with the per-term EDFs still adding up to the total.
     """
     X, y, terms = _rule_beside_near_copies(200, np.random.default_rng(0))
     X["z"] = np.where(np.arange(200) % 5 == 0, 1.0, 0.0)
@@ -803,6 +807,7 @@ def test_smoothed_near_copies_keep_their_edf_on_new_rows_and_after_a_repair(rule
         assert np.sum(inference["edf1"]) == pytest.approx(edf1, abs=1e-7)
 
 
+@pytest.mark.pins_behaviour
 def test_a_smoothed_fit_on_a_rule_reads_its_total_and_its_entries_alike():
     """Check that a smoothed binding-face fit agrees between its slope total and EDF entries.
 
@@ -815,6 +820,9 @@ def test_a_smoothed_fit_on_a_rule_reads_its_total_and_its_entries_alike():
 
     Mutation: omitting column normalisation of ``factor_rhs_left_basis`` in
     ``influence_on_basis`` fails this test.
+
+    Pins agreement between the total EDF, read on its own from generalised singular values,
+    and the sum of per-coefficient EDFs on a face with a smoothing penalty and near-copies.
     """
     X, y, terms = _rule_beside_near_copies(200, np.random.default_rng(1))
     X["v"] = X["u"] + 1e-6 * np.random.default_rng(2).normal(size=200)
