@@ -2,7 +2,8 @@
 
 ``model._last_fit_meta`` holds the tag under ``"method"``, beside the facts that fit
 recorded (``"discrete"``, the direct backend, the smoothing strategy, the initial
-precision findings, and under ``"arguments"`` the non-default arguments of
+precision findings, under ``"starts"`` the smoothing parameters its search was started
+from by name, and under ``"arguments"`` the non-default arguments of
 its fit call, or ``{}`` if none differed). Only this module writes it: ``record`` makes the moves,
 ``annotate`` adds facts to the recorded fit and ``copy_record`` gives another model
 a copy. ``carry`` records carried parameter estimates read by ``carried_estimates``.
@@ -134,6 +135,16 @@ def refit_arguments(model) -> dict[str, Any]:
     if takes is None:
         return dict(given)
     return {takes[name]: value for name, value in given.items() if name in takes}
+
+
+def named_starts(model) -> dict[str, float]:
+    """Return the estimated smoothing-penalty components started at caller-supplied values.
+
+    This is the subset of ``lambda2_init`` that the fit's single-start search
+    actually used, excluding fixed-policy components, unrecognised names and
+    partially named blocks; it is empty when the fit chose its own starts.
+    """
+    return dict((getattr(model, "_last_fit_meta", None) or {}).get("starts") or {})
 
 
 def copy_record(source, target) -> None:
