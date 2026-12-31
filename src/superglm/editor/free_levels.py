@@ -68,7 +68,7 @@ from superglm.editor.refit import fit_refit_model
 from superglm.editor.staging import _term_rows
 from superglm.editor.terms import resolve_refit_method
 from superglm.features.categorical import Categorical, _grouping_labels
-from superglm.features.grouping import LevelGrouping
+from superglm.features.grouping import LevelGrouping, read_at
 from superglm.features.ordered_categorical import OrderedCategorical
 from superglm.features.rebuild import clone_with_replaced_features, special_labels
 from superglm.inference.covariance import covariance_selected_block
@@ -521,7 +521,8 @@ def _values(model, name: str, labels: list[str]) -> np.ndarray:
 
     def value(label: str) -> float:
         members = [] if grouping is None else grouping.group_to_originals.get(label, [])
-        found = [reported[str(m)] for m in [label, *members] if str(m) in reported]
+        # Members first: a group may bear the name of another group's member.
+        found = [reported[str(m)] for m in [*members, label] if str(m) in reported]
         return found[0] if found else 0.0
 
     return np.array([value(label) for label in labels], dtype=np.float64)
@@ -570,7 +571,7 @@ def _ordered_contrasts(model, name: str, levels: list, share: np.ndarray) -> np.
         [np.arange(g.start, g.end) - groups[0].start for g in groups if g.name in active]
     )
     spec = model._specs[name]
-    rows = np.asarray(spec.transform(np.array(levels, dtype=object)), dtype=np.float64)[:, columns]
+    rows = np.asarray(spec.transform(read_at(spec, levels)), dtype=np.float64)[:, columns]
     return rows - share @ rows
 
 

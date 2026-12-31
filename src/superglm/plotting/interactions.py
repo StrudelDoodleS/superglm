@@ -160,7 +160,7 @@ def plot_interaction(
         weight = None if sample_weight is None else density_weight
         raw = {"slope": slope_panel(model, name, n_points, with_ci, alpha, frame, weight)}
     else:
-        raw = _reconstruct_interaction(model, name, n_points=n_points)
+        raw = _reconstruct_interaction(model, name, n_points=n_points, alpha=alpha)
 
     if engine == "matplotlib":
         return _dispatch_mpl(
@@ -290,13 +290,13 @@ def _dispatch_plotly(
         raise ValueError(f"Cannot determine plot type for interaction {name!r}.")
 
 
-def _reconstruct_interaction(model, name: str, *, n_points: int) -> dict:
-    """Reconstruct an interaction, threading grid size when supported."""
+def _reconstruct_interaction(model, name: str, *, n_points: int, alpha: float = 0.05) -> dict:
+    """Reconstruct an interaction, passing grid size and significance level where supported."""
     ispec = model._interaction_specs[name]
     from superglm.features.factor_smooth import FactorSmooth
 
     if isinstance(ispec, FactorSmooth):
-        return _factor_smooth_curves(model, name, n_points=n_points)
+        return _factor_smooth_curves(model, name, n_points=n_points, alpha=alpha)
     groups = [g for g in model._groups if g.feature_name == name]
     beta = np.concatenate([model.result.beta[g.sl] for g in groups])
 
@@ -306,19 +306,18 @@ def _reconstruct_interaction(model, name: str, *, n_points: int) -> dict:
     return ispec.reconstruct(beta)
 
 
-def _factor_smooth_curves(model, name: str, *, n_points: int) -> dict:
-    """A factor smooth's level curves in the varying-coefficient shape.
+def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.05) -> dict:
+    """Return a factor smooth's per-level curves in the varying-coefficient plot layout.
 
-    The curves and their 95% intervals are the ones
-    ``SuperGLM.factor_smooth`` reports, on its grid of ``n_points`` values of
-    the smoothed variable: each level's own curve for ``basis="fs"``, its
-    deviation from the population curve for ``basis="sz"``. Every level has a
-    curve, so there is no base level.
+    Matches ``SuperGLM.factor_smooth`` on ``n_points`` grid values with ``1 - alpha``
+    pointwise confidence intervals: each level's full curve for ``basis="fs"``, or its
+    deviation from the population curve for ``basis="sz"``. Every level has a curve, so
+    no base level is set.
     """
     from superglm.inference.factor_smooths import factor_smooth_result
 
     ispec = model._interaction_specs[name]
-    curves = factor_smooth_result(model, name, grid=n_points).curves
+    curves = factor_smooth_result(model, name, grid=n_points, confidence_level=1.0 - alpha).curves
     per_level: dict[Any, dict[str, NDArray]] = {}
     x = np.empty(0, dtype=np.float64)
     for level, rows in curves.groupby("level", sort=False):

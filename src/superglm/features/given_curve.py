@@ -312,7 +312,10 @@ def _level_logs(spec: Any, beta: NDArray) -> dict[Hashable, float]:
     ]
     logs = {level: log for level, log in logs.items() if level not in unknown}
     groups = {} if spec._grouping is None else spec._grouping.original_to_group
-    return logs | {level: logs[group] for level, group in groups.items() if group in logs}
+    # A name shared by a group and an original level stands for the original level, taking its
+    # own group's value (or none if unknown).
+    named = {level: log for level, log in logs.items() if level not in groups}
+    return named | {level: logs[group] for level, group in groups.items() if group in logs}
 
 
 def _from_table(table: pd.Series) -> Given:
@@ -548,17 +551,27 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     """
     from superglm.features.ordered_categorical import _declared_matcher
 
-    if not rules_of(spec).against:
+    against = next((rule.against for rule in rules_of(spec) if rule.against is not None), None)
+    if against is None:
         return np.zeros((2, len(levels)))
-    logs = spec._given or {}
+    logs, grouping = spec._given or {}, spec._grouping
+    members = {} if grouping is None else grouping.group_to_originals
+    originals = {} if grouping is None else grouping.original_to_group
     # A grouping holds its members' labels as text.
-    match = _declared_matcher(list(logs), numeric_strings=spec._grouping is not None)
-    members = {} if spec._grouping is None else spec._grouping.group_to_originals
+    match = _declared_matcher(list(logs), numeric_strings=grouping is not None)
+
+    def known(names: Iterable[Hashable]) -> list[float]:
+        return [logs[own] for own in map(match, names) if own in logs]
+
+    if None in against.levels and not known(originals.keys() - members.keys()):
+        # A table with none of the old names that are no longer group names is read by the group names.
+        members, originals = {}, {}
     least, most = np.full((2, len(levels) + 1), np.nan)
     for i, level in enumerate((*levels, spec._base_level)):
-        known = [logs[own] for own in map(match, (*members.get(level, ()), level)) if own in logs]
-        if known:
-            least[i], most[i] = min(known), max(known)
+        # A group's own name counts only where no member has a value and no original level bears it.
+        own = () if level in originals else (level,)
+        if values := known(members.get(level, ())) or known(own):
+            least[i], most[i] = min(values), max(values)
     return np.array([most[:-1] - least[-1], least[:-1] - most[-1]])
 
 

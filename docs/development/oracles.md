@@ -23,7 +23,7 @@ Test file names are in `tests/` unless another folder is given. Where a script i
 ## Where nobody checks
 
 - **Surfaces and factor smooths in the workbook:** none; compared only with our own `predict` (other workbook tables are checked on pull requests against mgcv, glmmTMB and R).
-- **Simpler and less-used terms:** none for `"bs"` and `"ns"` splines, steps between ordered levels, polynomials, change points, joined levels, number-by-factor, number-by-number or polynomial pairs, the value shown for claimless levels, or `Piecewise` beyond one rising line against SciPy.
+- **Simpler and less-used terms:** none for `"bs"` and `"ns"` splines, steps between ordered levels, polynomials, change points, joined levels of a plain factor, number-by-factor, number-by-number or polynomial pairs, the value shown for claimless levels, or `Piecewise` beyond one rising line against SciPy.
 - **Tweedie power with REML:** no pull request checks Tweedie power beside curves or random effects; by hand on 27 December 2026 it is 0.11 to 0.12 too low beside a thin random effect (an open fault). Negative binomial size is checked to 0.001 against mgcv beside two curves and beside two curves with a random effect on one synthetic dataset; on the French motor dataset it must only exceed 100 (where mgcv gives 17,541).
 - **Some curve p-values in `SuperLSS` and robust standard errors:** in `SuperLSS`, `"fs"` factor smooths have no outside p-value check, and negative binomial and Tweedie curves are checked against mgcv by hand only (Gaussian and gamma curves, `OrderedCategorical` splines and tensors are checked on pull requests in `test_outside_answers.py`); robust and cluster standard errors have no outside-package check with curves or in `SuperLSS` (`SuperLSS` is checked against numerical scores of SciPy densities in `test_lss_sandwich_covariance.py`).
 - **Binned fits (`discrete=True`):** checked against mgcv only for Poisson with a random effect, `"fs"` and `"sz"` factor smooths, the AIC count and `curve_check`; everything else is checked only against our unbinned fit.
@@ -188,6 +188,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `Spline`, `"cc"` (closed) | mgcv | By REML: predictions 2e-4, standard errors 0.1% | `test_periodic_spline.py`, `test_outside_pins.py` | PR |
 | | patsy with statsmodels | No smoothing: 1e-6 | `test_outside_pins.py`; `outside_pins_reference.py` | PR |
 | `OrderedCategorical` | mgcv | Curve over the levels by REML: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
+| | statsmodels | On straight lines without smoothing: standard errors to 1e-7 for joined levels under any names, and effects and standard errors to 1e-6 when blank rows have claims only beside a level of another term | `test_ordered_categorical_basis_reporting.py`, `test_separated_level_disclosure.py` | PR |
 | | none | Steps between the levels | | |
 | `Piecewise` | own reference | One rising line against SciPy's bounded least squares | `test_piecewise_rules.py` | PR |
 | `Polynomial`, `PolynomialRange` | none | | | |
@@ -209,7 +210,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | | mgcv | With both main curves by REML, Poisson and Gaussian `SuperLSS`: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | Factor by factor | mgcv | Its joint test in `summary()`: 1e-6 | `test_outside_pins.py` | PR |
 | Number by factor, number by number, polynomial pairs | none | | | |
-| Levels joined (`LevelGrouping`, `collapse_levels`) | none | | | |
+| Levels joined (`LevelGrouping`, `collapse_levels`) | none | Plain factors (`OrderedCategorical` is checked above) | | |
 
 ### Ways of fitting
 

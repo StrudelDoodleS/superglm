@@ -527,10 +527,11 @@ def _levels(constraint, base="A", data=None, **kwargs):
     return sg.SuperGLM(family="poisson", terms=[term]).fit(*(data or _areas(2, EFFECTS)))
 
 
-def _ordered(constraint, base="A", data=None):
+def _ordered(constraint, base="A", data=None, **kwargs):
     spline = sg.Spline(kind="cr", n_knots=3, constraint=constraint)
-    features = {"area": sg.OrderedCategorical(order=list("ABCDE"), basis=spline, base=base)}
-    return sg.SuperGLM(family="poisson", features=features).fit(*(data or _areas(2, EFFECTS)))
+    term = sg.OrderedCategorical(order=list("ABCDE"), basis=spline, base=base, **kwargs)
+    model = sg.SuperGLM(family="poisson", features={"area": term})
+    return model.fit(*(data or _areas(2, EFFECTS)))
 
 
 def _table(model):
@@ -566,6 +567,60 @@ def test_numbers_as_levels_are_read_through_a_group():
     cap = C.cap(0.8, 1.25, against=old)
     fitted = _table(_levels(cap, base="1.0", data=(X, y), grouping=grouping))
     assert fitted["2+3"] == pytest.approx(0.9 * 1.25)
+
+
+def test_a_group_may_bear_the_name_of_another_groups_level():
+    """Group "D" holds B and C, so last year's D says nothing about it."""
+    old = {"A": 1.0, "B": 1.3, "C": 0.9, "D": 0.7, "E": 0.7}
+    levels, tables = _areas(2, EFFECTS)[0]["area"], []
+    for names in (("BC", "DE"), ("D", "E")):
+        groups = dict(zip(names, (["B", "C"], ["D", "E"]), strict=True))
+        cap = C.cap(0.8, 1.25, against=old)
+        fitted = _levels(cap, grouping=sg.collapse_levels(levels, groups=groups))
+        tables.append(_table(fitted)[["A", *names]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
+def test_a_group_of_new_levels_is_free_whatever_its_name():
+    """Last year had neither B nor C, so nothing holds their group, even when named after its D."""
+    levels, kept = _areas(2, EFFECTS)[0]["area"], {level: EFFECTS[level] for level in "ADE"}
+    old, tables = _levels(None, data=_areas(1, kept)), []
+    for names in (("BC", "DE"), ("D", "E")):
+        groups = dict(zip(names, (["B", "C"], ["D", "E"]), strict=True))
+        cap = C.cap(0.8, 1.25, against=old)
+        with pytest.warns(UserWarning, match=rf"no relativity for \['{names[0]}'\]"):
+            fitted = _levels(cap, grouping=sg.collapse_levels(levels, groups=groups))
+        tables.append(_table(fitted)[["A", *names]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("silent", ["AB", "CD"])
+def test_a_group_without_claims_last_year_holds_nothing_whatever_its_name(silent):
+    """Both years merge alike, and last year's group without claims has no value to be near."""
+    (X, y), tables = _last_years_areas(), []
+    y = np.where(X["area"].isin(list(silent)), 0.0, y)
+    for names in (("AB", "CD"), ("A", "B")):
+        groups = dict(zip(names, (["A", "B"], ["C", "D"]), strict=True))
+        grouping = sg.collapse_levels(X["area"], groups=groups)
+        old = _levels(None, base="E", data=(X, y), grouping=grouping)
+        with pytest.warns(UserWarning, match="no relativity for"):
+            fitted = _levels(C.cap(0.8, 1.25, against=old), base="E", grouping=grouping)
+        tables.append(_table(fitted)[[*names, "E"]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("fit", [_levels, _ordered])
+def test_a_table_may_give_the_groups_by_their_new_names(fit):
+    """The table has none of the old names that are no longer group names (C, D), so its "B" is
+    the group of C and D."""
+    levels, tables = _areas(2, EFFECTS)[0]["area"], []
+    for names in (("AB", "CD"), ("A", "B")):
+        groups = dict(zip(names, (["A", "B"], ["C", "D"]), strict=True))
+        cap = C.cap(0.95, 1.05, against=dict(zip([*names, "E"], (1.0, 0.8, 1.1), strict=True)))
+        grouping = sg.collapse_levels(levels, groups=groups)
+        tables.append(_table(fit(cap, base=names[0], grouping=grouping))[[*names, "E"]].to_numpy())
+    np.testing.assert_allclose(tables[1], tables[0], rtol=1e-9)
+    assert tables[1][1] == pytest.approx(0.8 * 1.05) and tables[1][2] == pytest.approx(1.1 * 0.95)
 
 
 def test_a_level_with_no_rows_last_year_is_free():

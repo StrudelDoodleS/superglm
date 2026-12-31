@@ -28,7 +28,13 @@ from superglm.features.interaction import (
     SplineCategorical,
     SplineNumeric,
 )
-from superglm.features.missing import BLOCK, averaged_codes, level_codes, own_blocks
+from superglm.features.missing import (
+    BLOCK,
+    averaged_codes,
+    cap_on_level,
+    level_codes,
+    own_blocks,
+)
 from superglm.features.numeric import Numeric
 from superglm.features.ordered_categorical import resolve_interaction_parent_of
 from superglm.group_matrix import (
@@ -158,6 +164,10 @@ def bounded_columns(specs, interaction_specs, groups) -> np.ndarray:
     for group in groups:
         name = group.feature_name
         spec = specs.get(name, interaction_specs.get(name))
+        if group.subgroup_type in ("special", BLOCK) and cap_on_level(spec) is None:
+            # A shape rule holds only the curve; special levels stay free, and a blank-row
+            # level stays free unless a relativity cap covers it.
+            continue
         if name in reach.held or any(rule.mode == "fit" for rule in rules_of(spec)):
             bounded = np.ones(group.size, dtype=bool)
             if levels := getattr(spec, "_capped_levels", None):

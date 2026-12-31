@@ -32,6 +32,7 @@ from superglm.features.interaction import (
 from superglm.features.missing import (
     LEVEL,
     NUMBER_KINDS,
+    has_level,
     labelled,
     numbers_of,
     paired,
@@ -826,10 +827,15 @@ def _categorical_block(
     levels = list(ti.levels or [])
     grouping = getattr(spec, "_grouping", None)
 
+    # A grouped term reports its levels as text, whatever type the fit reads.
+    estimated = [*getattr(spec, "_non_base", levels), *getattr(spec, "_fitted_specials", ())]
+    blank = has_level(spec) and getattr(spec, "_base_level", None) != LEVEL
+    estimated = {*map(str, estimated), *([LEVEL] if blank else [])}
+
     def fixed(level) -> bool:
         """A level with no coefficient (the base, a pinned level) reads 1 under native."""
         group = level if grouping is None else grouping.original_to_group.get(level, level)
-        return centering == "native" and group not in getattr(spec, "_non_base", levels)
+        return centering == "native" and str(group) not in estimated
 
     flags = [False] * len(levels) if ti.separated is None else list(ti.separated)
     marked = [str(lv) for lv, flag in zip(levels, flags, strict=True) if flag and not fixed(lv)]

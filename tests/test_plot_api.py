@@ -1399,6 +1399,25 @@ class TestDrawnValuesMatchFit:
         assert len(usual) == len(asked) == bands
         assert all(a < b for a, b in zip(asked, usual, strict=True))
 
+    def test_plotly_hover_names_the_level_asked_for(self, unpenalised_model):
+        """A confidence level between two whole percentages is written in full."""
+        figure = unpenalised_model.plot(engine="plotly", alpha=0.005)
+        hovers = [trace.hovertemplate or "" for trace in figure.data]
+        named = [text for text in hovers if "% CI" in text]
+        assert named and all("99.5% CI" in text for text in named)
+
+    def test_plotly_hover_gives_the_whole_interval_of_a_shortened_bar(self):
+        """A bar is cut before it flattens the chart; the interval it names is not."""
+        X = pd.DataFrame({"g": [*np.tile(list("ABC"), 30), "D"], "x": np.linspace(0.0, 1.0, 91)})
+        model = SuperGLM(
+            family="poisson", features={"g": Categorical(), "x": Numeric()}, selection_penalty=0.0
+        ).fit(X, np.ones(91))
+        term = model.term_inference("g", alpha=0.005)
+        assert term.ci_upper.max() > 15.0
+        figure = model.plot(engine="plotly", alpha=0.005)
+        drawn = next(trace for trace in figure.data if (trace.hovertemplate or "").startswith("g:"))
+        np.testing.assert_allclose(np.asarray(drawn.customdata, dtype=float)[:, 1], term.ci_upper)
+
     def test_matplotlib_categorical_panel_puts_each_level_over_its_label(
         self, unpenalised_model, reference
     ):

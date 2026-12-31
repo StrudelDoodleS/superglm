@@ -561,3 +561,25 @@ def test_factor_smooth_standard_errors_survive_a_near_singular_level() -> None:
     auto_nan = np.isnan(se["auto"]["x:g:fs"]).reshape(n_levels, 5)
     assert np.all(auto_nan[gram_nan])
     assert np.count_nonzero((auto_nan & ~gram_nan).any(axis=1)) <= 1
+
+
+def test_a_factor_smooth_plot_draws_the_interval_asked_for() -> None:
+    """Pointwise intervals from ``plot(alpha=)`` match ``factor_smooth`` at ``1 - alpha``."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    model, name = _shared(discrete=False), "x:segment:fs"
+    figure = model.plot(name, alpha=0.5, n_points=9, engine="matplotlib")
+    drawn = [np.ptp(band.get_paths()[0].vertices[:, 1]) for band in figure.axes[0].collections]
+    curves = model.factor_smooth(name, grid=9, confidence_level=0.5).curves
+    ends = curves.groupby("level", sort=False).agg({"lower": "min", "upper": "max"})
+    np.testing.assert_allclose(drawn, np.exp(ends["upper"]) - np.exp(ends["lower"]), rtol=1e-9)
+
+
+@pytest.mark.parametrize("ci", ["simultaneous", "both"])
+def test_a_factor_smooth_plot_says_its_intervals_are_pointwise(ci: str) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    with pytest.warns(UserWarning, match="pointwise intervals"):
+        _shared(discrete=False).plot("x:segment:fs", ci=ci, n_points=5, engine="matplotlib")

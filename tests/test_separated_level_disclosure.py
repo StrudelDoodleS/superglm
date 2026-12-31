@@ -39,6 +39,7 @@ from superglm import (
     Numeric,
     OrderedCategorical,
     PoissonLS,
+    Polynomial,
     RandomEffect,
     SuperGLM,
     SuperLSS,
@@ -71,8 +72,7 @@ def _model(**options) -> SuperGLM:
     return SuperGLM(
         family="poisson",
         features={"lev": lev, "x": SplineTerm(n_knots=6)},
-        selection_penalty=0.0,
-        **options,
+        **{"selection_penalty": 0.0, **options},
     )
 
 
@@ -1169,6 +1169,103 @@ def test_mean_centering_centres_on_the_levels_that_are_not_separated(fitted, met
     )
 
 
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_mean_centred_ordered_term_leaves_out_a_special_level_that_is_separated(method):
+    """Mean-centred levels match ``relativities()``, and the curve matches their values and SEs."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
+    _fit(model := _model(lev=lev), X, y, exposure, method)
+    centred = model.term_inference("lev", centering="mean")
+    assert centred.log_relativity[:4].mean() == pytest.approx(0.0, abs=1e-12)
+    table = model.relativities(with_se=True, centering="mean")["lev"]
+    np.testing.assert_allclose(centred.log_relativity, table["log_relativity"], atol=1e-12)
+    curve = centred.smooth_curve
+    drawn = [
+        np.interp(curve.level_x, curve.x, v)
+        for v in (curve.log_relativity, curve.se_log_relativity)
+    ]
+    np.testing.assert_allclose(drawn[0], centred.log_relativity[:4], atol=1e-3)
+    np.testing.assert_allclose(drawn[1], centred.se_log_relativity[:4], rtol=0.01)
+
+
+@pytest.mark.parametrize(
+    ("method", "constraint", "selection_penalty"),
+    [
+        ("fit", Constraint.fit.increasing, 0.0),
+        ("fit_reml", Constraint.fit.increasing, 0.0),
+        ("fit", None, 0.001),
+    ],
+)
+def test_a_special_level_separates_whatever_holds_the_curve(method, constraint, selection_penalty):
+    """A shape rule or a selection penalty holds the curve only, never the levels beside it."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    basis = SplineTerm(kind="ps", k=5, constraint=constraint)
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=basis)
+    model = _model(lev=lev, selection_penalty=selection_penalty)
+    assert _of(_fit(model, X, y, exposure, method), SeparationWarning)
+    centred = model.term_inference("lev", centering="mean")
+    assert centred.separated.tolist() == [False] * 4 + [True]
+    assert centred.log_relativity[:4].mean() == pytest.approx(0.0, abs=1e-12)
+    assert np.all(centred.se_log_relativity[:4] < 0.5)
+
+
+def test_a_curve_without_claims_centres_on_the_special_levels_that_have_some():
+    """The curve's levels and the intercept run off together, so only A and B have a value."""
+    X = pd.DataFrame({"lev": np.tile(list("12345AB"), 60)})
+    y = np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 4.0], 60)
+    lev = OrderedCategorical(order=list("12345"), specials=["A", "B"], basis=SplineTerm(k=4))
+    model = SuperGLM(family="poisson", features={"lev": lev}, selection_penalty=0.0)
+    with pytest.warns(SeparationWarning):
+        model.fit(X, y)
+    for relativity in (
+        model.term_inference("lev", centering="mean").relativity,
+        model.relativities(centering="mean")["lev"]["relativity"],
+    ):
+        np.testing.assert_allclose(np.asarray(relativity)[-2:], [0.5, 2.0], rtol=1e-6)
+
+
+def test_blank_rows_that_separate_with_another_term_are_left_out_of_the_centre():
+    """The blank rows have claims only beside A, so their own level has no finite value.
+
+    statsmodels fits the two straight lines with those rows as one cell of its own.
+    """
+    sm = pytest.importorskip("statsmodels.api")
+    X = pd.DataFrame(
+        {"g": np.tile([*"12345", None, None], 50), "h": np.repeat(list("12345") * 10, 7)}
+    )
+    X.loc[X.index % 7 == 6, "h"] = "A"
+    y = np.tile([1.0, 2.0, 4.0, 8.0, 16.0, 0.0, 4.0], 50)
+    order, line = list("12345"), Polynomial(degree=1)
+    g = OrderedCategorical(order=order, base="2", missing="level", basis=line)
+    line = Polynomial(degree=1)
+    h = OrderedCategorical(order=order, specials=["A"], basis=line)
+    model = SuperGLM(family="poisson", features={"g": g, "h": h}, selection_penalty=0.0)
+    with pytest.warns(SeparationWarning):
+        model.fit(X, y)
+    centred = model.term_inference("g", centering="mean")
+    assert centred.separated.tolist() == [False] * 5 + [True]
+    kept = (X["g"].notna() | X["h"].eq("A")).to_numpy()
+    places = [pd.to_numeric(X[name], errors="coerce").fillna(3.0) - 3.0 for name in "gh"]
+    design = np.column_stack([np.ones(len(X)), *places, X["h"].eq("A")])
+    fit = sm.GLM(y[kept], design[kept], family=sm.families.Poisson()).fit()
+    steps = np.arange(-2.0, 3.0)
+    np.testing.assert_allclose(centred.log_relativity[:5], steps * fit.params[1], atol=1e-6)
+    np.testing.assert_allclose(centred.se_log_relativity[:5], abs(steps) * fit.bse[1], atol=1e-6)
+
+
+@pytest.mark.pins_behaviour
+def test_a_cap_holds_the_level_of_blank_rows():
+    """Pins a relativity cap on blank rows: all claims are theirs, and they stay at 1.2.
+
+    The five equal curve levels then share the rest: 4 / (5 + 1.2) each.
+    """
+    X = pd.DataFrame({"x": np.tile([1.0, 2.0, 3.0, 4.0, 5.0, np.nan], 60)})
+    y = np.tile([0.0, 0.0, 0.0, 0.0, 0.0, 4.0], 60)
+    x = SplineTerm(k=4, constraint=Constraint.fit.cap(0.8, 1.2), missing="level")
+    model = SuperGLM(family="poisson", features={"x": x}, selection_penalty=0.0).fit_reml(X, y)
+    np.testing.assert_allclose(model.predict(X[:6]), [4 / 6.2] * 5 + [4.8 / 6.2], rtol=1e-4)
+
+
 # ── row 6: the rating table says which factor is not an estimate ──────────
 
 
@@ -1189,6 +1286,49 @@ def test_the_rating_table_block_names_its_separated_level(fitted, tmp_path):
     assert factor == pytest.approx(model.term_inference("lev").relativity[-1], rel=1e-12)
     cells = [c.value for row in load_workbook(path).worksheets[0].iter_rows() for c in row]
     assert any(isinstance(v, str) and v.startswith("Not estimates: E.") for v in cells)
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term(numbered):
+    """A special level owns its coefficient, so native centring does not treat it as fixed at 1."""
+    levels = [1, 2, 3, 4, 9] if numbered else ["1", "2", "3", "4", "unknown"]
+    X, y, exposure = _book(levels=levels)
+    basis, grouping = SplineTerm(k=4), None
+    if numbered:  # A grouped term reports its levels as text.
+        basis, grouping = Polynomial(degree=1), collapse_levels(X["lev"], groups={"12": ["1", "2"]})
+    lev = OrderedCategorical(order=levels[:4], specials=levels[4:], basis=basis, grouping=grouping)
+    _fit(model := _model(lev=lev), X, y, exposure, "fit")
+    for centering in ("native", "mean"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SeparationWarning)
+            payload = model.rating_table_payload(X, y, offset=np.log(exposure), centering=centering)
+        block = next(b for b in payload.main_effects if b.name == "lev")
+        assert block.note is not None and block.note.startswith(f"Not estimates: {levels[4]}.")
+        assert "RandomEffect" in block.note and "collapse_levels" not in block.note
+
+
+@pytest.mark.pins_behaviour
+def test_the_rating_table_leaves_a_base_of_blank_rows_out_of_its_note():
+    """Pins that blank rows as the base read 1 under native centring and stay out of "Not
+    estimates:", as any other base level."""
+    X = pd.DataFrame({"g": np.tile([None, None, "A", "A"], 100), "x": np.tile([0.0, 1.0], 200)})
+    y = np.tile([0.0, 2.0, 1.0, 3.0], 100)
+    notes = []
+    for base in ("(missing)", "C"):
+        rows = X if base != "C" else X.fillna({"g": "C"})
+        g = Categorical(base=base, missing="level")
+        model = SuperGLM(
+            family="poisson",
+            features={"g": g, "x": Numeric()},
+            interactions=[("x", "g")],
+            selection_penalty=0.0,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            payload = model.fit(rows, y).rating_table_payload(rows, y, centering="native")
+        notes.append(next(b.note for b in payload.main_effects if b.name == "g"))
+    assert "Not estimates: A. " in notes[1]
+    assert notes[0] == notes[1].replace("level C", "level (missing)")
 
 
 def test_the_rating_table_marks_the_factors_a_base_column_cell_moves():

@@ -73,6 +73,17 @@ class MurphyPayload:
     kind: str = "murphy"
     schema_version: int = 1
 
+    @property
+    def title(self) -> str:
+        """Return the chart title naming the mean or quantile this diagram compares."""
+        of = "mean" if self.functional == "mean" else f"{self.level:g} quantile"
+        return f"Murphy diagram for the {of}"
+
+    @property
+    def margin(self) -> NDArray[np.float64]:
+        """Return the simultaneous confidence band half-width at each threshold."""
+        return (self.sup_t or 0.0) * self.difference_se
+
     def __post_init__(self) -> None:
         grid = readonly_float(self.thresholds)
         for name in ("a", "b", "difference", "difference_se"):

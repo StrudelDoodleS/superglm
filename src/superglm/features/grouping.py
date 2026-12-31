@@ -7,6 +7,7 @@ original levels at inference/plotting time.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import chain
 from typing import Any
@@ -39,6 +40,17 @@ class LevelGrouping:
     group_to_originals: dict[str, list[str]]
     all_original_levels: list[str]
     grouped_levels: list[str]
+
+
+def read_at(spec: Any, levels: Sequence[Any] | NDArray) -> NDArray:
+    """Return an input label that ``spec`` maps to each fitted level in ``levels``.
+
+    Uses a group's first member so ``transform`` reads that group rather than
+    another group's original level that shares the same name.
+    """
+    grouping = getattr(spec, "_grouping", None)
+    members = {} if grouping is None else grouping.group_to_originals
+    return np.array([members.get(str(level), [level])[0] for level in levels], dtype=object)
 
 
 def native_by_text(*sources) -> dict[str, Any]:

@@ -1037,7 +1037,7 @@ def plotly_comparison(payload: Any) -> go.Figure:
     murphy = payload.murphy
     titles = [f"{payload.score} score difference by segment"]
     if murphy is not None:
-        titles += [f"Murphy diagram at quantile {murphy.level:g}", "elementary score difference"]
+        titles += [murphy.title, "elementary score difference"]
     fig = make_subplots(rows=len(titles), cols=1, subplot_titles=titles, vertical_spacing=0.12)
 
     fig.add_trace(
@@ -1098,9 +1098,11 @@ def plotly_comparison(payload: Any) -> go.Figure:
             col=1,
         )
         gap = np.asarray(murphy.difference, dtype=np.float64)
-        margin = 1.96 * np.asarray(murphy.difference_se, dtype=np.float64)
+        margin = murphy.margin
         fig.add_trace(
-            _band_trace(thresholds, gap - margin, gap + margin, name="95% band"), row=3, col=1
+            _band_trace(thresholds, gap - margin, gap + margin, name="simultaneous band"),
+            row=3,
+            col=1,
         )
         fig.add_trace(
             go.Scatter(
@@ -1270,7 +1272,7 @@ def _effect_traces(
             domain,
             lower,
             upper,
-            name=f"{int(round((1 - effect.alpha) * 100))}% pointwise",
+            name=f"{100.0 * (1.0 - effect.alpha):g}% pointwise",
             showlegend=showlegend,
         ),
         **cell,

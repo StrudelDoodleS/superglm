@@ -26,7 +26,7 @@ from matplotlib.collections import PathCollection, PolyCollection
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 
-from superglm import Categorical, Spline
+from superglm import Categorical, Spline, compare
 from superglm.distributional import Predictor
 from superglm.distributional.checks.binned import (
     BinnedCheck2D,
@@ -68,6 +68,7 @@ from superglm.plotting.distributional import (
     plot_term_grid,
     plot_worm,
 )
+from superglm.plotting.distributional_plotly import plotly_comparison
 from superglm.plotting.editor_style import CHART, LABEL_PT, PANEL, TOKENS, sequential_cmap
 
 FRAME = to_rgba(PANEL["frame"])
@@ -446,6 +447,23 @@ def test_comparison_with_a_murphy_diagram(case, flat_fit) -> None:
     _assert_panels(fig, 3)
     assert len(fig.axes[0].get_xticks()) >= len(payload.by_segment)
     assert _has_band(fig.axes[2])
+
+
+@pytest.mark.parametrize("alpha", [0.05, 0.5])
+def test_a_murphy_difference_is_drawn_with_the_band_the_comparison_asked_for(alpha) -> None:
+    """Both renderers draw ``difference +/- sup_t * difference_se``."""
+    a, b, y = [1.0, 4.0, 2.0, 5.0], [4.0, 1.0, 5.0, 2.0], [1.0, 2.0, 3.0, 5.0]
+    payload = compare(a, b, y=y, murphy="mean", thresholds=[1.5, 2.5, 3.5], alpha=alpha)
+    murphy = payload.murphy
+    upper = murphy.difference + murphy.sup_t * murphy.difference_se
+    corners = plot_comparison(payload).axes[2].collections[0].get_paths()[0].vertices
+    drawn = [corners[corners[:, 0] == x, 1].max() for x in murphy.thresholds]
+    np.testing.assert_allclose(drawn, upper)
+    figure = plotly_comparison(payload)
+    band = next(t for t in figure.data if t.name == "simultaneous band")
+    np.testing.assert_allclose(band.y[:3], upper)
+    titles = plot_comparison(payload).axes[1].get_title(), figure.layout.annotations[1].text
+    assert all("mean" in title and "quantile" not in title for title in titles)
 
 
 def test_comparison_without_segments_or_murphy(case, flat_fit) -> None:

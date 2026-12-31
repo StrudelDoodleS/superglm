@@ -811,6 +811,27 @@ def test_a_grouped_term_compares_each_member_with_its_group(book):
     assert free["levels"] == BANDS
 
 
+def test_free_levels_read_a_group_through_its_members():
+    """Merged bands named "1" to "4" compare as they do under names no single band has."""
+    rng = np.random.default_rng(11)
+    X = pd.DataFrame({"band": rng.choice(list("12345678"), 2400)})
+    y = rng.poisson(np.where(X["band"].isin(["7", "8"]), np.e, 1.0)).astype(float)
+    pairs = (["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"])
+
+    def compared(names):
+        grouping = collapse_levels(X["band"], groups=dict(zip(names, pairs, strict=True)))
+        basis = Polynomial(degree=1)
+        band = OrderedCategorical(order=list("12345678"), grouping=grouping, basis=basis)
+        model = SuperGLM(family="poisson", features={"band": band}, selection_penalty=0.0)
+        session = EditorSession.from_model(model.fit(X, y), train_data=(X, y))
+        return free_level_comparison(session, "band")
+
+    numbered, named = compared(list("1234")), compared(["12", "34", "56", "78"])
+    for part in ("y", "lower", "upper"):
+        np.testing.assert_allclose(numbered[part], named[part], rtol=1e-9)
+    assert numbered["flagged"] == named["flagged"]
+
+
 TWELVE = [f"B{i:02d}" for i in range(12)]
 
 

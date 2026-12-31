@@ -35,6 +35,7 @@ from superglm import (
     RandomEffect,
     Spline,
     SuperGLM,
+    collapse_levels,
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY
 from superglm.types import LambdaPolicy
@@ -2968,6 +2969,39 @@ def _reference_curve(X, y, basis, groups: dict[str, list[str]]):
     return model.term_inference("band", with_se=True).smooth_curve
 
 
+@pytest.mark.parametrize("base", [0, 1, 2])
+def test_merged_bands_may_be_numbered_like_the_bands_they_hold(base) -> None:
+    """A group's name is a label: ``"2"`` for bands 3 and 4 gives the errors ``"34"`` gives."""
+    sm = pytest.importorskip("statsmodels.api")
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"band": rng.choice(list("123456"), 600, p=[0.05, 0.1, 0.15, 0.2, 0.2, 0.3])})
+    y = rng.poisson(np.exp(0.15 * X["band"].astype(int))).astype(float)
+
+    def errors(names):
+        groups = dict(zip(names, (["1", "2"], ["3", "4"], ["5", "6"]), strict=True))
+        spec = OrderedCategorical(
+            order=list("123456"),
+            base=names[base],
+            grouping=collapse_levels(X["band"], groups=groups),
+            basis=Polynomial(degree=1),
+        )
+        model = SuperGLM(family="poisson", features={"band": spec}, selection_penalty=0.0).fit(X, y)
+        native, mean = (model.term_inference("band", centering=c) for c in ("native", "mean"))
+        rows = [row.se for row in model.summary()._coef_rows if row.se is not None]
+        curve = np.interp([0.5, 2.5, 4.5], mean.smooth_curve.x, mean.smooth_curve.se_log_relativity)
+        return native.se_log_relativity, mean.se_log_relativity, curve, rows
+
+    numbered = errors(["1", "2", "3"])
+    for ours, named in zip(numbered, errors(["12", "34", "56"]), strict=True):
+        np.testing.assert_allclose(ours, named, rtol=1e-9)
+    # A straight line through the merged bands, each at the mean of its members' positions.
+    place = np.repeat([0.5, 2.5, 4.5], 2)
+    line = sm.add_constant(place[X["band"].astype(int) - 1])
+    slope = sm.GLM(y, line, family=sm.families.Poisson()).fit().bse[1]
+    np.testing.assert_allclose(numbered[0], np.abs(place - place[2 * base]) * slope, atol=1e-7)
+    np.testing.assert_allclose(numbered[1], np.abs(place - 2.5) * slope, atol=1e-7)
+
+
 def test_a_grouped_display_curve_is_the_fitted_curve_bit_for_bit() -> None:
     """The expansion moves the markers and touches nothing else (issue #282).
 
@@ -3376,8 +3410,9 @@ def test_grouped_display_curve_keeps_the_stated_c0_corner() -> None:
     assert len(curve.se_log_relativity) == len(curve_x)
 
 
+@pytest.mark.pins_behaviour
 def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
-    """The corner survives all the way to the rendered line, not just the term.
+    """Pins the fitted corner on the canvas: straight on the log scale on each side of it.
 
     ``_collapsed_smooth_curve`` keeps whatever curve the term inference hands
     it, so a rounded curve upstream is a rounded curve on the canvas.
@@ -3395,17 +3430,15 @@ def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
     model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
     model.fit(X, y)
     curve = model.term_inference("band").smooth_curve
-    expected_x = np.asarray(curve.x, dtype=np.float64)
-    expected_y = np.asarray(curve.relativity, dtype=np.float64)
+    # The two boundary knots and the stated break.
+    np.testing.assert_array_equal(curve.x, [0.0, 4.0, 8.0])
 
-    ax = model.plot("band", X=X).axes[0]
-    drawn = [line for line in ax.lines if len(line.get_xdata()) == len(expected_x)]
-    assert len(drawn) == 1, f"expected one curve line of {len(expected_x)} vertices, got {drawn}"
-    np.testing.assert_array_equal(np.asarray(drawn[0].get_xdata(), dtype=np.float64), expected_x)
-    np.testing.assert_array_equal(np.asarray(drawn[0].get_ydata(), dtype=np.float64), expected_y)
-    # Three vertices: the two boundary knots and the stated break. A polyline
-    # through them is the fitted shape exactly; anything denser is a rebuild.
-    np.testing.assert_array_equal(expected_x, [0.0, 4.0, 8.0])
+    ax = model.plot("band", X=X, ci=None).axes[0]
+    x, drawn = max((line.get_data() for line in ax.lines), key=lambda xy: len(xy[0]))
+    np.testing.assert_allclose(drawn[np.searchsorted(x, curve.x)], curve.relativity, rtol=1e-14)
+    slopes = np.diff(np.log(drawn)) / np.diff(x)
+    fitted = np.diff(curve.log_relativity) / np.diff(curve.x)
+    np.testing.assert_allclose(slopes, np.where(x[:-1] < 4.0, *fitted), rtol=1e-6)
 
 
 def test_grouped_polynomial_display_curve_is_the_fitted_polynomial() -> None:

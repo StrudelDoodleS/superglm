@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame
 from superglm.features.ordered_categorical import OrderedCategorical, group_axis_position
 from superglm.inference._term_types import SmoothCurve, TermInference
-from superglm.plotting.common import level_weights
+from superglm.plotting.common import drawn_curve, level_weights
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ def project_grouped_term_for_display(
     resolved = resolve_grouped_level_display(mode, model, ti)
     levels = [str(level) for level in (ti.levels or [])]
     expanded = GroupedTermDisplay(
-        term=ti,
+        term=replace(ti, smooth_curve=drawn_curve(ti.smooth_curve)),
         source_levels=[[level] for level in levels],
         source_indices=[[i] for i in range(len(levels))],
         collapsed=False,
@@ -72,7 +72,7 @@ def project_grouped_term_for_display(
         interval_df=df,
         spline=None,
         level_is_special=_collapse_special_mask(ti.level_is_special, group_indices),
-        smooth_curve=_collapsed_smooth_curve(ti, group_indices),
+        smooth_curve=drawn_curve(_collapsed_smooth_curve(ti, group_indices)),
         # a group's members are one fitted level, so they are flagged alike
         separated=(
             None

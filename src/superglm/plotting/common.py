@@ -15,7 +15,7 @@ from superglm.features.missing import LEVEL
 if TYPE_CHECKING:
     from superglm._frame import EagerFrame
     from superglm.distributional.terms import ParameterTermEffect
-    from superglm.inference._term_types import MissingLevel
+    from superglm.inference._term_types import MissingLevel, SmoothCurve
 
 # ── Matplotlib visual-language constants ───────────────────────────
 _LINE_COLOR = "#1768A6"
@@ -347,6 +347,31 @@ def parted_at_jumps(ti):
         if isinstance(value, np.ndarray) and value.shape == ti.x.shape
     }
     return replace(ti, **curves)
+
+
+def drawn_curve(curve: SmoothCurve | None, n_points: int = 200) -> SmoothCurve | None:
+    """Return ``curve`` on a grid of at least ``n_points`` values for drawing.
+
+    Leaves curves with at least ``n_points`` points unchanged. Shorter grids, such as a
+    piecewise basis evaluated at its knots, gain the level positions and are interpolated
+    linearly on the log scale, so the drawn curve meets every level on the relativity scale.
+    Resampled curves carry no standard errors or confidence bands.
+    """
+    if curve is None or len(curve.x) >= n_points:
+        return curve
+    x = np.asarray(curve.x, dtype=np.float64)
+    marks = x if curve.level_x is None else np.clip(np.append(x, curve.level_x), x[0], x[-1])
+    grid = np.union1d(marks, np.linspace(x[0], x[-1], n_points))
+    log_relativity = np.interp(grid, x, curve.log_relativity)
+    return replace(
+        curve,
+        x=grid,
+        log_relativity=log_relativity,
+        relativity=np.exp(log_relativity),
+        se_log_relativity=None,
+        ci_lower=None,
+        ci_upper=None,
+    )
 
 
 def band_outline(x: NDArray, upper: NDArray, lower: NDArray) -> NDArray:

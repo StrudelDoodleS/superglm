@@ -13,8 +13,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.grouping import read_at
 from superglm.features.hand_drawn import drawn_on, point_change
-from superglm.features.missing import BLOCK, LEVEL, centred_on, without_level
+from superglm.features.missing import BLOCK, LEVEL, without_level
 from superglm.features.points import TermPoint, points_of
 from superglm.inference._term_covariance import (
     as_determinacy,
@@ -339,14 +340,12 @@ class _TermReport:
         )
 
     def ordered(self) -> TermInference:
-        """Return K levels with SEs against the base level, and on a spline basis the fitted curve.
+        """Return ordered and special levels with SEs, plus the fitted curve.
 
-        A step-mode pickle reaches here and raises the migration error from
-        ``spec.reconstruct``. Specials are free levels with no position on the spline
-        axis: they stay out of ``level_x`` and are flagged for renderers, matched on
-        the labels ``reconstruct`` exported rather than ``spec._specials`` (which is
-        string-coerced). ``centering="mean"`` centres on the levels given by
-        ``centred_on``, matching ``relativities()``.
+        Centres on the base level under ``"native"``, or averages the levels selected by
+        ``level_flags`` under ``"mean"``, matching ``relativities()``. Special levels sit
+        off the ordered axis, stay out of ``level_x``, and match the labels exported by
+        ``spec.reconstruct``. Step-mode pickles raise a migration error there.
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
@@ -366,14 +365,22 @@ class _TermReport:
         level_log_rels = np.array([raw["level_log_relativities"][lv] for lv in levels])
         special_labels = set(raw.get("special_levels") or ())
         flags = separation_flags(self.groups, self.specs, self.interaction_specs)
-        separated, _ = level_flags(
-            self.groups, self.specs, self.interaction_specs, name, levels, flags=flags
+        separated, centre_on = level_flags(
+            self.groups,
+            self.specs,
+            self.interaction_specs,
+            name,
+            levels,
+            centering=self.centering,
+            flags=flags,
         )
         se = self.feature_errors(flags=flags)
         df = self.level_df(levels, own_columns(self.groups, name, spec), self.interval_df)
         ci_lo, ci_hi = self.interval(level_log_rels, se, df)
         curve = (
-            self.ordered_curve(raw, [lv for lv in levels if lv not in special_labels])
+            self.ordered_curve(
+                raw, [lv for lv in levels if lv not in special_labels], centre_on, df
+            )
             if self.smooth_active
             else None
         )
@@ -408,18 +415,23 @@ class _TermReport:
         report = _recenter_term(
             native,
             self.centering,
-            centre_on=centred_on(spec, len(levels)),
-            se_centered=self.centred_errors(),
+            centre_on=centre_on,
+            se_centered=self.centred_errors(flags=flags),
         )
         if spec._grouping is None:
             return report
         return _expand_grouped_term(report, spec._grouping, spec._original_level_to_value)
 
-    def ordered_curve(self, raw: dict, smooth_levels: list) -> SmoothCurve:
-        """An ordered spline's fitted curve, with its errors when the term carries them.
+    def ordered_curve(
+        self, raw: dict, smooth_levels: list, centre_on: NDArray | None, level_df: NDArray | None
+    ) -> SmoothCurve:
+        """Return an ordered term's fitted curve with its standard errors and confidence band.
 
-        The curve is a statement about the spline block alone, so its errors are too: the
-        free-level block is filtered out of the covariance groups.
+        Under ``centering="native"``, the curve depends only on the smooth block, so
+        free-level blocks are excluded from its covariance groups. Under
+        ``centering="mean"``, the curve is centred on the levels in ``centre_on``
+        (all levels when ``None``), including any free levels in that set, and uses
+        their minimum ``level_df`` for its confidence band.
         """
         spec = self.spec
         inner = spec._spline
@@ -445,13 +457,12 @@ class _TermReport:
             reference_x=reference_x,
             determines=self.determines,
         )
+        centred, df = slice(None) if centre_on is None else centre_on, None
         if self.centering == "mean":
             # Evaluate the curve minus the mean over the centred levels (including free levels)
             # across the whole term; ``_recenter_term`` shifts the interval with the curve.
-            levels = np.array(spec._ordered_levels, dtype=object)
-            valued = centred_on(spec, len(levels))
-            read = levels if valued is None else levels[valued]
-            mean = np.asarray(spec.transform(read), dtype=np.float64).mean(axis=0)
+            levels = read_at(spec, raw["levels"])[centred]
+            mean = np.asarray(spec.transform(levels), dtype=np.float64).mean(axis=0)
             basis = np.asarray(inner.transform(raw["x"]), dtype=np.float64)
             rows = np.pad(basis, ((0, 0), (0, len(mean) - basis.shape[1]))) - mean
             curve_se = _spline_se(
@@ -463,8 +474,8 @@ class _TermReport:
                 x_eval=rows,
                 determines=self.determines,
             )
-        # A centred curve leans on every level, so it takes the fewest degrees of freedom of all.
-        df = self.df_of(()) if self.centering == "mean" else None
+            if level_df is not None:
+                df = float(np.min(level_df[centred]))
         ci_lo, ci_hi = self.interval(raw["log_relativity"], curve_se, df)
         return SmoothCurve(
             x=raw["x"],
