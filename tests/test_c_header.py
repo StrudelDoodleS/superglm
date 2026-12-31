@@ -280,14 +280,20 @@ def test_a_curve_by_factor_is_one_curve_a_level(stretch, tmp_path):
 
 
 @needs_cc
-def test_a_level_held_past_its_last_claim(tmp_path):
-    """The curve of a level with no claims past a value would run on instead of holding there."""
+@pytest.mark.parametrize("flat", [False, True])
+def test_a_level_held_past_its_last_claim(flat, tmp_path):
+    """The curve of a level with no claims past a value would run on instead of holding there.
+
+    A stretch where its curve is flat bends the way back to none.
+    """
     X, _, rng = _data()
     X = pd.concat([X] * 5, ignore_index=True).assign(x=rng.uniform(0, 10, 5 * N))
     y = rng.poisson(np.exp(0.4 * np.sin(X["x"]))).astype(float)
     y[(X["area"] == "west") & (X["x"] > 6)] = 0.0
-    curve, area = sg.s("x", k=9), sg.cat("area", base="north")
-    model = _fit([curve, area, sg.interaction(curve, area)], "poisson", None, X, y)
+    rule = sg.Constraint.fit.flat.within(7.5, 8.5).with_interactions if flat else None
+    curve, area = sg.s("x", k=9, constraint=rule), sg.cat("area", base="north")
+    crossed = sg.interaction(curve.below(9.5) if flat else curve, area)
+    model = _fit([curve, area, crossed], "poisson", None, X, y)
     (pair,) = model._interaction_specs.values()
     assert pair._level_clip
     rows = _beyond(X, "x", rng)
@@ -645,6 +651,8 @@ HOSTILE = [
     "RSI",
     "M-1",
     "M+1",
+    "SIZE_WIDTH",
+    "int_fast32_t",
 ]
 
 
@@ -709,6 +717,30 @@ def test_a_build_with_fast_math_stops(within, tmp_path):
     command = [CC, "-std=c99", "-O2", "-ffast-math", "-fsyntax-only", "-x", "c", "score.h"]
     built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
     assert built.returncode != 0 and "without -ffast-math" in built.stderr
+
+
+def test_the_core_takes_its_inputs_in_the_functions_order():
+    """A smooth of the offset comes last in the function, wherever it stands among the terms."""
+    X, y, rng = _data()
+    text = _fit([sg.offset_smooth(k=6), sg.s("x", k=6)], X=X, y=y, offset=rng.normal(size=N)).to_c(
+        within=0.05
+    )
+    assert "double score(double x, double offset)" in text
+    assert "score_core(int32_t x, int32_t offset, int *no_answer)" in text
+    assert re.search(r"score_core\(score_cells\(x, .*\), score_cells\(offset, ", text)
+
+
+@needs_cc
+@pytest.mark.parametrize("within", [None, 0.05])
+@pytest.mark.parametrize("kind", ["ps", "bs"])
+def test_a_curve_on_a_column_of_one_value(kind, within, tmp_path):
+    """It has no piece between its ends, which are one place."""
+    X, _, _ = _data()
+    X = X.assign(x=5.0)
+    model = _fit([sg.s("x", kind=kind, k=6), sg.s("z", k=6)], X=X)
+    rows = X.head(3).assign(x=[4.0, 5.0, 6.0])
+    gap = np.abs(_scored(model, rows, tmp_path, within=within) - model.predict(rows))
+    assert np.max(gap) <= (within or 1e-12)
 
 
 @needs_cc
@@ -828,7 +860,7 @@ def test_settings_that_cannot_be_met_are_refused():
     """A name that is not C, or an error no table of this kind can keep, would give a broken file."""
     model = _fit([sg.s("x", k=8).jump(at=1.3)])
     wrong = "2nd", "a-b", "", "double", "exp", "a" * 40, None, "expf", "INT32_MAX", "a__b", "score_"
-    for name in wrong:
+    for name in (*wrong, "SIZE_WIDTH", "int_least8_t"):
         with pytest.raises(ValueError, match="name="):
             model.to_c(name=name)
     for within in (0, -1.0, np.nan, np.inf, True, "0.1"):
@@ -841,6 +873,12 @@ def test_settings_that_cannot_be_met_are_refused():
         smooth.to_c(within=2e-7)
     with pytest.raises(ValueError, match="finer than whole numbers of 32 bits.*Give"):
         smooth.to_c(within=1e-10)
+    # A jump between two cells is never in the way, however large.
+    y = 5.0 * (_data()[0]["x"] >= 1.0) + _data()[1]
+    with pytest.raises(ValueError, match="more than 1,048,576 cells for 'x'.*larger within="):
+        _fit([sg.s("x", k=8).jump(at=1.0)], y=y).to_c(within=2e-6)
+    with pytest.raises(ValueError, match="jumps at 1.3, and a cell can end there only"):
+        _fit([sg.s("x", k=8).jump(at=1.0).jump(at=1.3)], y=y).to_c(within=0.001)
 
 
 def test_a_curve_that_is_not_cubic_pieces_is_refused(monkeypatch):

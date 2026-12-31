@@ -94,16 +94,17 @@ def share(parts: list[Part], allowed: float) -> list[Table]:
         k = max(range(len(tables)), key=lambda k: tables[k].gap / len(tables[k].middle))
         tables[k] = tabulate(parts[k], tables[k].bits + 1)
         if sum(len(each.middle) for each in tables) > _MOST_CELLS:
-            raise ValueError(_too_many(parts[k], tables[k].gap))
+            raise ValueError(_too_many(parts[k], tables[k]))
     return tables
 
 
-def _too_many(part: Part, gap: float) -> str:
-    """NEON: Why ``part``, still ``gap`` off, needs more cells than a header holds, and what to do."""
+def _too_many(part: Part, table: Table) -> str:
+    """NEON: Why ``part`` needs more cells than those of ``table``, too many already, and what to do."""
     starts, values = part.curves[0][1:, :2].T
     jumps = np.abs(values - at(part.curves[0], np.nextafter(starts, -np.inf)))
+    jumps[np.ldexp(starts - table.origin, table.bits) % 1.0 == 0.0] = 0.0  # between two cells
     text = f"NEON: to_c(within=) needs more than {_MOST_CELLS:,} cells for {part.name!r}"
-    if jumps.max() <= gap:
+    if jumps.max() <= table.gap:
         return f"{text}. Give a larger within=, or leave it out for the exact curves."
     return (
         f"{text}: its curve jumps at {starts[np.argmax(jumps)]:.12g}, and a cell can end there only "
@@ -215,7 +216,7 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
     core, cells, blank = names.own("core"), names.own("cells"), names.own("blank")
     start = round(parts.intercept / unit)
     first = [f"int64_t sum = {start}{'LL' if abs(start) > _WORD else ''};"]
-    steps, given, inputs = [], [], {i.column: i for i in parts.inputs}
+    steps, given, inputs = [], {}, {i.column: i for i in parts.inputs}
     for part in parts.parts:
         own, i = names.own(part.name), part.read
         if part.curves:
@@ -223,7 +224,7 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
             values, scale = each.middle.tolist(), number(2.0**each.bits)
             steps.append(_adding(part, each, own, unit, blank))
             less = f"({{}} - {number(each.origin)})" if each.origin else "{}"
-            given.append(f"{cells}({less.format(read[i.name])}, {scale})")
+            given[i.column] = f"{cells}({less.format(read[i.name])}, {scale})"
             says = (
                 f"{inputs[i.column].about}; {core}() takes floor({less.format(i.name)} * {scale})"
             )
@@ -248,10 +249,11 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
             if len(values) == n:  # no value for a level the model never saw
                 test, row = f"{test} && {i.name} < {n}", i.name
             steps.append(f"if ({test}) {{ sum += {own}[{row}]; }}\n    else {{ *no_answer = 1; }}")
-            given.append(f"(int32_t){i.name}")
+            given[i.column] = f"(int32_t){i.name}"
         if values:
             first.append(table(kind, own, [str(round(value / unit)) for value in values]))
-    whole = "".join(f"int32_t {part.read.name}, " for part in parts.parts)
+    order = [i for i in parts.inputs if i.column in given]
+    whole = "".join(f"int32_t {i.name}, " for i in order)
     body = [*first, "*no_answer = 0;", *steps, "return sum;"]
     text += f"""
 static const int32_t {blank} = INT32_MIN; /* NEON: a blank number, as {core}() takes it */
@@ -269,7 +271,7 @@ static inline int32_t {cells}(double x, double scale) {{
 }}
 """
     body = ["double eta;", "int64_t sum;", "int no_answer;", *refused]
-    body.append(f"sum = {core}({', '.join([*given, '&no_answer'])});")
+    body.append(f"sum = {core}({', '.join([*(given[i.column] for i in order), '&no_answer'])});")
     body.append("if (no_answer) return NAN;")
     body.append(f"eta = (double)sum * {number(unit)}{' + offset' if parts.offset else ''};")
 
@@ -290,5 +292,5 @@ static inline int32_t {cells}(double x, double scale) {{
         f"NEON: as {blank}, and holds the cell of any other between -{_WORD} and {_WORD}.",
     ]
     if parts.offset:
-        says.append(f"NEON: The offset is added after {core}(), which does not hold it.")
+        says.append(f"NEON: The offset is added after {core}(), whose sum does not hold it.")
     return whole_text(model, replace(parts, inputs=tuple(inputs.values())), says, text, body)

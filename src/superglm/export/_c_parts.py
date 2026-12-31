@@ -54,13 +54,13 @@ _RESERVED = frozenset(
     public register reinterpret_cast requires restrict return short signed sizeof static
     static_assert static_cast struct switch template this thread_local throw true try typedef
     typeid typename typeof typeof_unqual union unsigned using virtual void volatile wchar_t while
-    xor xor_eq main std double_t float_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t
-    uint64_t intptr_t uintptr_t intmax_t uintmax_t size_t NAN INFINITY HUGE MAXFLOAT DOMAIN SING
+    xor xor_eq main std double_t float_t size_t NAN INFINITY HUGE MAXFLOAT DOMAIN SING
     OVERFLOW UNDERFLOW PLOSS TLOSS EDOM ERANGE NULL EOF TRUE FALSE BOOL CONST VOID IN OUT OPTIONAL
     ERROR I linux unix i386 near far small hyper interface min max assert errno stdin stdout stderr""".split()
 ) | {f"{name}{end}" for name in _MATH.split() for end in ("", "f", "l")}
 _MACRO = re.compile(
-    r"U?INT(MAX|PTR|(_LEAST|_FAST)?\d+)_(MIN|MAX|C|WIDTH)|(PTRDIFF|SIZE|WCHAR|WINT|SIG_ATOMIC)_M(AX|IN)"
+    r"u?int(max|ptr|(_least|_fast)?\d+)_t|U?INT(MAX|PTR|(_LEAST|_FAST)?\d+)_(MIN|MAX|C|WIDTH)"
+    r"|(PTRDIFF|SIZE|WCHAR|WINT|SIG_ATOMIC)_(MIN|MAX|WIDTH)"
     r"|FP_[A-Z]\w*|M_(E|(LN|LOG|SQRT|\d)\w+|\w*PI\w*)|HUGE_VAL\w*|MATH_ERR\w*|math_errhandling"
 )
 # An identifier, without the two underscores together that C++ keeps for itself.
@@ -234,6 +234,8 @@ def _pieces(name: str, read: Callable[[NDArray], NDArray], axis: tuple, size: fl
     each = np.zeros((len(starts), 4, want.shape[1]))
     for piece, degree in zip((slice(1, -1), [0, -1]), degrees):
         start, width = starts[piece, None], widths[piece, None]
+        if not start.size:  # a curve on one value has nothing between its ends
+            continue
         share = (1.0 - np.cos(np.pi * (np.arange(degree + 1) + 0.5) / (degree + 1))) / 2.0
         # The points float64 holds, not those asked for: far from zero the two differ. Where it holds
         # fewer in a piece than there are powers, some are read twice, and pinv takes least powers.
@@ -347,9 +349,13 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     ispec, own = term["spec"], _own(model, term)[0]
     number, factor = (inputs[column] for column in ispec.parent_names)
     places, degrees, *_ = _axis(ispec._spline_spec)
-    clips = [end for pair in getattr(ispec, "_level_clip", {}).values() for end in pair]
+    # A level is held past its last claim, and taken back to none between the flat stretches.
+    held = [
+        *getattr(ispec, "_level_clip", {}).values(),
+        *(f[1:] for f in ispec._spline_spec._flats),
+    ]
     axis = (
-        [*places, *filter(math.isfinite, clips)],
+        [*places, *np.clip(np.ravel(held), *places[:2]).tolist()],
         degrees,
         *_axis(model._specs[number.column])[2:],
     )
