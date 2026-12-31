@@ -133,8 +133,8 @@ def _unit(
     the whole predictor, and ``lines`` how far each plain number's line has to reach.
     """
     top = max(peaks, default=0.0)
-    # A step of a line's input is worth half a unit at least, and 2**30 of them have an answer.
-    room = math.floor(30 - math.log2(max(top, within, *(2.0 * line for line in lines))))
+    # A line's input is counted in steps of a power of two (``_line``), and 2**30 have an answer.
+    room = math.floor(30 - math.log2(max(top, within, *lines)))
     least = max(8.0 * halves * 2.0**-room, 4.0 * _EXACTNESS_TOLERANCE * total)
     if within < least:
         raise ValueError(
@@ -166,12 +166,11 @@ def _line(part: Part, unit: float) -> Table:
     cell = math.floor(math.ldexp(start, bits))
     origin = 0.0 if abs(cell) < 2**30 - 1 else math.ldexp(cell, -bits)
     cell = 0 if origin else cell
-    step = slope * 2.0**-bits / unit
-    shift = 30 - math.frexp(step)[1]
+    step = slope * 2.0**-bits / unit  # one at most
     value = round((level + (origin - start + (cell + 0.5) * 2.0**-bits) * slope) / unit)
     far = f"(int64_t){part.read.name} - {cell}".replace("- -", "+ ")
-    line = f"{value} + {round(math.ldexp(step, shift))} * ({far}) / {2**shift}"
-    ends, past = [cell - 2**shift, cell + 2**shift], [None, None]
+    line = f"{value} + {round(math.ldexp(step, 30))} * ({far}) / {2**30}"
+    ends, past = [cell - 2**30, cell + 2**30], [None, None]
     for k in (0, 1):
         if not rows[-k, 2]:  # the number is held at this value
             ends[k] = math.floor(math.ldexp(rows[-k, 0] - origin, bits))
@@ -236,6 +235,8 @@ def fixed_text(model: Any, parts: Parts, within: float) -> str:
                     )
                 )
                 who = core if i.stops or i.turn else f  # the function stops or turns a value first
+                if who == f:
+                    low, high = max(low, -i.most), min(high, i.most)
                 says += (
                     f"; {who}() answers from {low!r} up to {high!r}, that end not included, and "
                 )

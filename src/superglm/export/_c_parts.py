@@ -26,7 +26,7 @@ from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.hand_drawn import cuts_of
 from superglm.features.interaction import SplineCategorical
-from superglm.features.missing import labelled, own_blocks, reads_numbers, takes_blanks
+from superglm.features.missing import LEVEL, labelled, own_blocks, reads_numbers, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.points import points_of
 from superglm.features.spline import CardinalCRSpline, CubicRegressionSpline, NaturalSpline
@@ -91,11 +91,14 @@ class Names:
             text = re.sub("[^A-Za-z0-9]+", "_", f"{before}_{plain}").strip("_")
             text = text if text[:1].isalpha() else f"x{text}"
         text = text.upper() if before.isupper() else text
-        text = f"x{text}" if _MACRO.fullmatch(text) else text
         name, tries = text[:63].rstrip("_"), 1
         while name in self.taken or not is_free(name):
-            tries += 1
-            name = f"{text[: 62 - len(str(tries))].rstrip('_')}_{tries}"
+            if _MACRO.fullmatch(name):
+                text = f"x{text}"
+            else:
+                tries += 1
+            end = f"_{tries}" if tries > 1 else ""
+            name = f"{text[: 63 - len(end)].rstrip('_')}{end}"
         self.taken.add(name)
         return name
 
@@ -129,10 +132,10 @@ class Part:
 
     ``curves`` holds a table a curve: rows of a start and the four coefficients of the powers of
     ``x - start``, the first row for every value below the second's start, and ``level`` says that
-    it is flat past both ends. ``line`` is None for a curve, and for a plain number how far its line
-    goes from its start on the rows the fit kept. ``blank`` is what a blank number adds, NaN where
-    ``predict`` refuses one. ``values`` is a number a level, any other level last. A curve by factor
-    has the factor as ``by`` and in ``values`` each level's curve.
+    it is flat past both ends. ``line`` is None for a curve, and for a plain number how far from its
+    start the rows the fit kept reach, times its slope rounded up to a power of two. ``blank`` is
+    what a blank number adds, NaN where ``predict`` refuses one. ``values`` is a number a level, any
+    other level last. A curve by factor has the factor as ``by`` and in ``values`` each level's curve.
     """
 
     name: str
@@ -277,7 +280,9 @@ def _number_part(model: Any, term: dict[str, Any], names: Names, size: float) ->
         rows, line = _slope(model, term, read), 0.0
         if model._dm is not None:  # a fit that released its rows does not know where they ended
             held = own_blocks(model._groups, model._dm)[column].toarray()
-            line = float(np.max(np.abs(rows[:, 2])) * np.max(np.abs(held - rows[0, 0])))
+            slope = float(np.max(np.abs(rows[:, 2])))
+            far = float(np.max(np.abs(held - rows[0, 0])))
+            line = math.ldexp(far, math.ceil(math.log2(slope))) if slope else 0.0
         tails = [int(row[2] != 0.0) for row in rows[[0, -1]]]
         about += "NEON: a straight line"
     else:
@@ -329,8 +334,10 @@ def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
         about += "; any other number returns NAN"
     else:
         constants.append(names.of("any other", before))
-        about += ", or any larger number for a level the model never saw; one below 0, as for a "
-        about += "blank, returns NAN"
+        about += ", or any larger number for a level the model never saw; one below 0"
+        about += " returns NAN" if LEVEL in shown else ", as for a blank, returns NAN"
+    if LEVEL in shown:
+        about += f"; a blank is {constants[shown.index(LEVEL)]}"
     given = Input(column, name, about, tuple(shown), tuple(constants))
     return Part(str(column), given, values=(*(value for _, value in known), other))
 

@@ -192,6 +192,9 @@ def test_blank_rows_and_levels_the_model_never_saw(missing, tmp_path):
     rows.loc[1::5, "area"] = "nowhere"
     rows.loc[2::5, "firm"] = "a new one"
     _same(_scored(model, rows, tmp_path), model.predict(rows))
+    says = dict(re.findall(r'^ \*   (\w+): "\w+"\. (.*)$', model.to_c(), re.M))
+    assert "one below 0 returns NAN; a blank is SCORE_AREA_MISSING" in says["area"]
+    assert "one below 0, as for a blank, returns NAN" in says["firm"]
     # predict refuses these; the header has no number for them.
     wrong = rows.head(5).assign(x=1.0, z=2020.0, area="east", band="east", firm="f1")
     for text in (model.to_c(), model.to_c(within=0.1)):
@@ -559,6 +562,16 @@ def test_a_plain_number_has_an_answer_on_every_row_it_was_fitted_on(scale, tmp_p
 
 
 @needs_cc
+@pytest.mark.parametrize("slope", [0.5, 0.75, 1.0])
+def test_one_cent_holds_on_amounts_up_to_two_hundred_thousand(slope, tmp_path):
+    """Steps of a line were counted as if each were worth half a unit, and the cent refused."""
+    X = pd.DataFrame({"x": np.linspace(0, 200_000, N)})
+    model = _fit([sg.term("x", sg.Numeric())], X=X, y=slope * X["x"].to_numpy())
+    gap = np.abs(_scored(model, X, tmp_path, within=0.01) - model.predict(X))
+    assert np.max(gap) <= 0.01
+
+
+@needs_cc
 def test_a_slope_of_zero_is_level_however_far_out(tmp_path):
     """A term shrunk to nothing would have no answer past the last whole number of 32 bits."""
     X, _, rng = _data()
@@ -630,6 +643,8 @@ HOSTILE = [
     "foo__bar",
     "last_",
     "RSI",
+    "M-1",
+    "M+1",
 ]
 
 
@@ -737,6 +752,8 @@ def test_a_date_in_milliseconds_is_no_date(term, within, tmp_path):
         else:
             assert value == 253402300800.0
     assert "a date, counted in 's' from 1970-01-01, or a duration in 's'" in text
+    for end in re.findall(r"score\(\) answers from (\S+) up to (\S+),", text):
+        assert np.max(np.abs(np.array(end, dtype=float))) <= 253402300800.0
 
 
 def test_the_head_tells_two_ends_apart_far_from_zero():

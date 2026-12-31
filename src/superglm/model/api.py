@@ -557,7 +557,8 @@ class SuperGLM:
             the identity link, about ``100 * within`` per cent of it under a log link. The header
             states the largest gap there can be, before an offset is added, and holds a second
             function that takes and returns whole numbers only. A curve that is not level past its
-            ends has no answer there, and returns ``NAN``.
+            ends returns ``NAN`` outside the range the header gives for it, which is the curve's own
+            to the end of a cell.
         name : str
             The name of the function, a C identifier.
 
