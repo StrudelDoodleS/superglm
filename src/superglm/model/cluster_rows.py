@@ -28,7 +28,8 @@ from superglm.model.cluster_search import (
     penalty_sizes,
     unseen_columns,
 )
-from superglm.reml.cluster_mode import Mode, has_levels
+from superglm.reml.cluster_levels import wide_terms
+from superglm.reml.cluster_mode import Mode
 from superglm.reml.cluster_noise import Clusters
 from superglm.reml.penalty_algebra import build_penalty_matrix
 from superglm.solvers.centered_system import _FisherDataReuse, _InitialDataReuse
@@ -87,7 +88,7 @@ class Rows:
     def fit(self, lambdas: Mapping[str, float], near) -> tuple[Any, Mode]:
         """Fit the penalised mode at ``lambdas`` from ``near`` and return ``(result, Mode)``."""
         cache: dict[str, Any] = {}
-        beside = has_levels(self.design)
+        beside = bool(self._wide)
         solved = fit_irls_direct(
             X=self.design,
             y=self.y,
@@ -108,7 +109,7 @@ class Rows:
             return_xtwx=True,
             cache_out=cache,
             compute_rank_info=False,
-            # Beside a random effect Mode builds its own sums; otherwise it uses the solver inverse.
+            # Beside levels solved out Mode builds its own sums; otherwise it uses the solver inverse.
             direct_solve="auto" if beside else "gram",
             separation="record",
             weight_semantics=self.weight_semantics,
@@ -118,7 +119,19 @@ class Rows:
             _compensate_centred_intercept=False,
         )
         mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        if mode is None:
+            # NEON: Nothing stays of this fit: the next starts as one without the factor would.
+            self._wide.pop(0)
+            self.kept.clear()
+            self.levels_kept.clear()
+            self.begun.base = self.begun.latest = None
+            return self.fit(lambdas, near)
         return solved[0], mode.without(self.unseen(mode))
+
+    @cached_property
+    def _wide(self) -> list[int]:
+        """NEON: The terms whose levels to solve out, less any found to be repeated."""
+        return wide_terms(self.design)
 
     def published(self, near, clusters: Clusters) -> None:
         """Return ``None`` because every ``Rows.fit`` solve is already a complete published fit."""
@@ -153,10 +166,11 @@ class Rows:
         )
         return mode.phi if found is None else float(found)
 
-    def _mode(self, lambdas, result, slopes, cache) -> Mode:
+    def _mode(self, lambdas, result, slopes, cache) -> Mode | None:
         """Build a ``Mode`` from the solved fit.
 
-        Uses the solver inverse ``slopes``, or solves out the widest random effect when ``None``.
+        Uses the solver inverse ``slopes``, or solves out the levels of the first of ``_wide`` when
+        ``None``, and returns ``None`` where other columns repeat them.
         """
         width = 1 + int(self.design.p)
         penalty = np.zeros((width, width))
@@ -171,9 +185,8 @@ class Rows:
         phi = 1.0 if scale_is_known(self.distribution) else float(result.phi)
         beta = np.asarray(result.beta, dtype=np.float64)
         if slopes is None:
-            return Mode.beside_levels(
-                self.design, score, curvature, beta, penalty, phi, self.levels_kept
-            )
+            own = score, curvature, beta, penalty, phi
+            return Mode.beside_levels(self.design, self._wide[0], *own, self.levels_kept)
         inverse, data = np.zeros((2, width, width))
         inverse[0, 0], data[0, 0] = 1.0 / float(cache["sum_W"]), float(cache["sum_W"])
         inverse[1:, 1:], data[1:, 1:] = slopes, cache["centered_XtWX"]

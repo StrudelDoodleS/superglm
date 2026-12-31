@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm.distributional.family import (
@@ -74,6 +75,10 @@ from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
+# NEON: least pivot of the curvature on unit columns from which its columns count as apart; a pivot is
+# at least the least eigenvalue (``cluster_levels.repeated``).
+_APART = 1e-8
+(_dpotrf,) = scipy.linalg.get_lapack_funcs(("potrf",), dtype=np.float64)
 _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgError)
 
 
@@ -305,13 +310,20 @@ class LssRows:
 def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return ``fit``'s coefficients one Newton step towards ``penalty``, without rereading rows."""
     pull = penalty - fit.penalty
-    step = _inverse(fit.terminal_penalized_curvature + pull) @ (pull @ fit.coefficients)
-    return fit.coefficients - step
+    whole, target = fit.terminal_penalized_curvature + pull, pull @ fit.coefficients
+    size = np.sqrt(np.maximum(np.diag(whole), 1e-300))
+    # A Cholesky factor costs a tenth of the eigenvalues that columns repeating each other need.
+    factor, failed = _dpotrf(whole / size / size[:, None], lower=1)
+    if failed or np.min(np.diag(factor)) ** 2 < _APART:
+        return fit.coefficients - _inverse(whole) @ target
+    solved = scipy.linalg.cho_solve((factor, True), target / size, check_finite=False)
+    return fit.coefficients - solved / size
 
 
 def _stacked(mode: Mode) -> StackedRows:
+    """NEON: Return the rows of ``mode`` over the coefficients of every term."""
     assert isinstance(mode.design, StackedRows)
-    return mode.design
+    return mode.design.whole
 
 
 # ── the search ────────────────────────────────────────────────────────────────

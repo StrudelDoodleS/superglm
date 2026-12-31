@@ -155,7 +155,7 @@ def test_solving_out_a_random_effect_changes_no_count(monkeypatch):
     who = np.where(site < 2, "c", np.random.default_rng(0).choice(["a", "b"], len(site)))
     frame = pd.DataFrame({"site": site, "who": who, "x": x})
     solved = _fit(frame, y, [sg.re("who"), "x"], method="fit_reml")
-    monkeypatch.setattr(cluster_rows, "has_levels", lambda design: False)
+    monkeypatch.setattr(cluster_rows, "wide_terms", lambda design: [])
     dense = _fit(frame, y, [sg.re("who"), "x"], method="fit_reml")
     means = solved._shared_noise.means
     assert means.clusters(design_row(means.centre)) == pytest.approx(40.0)
