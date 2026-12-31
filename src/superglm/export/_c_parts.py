@@ -199,7 +199,7 @@ def _axis(spec: Any) -> tuple[list[float], tuple[int, int], Any, Any]:
     """
     straight, way = spec._term_kind == "piecewise", getattr(spec, "extrapolation", "extend")
     knots = spec._knots if straight else getattr(spec, "fitted_knots", ())
-    lo, hi = map(float, knots[[0, -1]] if straight else (spec._lo, spec._hi))
+    lo, hi = map(float, spec._knots[[0, -1]] if straight else (spec._lo, spec._hi))
     points = [point.at for point in points_of(spec)]
     places = [lo, hi, *map(float, [*knots, *points, *cuts_of(spec)])]
     degree = 1 if straight else int(spec.degree)

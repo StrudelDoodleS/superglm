@@ -171,12 +171,12 @@ def _line(part: Part, unit: float) -> Table:
     value = round((level + (origin - start + (cell + 0.5) * 2.0**-bits) * slope) / unit)
     far = f"(int64_t){part.read.name} - {cell}".replace("- -", "+ ")
     line = f"{value} + {round(math.ldexp(step, shift))} * ({far}) / {2**shift}"
-    cells, past = [cell - 2**shift, cell + 2**shift], [None, None]
+    ends, past = [cell - 2**shift, cell + 2**shift], [None, None]
     for k in (0, 1):
         if not rows[-k, 2]:  # the number is held at this value
-            cells[k] = math.floor(math.ldexp(rows[-k, 0] - origin, bits))
+            ends[k] = math.floor(math.ldexp(rows[-k, 0] - origin, bits))
             past[k] = rows[-k, 1]
-    return Table(bits, origin, *cells, tuple(past), np.empty(0), 0.0, line)
+    return Table(bits, origin, ends[0], ends[1], (past[0], past[1]), np.empty(0), 0.0, line)
 
 
 def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
