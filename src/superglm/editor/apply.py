@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._weight_units import likelihood_scale
+from superglm.diagnostics.separation import is_free_curve
 from superglm.editor.controls import _term_coefficients, point_sizes
 from superglm.editor.display import display_for, is_edited, transform_for_link, unit_tolerance
 from superglm.editor.errors import EditorValueError, no_quote_message
@@ -40,7 +41,7 @@ from superglm.model.fit_state import (
     publish_revised_coefficients,
     without_rows,
 )
-from superglm.model.separated_levels import separated_labels
+from superglm.model.separated_levels import predicted_ranges, separated_labels
 from superglm.solvers.dispersion import model_weight_semantics
 from superglm.solvers.mode_score import linear_predictor
 
@@ -267,7 +268,7 @@ def _stage_glm_revision(model, changed_terms: list[EditableTerm], *, keep_pinned
         beta_before = np.array(edited._result.beta, dtype=np.float64)
         for term in changed_terms:
             _apply_term_edit(edited, term, keep_pinned=keep_pinned)
-            _release_hand_set(edited._specs[term.name], term)
+            _release_hand_set(edited._specs[term.name], term, term.name, edited._groups)
         publish_revised_coefficients(edited, beta_before)
         _stamp_stale_inference(edited, with_kept_edits(model, changed_terms))
         _invalidate_model_caches(edited)
@@ -385,8 +386,11 @@ def scored_curve(model, name: str, x) -> NDArray[np.float64]:
     return spec.score(x, _term_coefficients(model, name)) + shift
 
 
-def _release_hand_set(spec, term: EditableTerm) -> None:
-    """Clear separation records on values edited by hand so they are scored as user-supplied."""
+def _release_hand_set(spec, term: EditableTerm, name, groups) -> None:
+    """Clear separation records on values edited by hand so they are scored as user-supplied.
+
+    NEON: A curve's own directions go once every level they move, or a knot on its range, is set.
+    """
     held = separated_labels(spec)
     if isinstance(spec, Numeric):
         vars(spec).pop("_separated_levels_at_fit", None)
@@ -395,6 +399,13 @@ def _release_hand_set(spec, term: EditableTerm) -> None:
         members = {} if grouping is None else grouping.group_to_originals
         spec._separated_levels_at_fit = tuple(
             label for label in held if own.isdisjoint(map(str, members.get(label, [label])))
+        )
+    moved = np.asarray(term.edited_log_effect != term.original_log_effect)
+    at = None if term.x is None or term.levels else np.asarray(term.x)[moved]
+    ranges = {} if at is None else predicted_ranges(groups, name, spec, at)
+    if ranges or (held and is_free_curve(spec) and not separated_labels(spec)):
+        spec._separated_sets_at_fit = tuple(
+            its for its in spec._separated_sets_at_fit if its.terms != (name,)
         )
 
 

@@ -92,7 +92,8 @@ def lss_model_with_edits(
     if not changed:
         return view.lss
     curves = editor_apply.with_kept_edits(view, changed)
-    if any(separated_labels(view._specs[term.name]) for term in changed):
+    marks = (vars(view._specs[term.name]).get("_separated_sets_at_fit") for term in changed)
+    if any(marks) or any(separated_labels(view._specs[term.name]) for term in changed):
         view = _released(view, {term.name: term for term in changed})
     coefficients = np.array(view._fitted.coefficients, dtype=np.float64)
     drawn: dict[str, GivenCurve] = {}
@@ -119,7 +120,7 @@ def _released(view: LSSModelView, changed: Mapping[str, EditableTerm]) -> LSSMod
         for name in specs:
             if (term := changed.get(lss_key(predictor.name, name))) is not None:
                 specs[name] = copy.copy(specs[name])
-                editor_apply._release_hand_set(specs[name], term)
+                editor_apply._release_hand_set(specs[name], term, name, predictor.compiled.groups)
         predictors.append(replace(predictor, compiled=replace(predictor.compiled, specs=specs)))
     view, state = copy.copy(view), replace(fitted.fit_state, compiled_predictors=tuple(predictors))
     view.lss = copy.copy(view.lss)

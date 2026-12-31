@@ -1205,6 +1205,22 @@ def test_a_price_set_by_hand_is_the_users(what):
     assert len(said_by(lambda: model.predict(X))[1]) == 1
 
 
+@pytest.mark.parametrize("kind", ["range", "pieces"])
+def test_a_curve_s_end_set_by_hand_is_the_users(kind):
+    """NEON: The end's own value set by hand is no longer named; another value's leaves it named."""
+    from superglm.editor import EditorSession
+
+    X, y, gone, own, _ = _runs_off(kind)
+    name = "age" if kind == "range" else "band"
+    model = SuperGLM(family="poisson", features={name: own}, selection_penalty=0.0)
+    said_by(lambda: model.fit(X, y))
+    for index, times in ((0, 1), (4, 0)):
+        session = EditorSession.from_model(model, train_data=(X, y))
+        session.set_values(name, [index], [np.log(0.9)])
+        edited, _ = said_by(session.to_model)
+        assert len(said_by(lambda edited=edited: edited.predict(X[gone]))[1]) == times
+
+
 @pytest.mark.pins_behaviour
 def test_a_year_set_by_hand_says_nothing_of_the_regions_slopes():
     """Control: pins that hand-editing a separated numeric year clears its clamping and emits no slope warnings."""
