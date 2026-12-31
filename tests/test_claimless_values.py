@@ -816,9 +816,7 @@ def test_a_cap_with_one_side_stops_only_that_side(base, bounds, runs, method):
     if runs:
         free, _ = _one_group_beside(base, None, method)
         np.testing.assert_array_equal(table.separated, free.separated)
-        np.testing.assert_allclose(
-            table.log_relativity[:4], free.log_relativity[:4], atol=1e-5 if base == "2" else 1e-3
-        )
+        np.testing.assert_allclose(table.log_relativity[:4], free.log_relativity[:4], atol=1e-5)
     else:
         assert table.separated is None and np.isfinite(table.se_log_relativity).all()
         against, highest = table.relativity[4], table.relativity[3]
@@ -839,6 +837,30 @@ def test_a_ceiling_on_a_level_already_named_asks_for_no_full_search(monkeypatch)
     g = Categorical(base="b", constraint=Constraint.fit.cap(None, 5.0))
     model = SuperGLM(family="poisson", features={"g": g, "h": Categorical(base="u")})
     assert ["'g' level 'z'" in str(told) for told in said_by(lambda: model.fit(X, y))[1]] == [True]
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_the_centre_is_the_same_whichever_level_is_the_base(method):
+    """NEON: The base runs off with a level of "h", so it cannot stand for the others."""
+    (table, _), (other, _) = (_one_group_beside(base, None, method) for base in ("z", "2"))
+    np.testing.assert_array_equal(table.separated, [False] * 4 + [True])
+    np.testing.assert_allclose(table.log_relativity[:4], other.log_relativity[:4], atol=1e-5)
+    np.testing.assert_allclose(table.se_log_relativity, other.se_log_relativity, rtol=1e-4)
+
+
+def test_a_curve_without_claims_leaves_the_centre_to_the_levels_that_have_some():
+    """NEON: The curve runs off alone and C beside every level of "h" but one, so A and B are left:
+    1 and 4 claims a row, 0.5 and 2 about their mean."""
+    order = list("12345")
+    X = pd.DataFrame({"g": np.tile([*order, *"ABCC"], 50), "h": np.repeat(order * 10, 9)})
+    X.loc[X.index % 9 == 8, "h"] = "D"
+    y = np.tile([0.0] * 5 + [1.0, 4.0, 0.0, 4.0], 50)
+    g = OrderedCategorical(order=order, specials=list("ABC"), basis=Spline(kind="ps", k=5))
+    h = OrderedCategorical(order=order, specials=["D"], basis=Polynomial(degree=1))
+    model = SuperGLM(family="poisson", features={"g": g, "h": h}, selection_penalty=0.0)
+    said_by(lambda: model.fit(X, y))
+    table = model.term_inference("g", centering="mean")
+    np.testing.assert_allclose(table.relativity[5:7], [0.5, 2.0], rtol=1e-5)
 
 
 @pytest.mark.parametrize(

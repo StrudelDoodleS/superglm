@@ -823,10 +823,10 @@ def level_flags(
     ``flags`` marks levels reported blank: recorded separated levels and levels whose reported
     contrast a separating direction moves (against the base, or against the mean under
     ``centering="mean"``). ``centre`` marks the levels a mean-centred report centres on:
-    those whose contrast against the base is determined. A separated base moves every contrast
-    against it, so the centre is then the levels not recorded, and every centred contrast is
-    reported blank as well: their covariance is a difference of entries that drift to about
-    ``1e14``. ``flags=`` takes the reader's ``separation_flags``.
+    NEON: the largest group whose contrasts against each other are determined, the base's where
+    two are as large. Every centred contrast is reported blank where the base is recorded: their
+    covariance is a difference of entries that drift to about ``1e14``. ``flags=`` takes the
+    reader's ``separation_flags``.
     """
     from superglm.features.grouping import read_at
     from superglm.features.piecewise import Piecewise
@@ -858,9 +858,9 @@ def level_flags(
         recorded = _moved_rows(alone, np.append(columns, flags.width - 1), whole)
         base_held = recorded[base]
 
-        def moved(weight=None):
+        def moved(weight=None, by=blocks):
             centre = rows[base] if weight is None else weight @ rows
-            return _moved_rows(blocks, columns, rows - centre)
+            return _moved_rows(by, columns, rows - centre)
 
     else:
         at = own_columns(groups, name, spec)
@@ -870,14 +870,19 @@ def level_flags(
         )
         base_held = spec._base_level in held
 
-        def moved(weight=None):
-            return _moved(blocks, column, weight)
+        def moved(weight=None, by=blocks):
+            return _moved(by, column, weight)
 
     against_base = recorded | moved()
     valued = np.ones(len(levels), dtype=bool) if valued is None else valued
-    centre = valued & ~against_base
-    if not centre.any():
-        centre = valued & ~recorded
+    centre, left = valued & ~against_base, valued & against_base & ~recorded
+    # NEON: The levels no direction tells apart are one group; the largest is what the data compare.
+    # One not recorded is free in a block only where the base's slope moves every other alike.
+    ways = [replace(block, free=_NONE) for block in blocks]
+    while np.count_nonzero(left) > np.count_nonzero(centre):
+        own = left & ~moved(1.0 * (np.arange(len(levels)) == np.argmax(left)), ways)
+        centre = own if np.count_nonzero(own) > np.count_nonzero(centre) else centre
+        left &= ~own
     centre_on = centre if centre.any() and not centre.all() else None
     if centering != "mean":
         out = against_base
