@@ -641,6 +641,8 @@ class SplicedFit:
         family, u = self.family.body, self.family.threshold
         q, mass = np.full(len(body), np.nan), np.full(len(body), np.nan)
         has = _has_law(family, body)
+        if not np.any(has):  # Families need not accept zero-row parameter arrays.
+            return q, mass
         q[has] = layer_chance(family, u, body[has])
         ends = np.full(int(has.sum()), u)
         mass[has] = _probability(

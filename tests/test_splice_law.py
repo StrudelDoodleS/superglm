@@ -900,3 +900,22 @@ def test_a_posterior_call_during_the_first_import_of_the_splice_law(held):
         else:
             parent.splice_law = attribute
     np.testing.assert_array_equal(during, expected)
+
+
+def test_a_chunk_of_rows_without_a_body_law_reads_nan():
+    """Layer-splice posterior draws read NaN even when a missing row fills an entire chunk.
+
+    With ``chunk_rows=1``, the overflowing ``body.scale`` row occupies a chunk on
+    its own and must read NaN without failing. Mutation: the body family was asked
+    to evaluate a zero-row law and refused the chunk.
+    """
+    X = pd.DataFrame({"x": np.arange(600.0)})
+    y = np.random.default_rng(42).lognormal(size=600)
+    offsets = {"body.scale": np.zeros(600)}
+    reading = SplicedFit.of(
+        Splice(sg.LogNormalLS(), threshold=2.0, method="layer", offsets=offsets).fit(X, y)
+    )
+    draws, lost = posterior_draws(reading, 12, seed=41), {"body.scale": np.array([0.0, 800.0])}
+    blocks = posterior_parameters(reading, X[:2], draws, offsets=lost, chunk_rows=1)
+    whole, gone = (theta for _, theta in blocks)
+    assert np.isfinite(whole).all() and np.isnan(gone[..., 1]).all()

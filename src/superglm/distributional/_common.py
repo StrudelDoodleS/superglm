@@ -108,9 +108,46 @@ def no_law_rows(family: Any, theta: NDArray, outside: NDArray[np.bool_]) -> NDAr
         return np.zeros(len(theta), dtype=bool)
     from superglm.model.base import warn_no_law
 
-    missing = ~family.has_law(theta) & ~outside.any(axis=1)
+    lost = outside.any(axis=1)
+    if np.any(lost):
+        theta = np.array(theta)
+        if np.all(borrow_law(theta)):
+            return np.zeros(len(theta), dtype=bool)
+    missing = ~family.has_law(theta) & ~lost
     warn_no_law(missing, family.no_law_reason)
     return missing
+
+
+def donors(gone: NDArray[np.bool_]) -> NDArray[np.intp]:
+    """Return donor row indices for ``gone`` rows by cycling through kept rows in turn.
+
+    Spreads borrowed evaluations evenly across valid rows so one slow law is not
+    evaluated for every missing row.
+    """
+    kept = np.flatnonzero(~gone)
+    return kept[np.arange(np.count_nonzero(gone)) % len(kept)]
+
+
+def borrow_law(
+    rows: NDArray, *beside: NDArray, gone: NDArray[np.bool_] | bool = False, axis: int = 0
+) -> NDArray[np.bool_]:
+    """Overwrite lawless rows of ``rows`` along ``axis`` in place from valid rows (``donors``).
+
+    Called only when at least one value is missing; returns the boolean mask of
+    lawless rows — those with any NaN parameter (float64 overflow or underflow) or
+    where ``gone`` is true. Cycling through valid rows' whole laws (and ``beside``
+    arrays such as prior weights) avoids unsafe made-up stand-ins while keeping
+    every row in place for row-varying amounts before the caller blanks masked
+    results. When every row is lawless, nothing is written and callers skip law
+    evaluation.
+    """
+    each = np.moveaxis(rows, axis, 0)
+    gone = np.isnan(each).any(axis=tuple(range(1, each.ndim))) | gone
+    if np.any(gone) and not np.all(gone):
+        whose = donors(gone)
+        for own in (each, *beside):
+            own[gone] = own[whose]
+    return gone
 
 
 def require_laws(family: Any, theta: NDArray, positions: NDArray, n_rows: int, what: str) -> None:

@@ -19,7 +19,7 @@ from superglm._predictor_compiler import _has_free_lines
 from superglm._utils import warn_exposure_twice
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.separation import disclose_levels_without_curves
-from superglm.distributional._common import no_law_rows
+from superglm.distributional._common import borrow_law, no_law_rows
 from superglm.distributional.family import (
     ChunkPreparedLikelihoodFamily,
     ClassFamily,
@@ -787,17 +787,16 @@ class DenseDistributionalModel:
         warn: bool = True,
         eta: NDArray | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-        """The rows' parameters, a stand-in where one has no value, and where that is.
+        """Return each row's parameters and the missing-value mask.
 
-        The stand-in is a valid parameter (``parameter_from_eta``'s ``"interior"``),
-        so a prediction formed from the parameters reads every row and then sets
-        those rows to NaN. One warning names them, unless ``warn`` is false, for a
-        reader that names them itself. Pass precomputed linear predictors via ``eta`` to
-        avoid recomputing them.
+        Rows outside a link's declared domain carry an interior stand-in for that
+        parameter; rows whose parameter overflows or underflows float64 carry NaN,
+        which distribution readers replace with another row's law (``borrow_law``)
+        before blanking. Emits one warning unless ``warn`` is false; pass
+        precomputed ``eta`` to avoid rebuilding linear predictors.
         """
         eta = self.predict_eta(X, offsets=offsets) if eta is None else eta
-        outside = self.outside_domain(eta)
-        theta = self.parameters_from_eta(eta, outside_domain="interior")
+        theta, outside = self._values_and_gaps(eta)
         if warn and np.any(outside):
             from superglm.model.base import warn_no_value
 
@@ -808,24 +807,41 @@ class DenseDistributionalModel:
 
     def no_value_parameters(self, outside: NDArray[np.bool_]) -> str:
         """The parameters ``outside`` marks (a column per parameter), each with its link's domain."""
-        from superglm.links import eta_domain_text
+        from superglm.links import declared_eta_domain, eta_domain_text
+
+        def limits(link: Any) -> str:
+            return "" if declared_eta_domain(link) is None else f"{eta_domain_text(link)} "
 
         return ", ".join(
             f"{state.name!r} under the {type(state.link).__name__}, which has one only at a "
-            f"linear predictor {eta_domain_text(state.link)}"
+            f"linear predictor {limits(state.link)}whose value a float can hold"
             for state, column in zip(self.layout.predictors, np.asarray(outside).T, strict=True)
             if np.any(column)
         )
 
     def outside_domain(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
-        """Per row and parameter, whether ``eta`` leaves the link's declared domain.
+        """Return a per-row, per-parameter mask where the parameter has no value at ``eta``.
 
-        ``links.declared_eta_domain``: there the parameter has no value.
+        True where ``eta`` leaves the link's declared domain
+        (``links.declared_eta_domain``), or where the inverse link of a finite
+        ``eta`` overflows or underflows out of the parameter's support.
         """
-        outside = np.zeros(np.shape(eta), dtype=bool)
+        return self._values_and_gaps(eta)[1]
+
+    def _values_and_gaps(
+        self, eta: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Return values at ``eta`` (stand-in off-domain, NaN on float64 gaps) and the gap mask."""
+        theta, outside = np.empty(np.shape(eta)), np.zeros(np.shape(eta), dtype=bool)
         for index in range(len(self.layout.predictors)):
-            outside[:, index] = self._outside_domain(eta[:, index], index)
-        return outside
+            theta[:, index], outside[:, index] = self.values_or_gaps(eta[:, index], index)
+        return theta, outside
+
+    def _require_support(self, values: NDArray, parameter_index: int) -> None:
+        """Raise ``ValueError`` if any value, including NaN, lies outside parameter support."""
+        if not np.all(self.family.parameters[parameter_index].support.contains(values)):
+            name = self.layout.predictors[parameter_index].name
+            raise ValueError(f"prediction parameter {name!r} is outside its finite support")
 
     def _outside_domain(
         self, column: NDArray[np.float64], parameter_index: int
@@ -862,6 +878,29 @@ class DenseDistributionalModel:
             raise ValueError(f"inverse link for {state.name!r} returned an invalid shape")
         return values, outside
 
+    def values_or_gaps(
+        self, column: NDArray[np.float64], parameter_index: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Return inverse-link values (stand-in off-domain, NaN on float64 gaps) and the gap mask.
+
+        Extends ``inverse_on_domain`` for prediction and scoring readers: declared-domain
+        exits keep their interior stand-in, entries rounded onto a non-zero open support
+        bound move inside (``ParameterSupport.inside``), finite predictors that overflow
+        or underflow outside parameter support become NaN (replaced via ``borrow_law``),
+        and any remaining out-of-support values (such as non-finite predictors) are
+        refused via ``_require_support``. Search trials and shape repair keep
+        ``inverse_on_domain``.
+        """
+        values, outside = self.inverse_on_domain(column, parameter_index)
+        support = self.family.parameters[parameter_index].support
+        values = support.inside(values)
+        held = support.contains(values)
+        if not np.all(held):
+            lost = np.isfinite(column) & ~held
+            self._require_support(values[~lost], parameter_index)
+            values, outside = np.where(lost, np.nan, values), outside | lost
+        return values, outside
+
     def parameters_from_eta(
         self, eta: NDArray[np.float64], *, outside_domain: str = "raise"
     ) -> NDArray[np.float64]:
@@ -874,19 +913,23 @@ class DenseDistributionalModel:
         return _readonly(theta)
 
     def parameter_from_eta(
-        self, eta: NDArray[np.float64], parameter_index: int, *, outside_domain: str = "raise"
+        self, eta: NDArray[np.float64], parameter_index: int, *, outside_domain: str = "trial"
     ) -> NDArray:
         """One parameter's column of ``parameters_from_eta(eta)``, by the same operations.
 
         A row whose predictor leaves the link's declared domain has no value
-        (``outside_domain``): ``"raise"`` refuses it with ``NoPredictedMeanError``,
-        as a value outside the support is refused, for a reader that would score
-        it; ``"interior"`` gives it the value at a predictor inside the domain,
-        for prediction to replace with NaN.
+        (``outside_domain``): ``"raise"`` refuses missing values (including
+        overflow and underflow) with ``NoPredictedMeanError`` for scoring readers;
+        ``"interior"`` supplies an interior stand-in for prediction readers to
+        replace with NaN; ``"trial"`` uses ``inverse_on_domain`` directly, refusing
+        declared-domain exits with ``NoPredictedMeanError`` and any value on or
+        outside an open parameter support bound with ``ValueError``.
         """
         state = self.layout.predictors[parameter_index]
-        values, outside = self.inverse_on_domain(eta[:, parameter_index], parameter_index)
+        read = self.inverse_on_domain if outside_domain == "trial" else self.values_or_gaps
+        values, outside = read(eta[:, parameter_index], parameter_index)
         if outside_domain != "interior" and np.any(outside):
+            from superglm.links import declared_eta_domain
             from superglm.model.base import NoPredictedMeanError, _shown_positions
 
             positions = np.flatnonzero(outside)
@@ -898,11 +941,13 @@ class DenseDistributionalModel:
                 n_rows=int(outside.size),
                 link=type(state.link).__name__,
                 what="the scores",
-                advice=", or refit with a log link",
+                advice=""
+                if declared_eta_domain(state.link) is None
+                else ", or refit with a log link",
                 value=f"value of {state.name!r}",
             )
-        if not np.all(self.family.parameters[parameter_index].support.contains(values)):
-            raise ValueError(f"prediction parameter {state.name!r} is outside its finite support")
+        if outside_domain == "trial":
+            self._require_support(values, parameter_index)
         return values
 
     def predict(
@@ -924,8 +969,12 @@ class DenseDistributionalModel:
         theta, outside = self._predicted_parameters(X, offsets)
         if not len(theta):
             return _readonly(np.empty((0, *response_spec(family).shape)))
-        values = read(theta)
-        return _readonly_default_prediction(np.asarray(values, dtype=np.float64), outside.any(1))
+        missing = outside.any(axis=1)
+        if np.any(missing) and np.all(borrow_law(theta)):  # No row has a law to read.
+            values = np.full((len(theta), *response_spec(family).shape), np.nan)
+        else:
+            values = np.asarray(read(theta), dtype=np.float64)
+        return _readonly_default_prediction(values, missing)
 
     def _on_predicted_laws(
         self,
@@ -936,11 +985,11 @@ class DenseDistributionalModel:
     ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
         """Return ``evaluate(values, theta)`` per row and a boolean mask of rows without a law.
 
-        A row has no distribution when a linear predictor leaves its link's domain
-        or when ``family.has_law`` rejects its combined parameters; each cause emits
-        one warning. Rows rejected by ``has_law`` are evaluated at stand-in
-        parameters (``family.with_law``), so their amount or probability is checked
-        like every other row's, and the caller blanks masked entries to NaN.
+        Declared-domain exits evaluate at their interior stand-in and are blanked;
+        float64 overflow/underflow rows carry NaN and borrow another row's law via
+        ``borrow_law`` (skipping evaluation if all rows are NaN or empty). Rows
+        rejected by ``family.has_law`` use ``family.with_law`` stand-ins so amounts
+        and probabilities are validated before the caller blanks masked entries.
         """
         theta, outside = self._predicted_parameters(X, offsets)
         warn_on_separated_prediction(self.compiled_predictors, X)
@@ -948,6 +997,8 @@ class DenseDistributionalModel:
         missing = outside.any(axis=1)
         if not len(theta):  # Families need not accept zero-row parameter arrays.
             return amounts, missing
+        if np.any(missing) and np.all(borrow_law(theta)):  # No row has a law to read.
+            return np.full(len(theta), np.nan), missing
         has_law = getattr(self.family, "has_law", None)
         lawful = None if has_law is None else has_law(theta)
         if lawful is None or np.all(lawful):
@@ -991,17 +1042,20 @@ class DenseDistributionalModel:
                 "Hurdle, a count family, TweedieLSS or BetaLSS(zeros=True)."
             )
         chances = getattr(family, "zero_chances", lambda theta: {"zero": family.cdf(at, theta)})
-        found = {"zero": np.empty(0)}
+        found: dict[str, NDArray] = {}
 
         def read(_, theta):
             found.update(chances(theta))
             return found["zero"]
 
         _, missing = self._on_predicted_laws(X, offsets, 0.0, read)
-        if not len(missing):  # Keep all chance columns on an empty frame via one dummy row.
+        if not found:  # No row's law ran: one dummy row names the chances.
+            from superglm.links import interior_eta
+
             links = [state.link for state in self.fit_state.layout.predictors]
-            read(None, np.column_stack([link.inverse(np.zeros(1)) for link in links]))
-            found = {name: each[:0] for name, each in found.items()}
+            row = [link.inverse(np.full(1, interior_eta(link))) for link in links]
+            read(None, np.column_stack(row))
+            found = {name: np.full(len(missing), np.nan) for name in found}
         return {name: _readonly(each, missing) for name, each in found.items()}
 
     def predict_pdf(

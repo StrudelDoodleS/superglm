@@ -501,7 +501,7 @@ def mean_ends(
     lower = np.where(known & (below | ~one_missing), np.minimum(lower, mean), np.nan)
     upper = np.where(known & ~(below & one_missing), np.maximum(upper, mean), np.nan)
     if squared:
-        lower[known & (low <= 0.0) & (high >= 0.0)] = 0.0
+        lower[known & ~np.isnan(mean) & (low <= 0.0) & (high >= 0.0)] = 0.0
     return lower, upper
 
 

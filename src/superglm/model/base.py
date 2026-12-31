@@ -1141,10 +1141,10 @@ def warn_no_value(
     positions = np.flatnonzero(rows)
     warn_caller(
         f"{positions.size} of {rows.size} rows have no predicted value of {parameters}, so "
-        f"{what} (row positions {_shown_positions(positions)}). {predictor} is outside that "
-        "domain, or not finite: the model extrapolates outside it on these rows' combination "
-        "of covariate values or offsets. Check those rows' levels and values, or use a log "
-        "link, which has a value everywhere."
+        f"{what} (row positions {_shown_positions(positions)}). {predictor} lies outside that "
+        "range or is not finite. Check those rows' levels, values and offsets, and any curve "
+        "extrapolating past the training data; where the link has a limited domain, a log "
+        "link removes that limit, though extreme predictors can still overflow or underflow."
     )
 
 
