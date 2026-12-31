@@ -721,6 +721,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "editor/checks.py::_worm_known_level": (
         "test_editor_checks_residuals.py::test_the_replicate_blocks_read_every_replicate"
     ),
+    "export/c_header.py::table": "test_c_header.py::test_tables_are_never_further_than_they_say",
     "features/_spline_runtime.py::score": (
         "test_chunk_boundaries.py::test_a_reml_fit_reads_the_same_across_chunk_boundaries"
     ),
