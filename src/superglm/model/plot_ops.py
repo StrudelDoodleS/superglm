@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from superglm._frame import as_eager_frame
 from superglm._row_arrays import holds_dates
+from superglm._warn import warn_caller
+from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import SplineNumeric
 from superglm.features.missing import number_readers, numbers_of
 
@@ -207,6 +209,13 @@ def plot(
                 f"{interaction_name!r} supports pointwise confidence bands only "
                 f"(ci='pointwise' or None); simultaneous bands apply only to main-effect curves, "
                 f"not ci={ci!r}."
+            )
+        if interval in ("simultaneous", "both") and isinstance(
+            model._interaction_specs[interaction_name], FactorSmooth
+        ):
+            warn_caller(
+                f"plot: {interaction_name!r} is drawn with pointwise intervals, not ci={ci!r}: "
+                "simultaneous bands are available for main-effect curves only."
             )
         return plot_interaction(
             model,

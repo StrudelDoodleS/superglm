@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from superglm._frame import EagerFrame
 from superglm.features.ordered_categorical import OrderedCategorical, group_axis_position
 from superglm.inference._term_types import SmoothCurve, TermInference
-from superglm.plotting.common import level_weights
+from superglm.plotting.common import drawn_curve, level_weights
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,8 @@ def project_grouped_term_for_display(
     The returned ``term`` may have grouped labels such as ``"A+B"`` for plotting,
     but the fitted model and inference object remain expanded over original levels.
     """
+    if ti.smooth_curve is not None:
+        ti = replace(ti, smooth_curve=drawn_curve(ti.smooth_curve))
     resolved = resolve_grouped_level_display(mode, model, ti)
     levels = [str(level) for level in (ti.levels or [])]
     expanded = GroupedTermDisplay(

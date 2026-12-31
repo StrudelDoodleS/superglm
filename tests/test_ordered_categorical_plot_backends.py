@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Numeric, OrderedCategorical, Spline, SuperGLM
+from superglm import Numeric, OrderedCategorical, Piecewise, Spline, SuperGLM
 from superglm.editor import EditorSession
 from superglm.plotting.group_display import (
     _collapsed_smooth_curve,
@@ -168,6 +168,28 @@ def test_both_backends_draw_the_same_ordered_curve(ordered_spline_model):
     )
     np.testing.assert_allclose(mpl_x, np.asarray(curve.x, dtype=np.float64))
     np.testing.assert_allclose(mpl_y, np.asarray(curve.y, dtype=np.float64))
+
+
+@pytest.mark.parametrize("engine", ["matplotlib", "plotly"])
+def test_a_piecewise_curve_is_drawn_through_its_markers(engine):
+    """A line that is straight on the log scale bends in relativity, between knots too."""
+    pytest.importorskip(engine)
+    X = pd.DataFrame({"band": np.tile(list("12345"), 30), "size": np.repeat([0.0, 1.0], 75)})
+    y = np.tile([1.0, 4.0, 16.0, 4.0, 1.0], 30)
+    band = OrderedCategorical(order=list("12345"), basis=Piecewise(breaks=["3"]))
+    model = SuperGLM(
+        family="poisson", features={"band": band, "size": Numeric()}, selection_penalty=0.0
+    ).fit(X, y)
+    ti = model.term_inference("band")
+    fig = model.plot(engine=engine, ci=None)
+    if engine == "plotly":
+        curve = next(trace for trace in fig.data if trace.name == "Smooth curve")
+        x, drawn = curve.x, curve.y
+    else:
+        x, drawn = max((line.get_data() for line in fig.axes[0].lines), key=lambda xy: len(xy[0]))
+    np.testing.assert_allclose(
+        np.interp(ti.smooth_curve.level_x, x, drawn), ti.relativity, rtol=1e-3
+    )
 
 
 def test_collapsed_display_keeps_the_fitted_curve(collapsed_ordered_spline_model):

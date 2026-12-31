@@ -13,6 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.factor_smooth import population_intercept
+from superglm.features.grouping import read_at
 
 if TYPE_CHECKING:
     from superglm.types import GroupSlice
@@ -88,7 +89,8 @@ def ordered_reference_beta_contrast(
         feature_groups = [group for group in groups if group.feature_name == name]
         if not feature_groups:
             continue
-        base_row = np.asarray(spec.transform([spec._base_level]), dtype=np.float64).ravel()
+        base = read_at(spec, [spec._base_level])
+        base_row = np.asarray(spec.transform(base), dtype=np.float64).ravel()
         expected_size = sum(group.size for group in feature_groups)
         if base_row.size != expected_size:
             raise RuntimeError(

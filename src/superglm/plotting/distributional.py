@@ -698,11 +698,13 @@ def plot_comparison(payload: Comparison, *, fig: Figure | None = None) -> Figure
             axes[1].set_title(f"Murphy diagram at the {murphy.level:g} quantile")
             axes[1].set_ylabel("mean elementary score")
             difference = np.asarray(murphy.difference, dtype=np.float64)
-            error = np.asarray(murphy.difference_se, dtype=np.float64)
-            axes[2].fill_between(grid, difference - error, difference + error, **_fill(CHART["ci"]))
+            margin = murphy.margin
+            axes[2].fill_between(
+                grid, difference - margin, difference + margin, **_fill(CHART["ci"])
+            )
             axes[2].plot(grid, difference, **_line(CHART["edited"]))
             axes[2].axhline(0.0, **_line(CHART["zero"]))
-            axes[2].set_title("elementary score difference, one standard error")
+            axes[2].set_title("elementary score difference, simultaneous band")
             axes[2].set_xlabel("threshold")
             axes[2].set_ylabel("a - b")
         return _finish(fig, axes)

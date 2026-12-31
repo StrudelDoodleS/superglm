@@ -574,3 +574,12 @@ def test_a_factor_smooth_plot_draws_the_interval_asked_for() -> None:
     curves = model.factor_smooth(name, grid=9, confidence_level=0.5).curves
     ends = curves.groupby("level", sort=False).agg({"lower": "min", "upper": "max"})
     np.testing.assert_allclose(drawn, np.exp(ends["upper"]) - np.exp(ends["lower"]), rtol=1e-9)
+
+
+@pytest.mark.parametrize("ci", ["simultaneous", "both"])
+def test_a_factor_smooth_plot_says_its_intervals_are_pointwise(ci: str) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    with pytest.warns(UserWarning, match="pointwise intervals"):
+        _shared(discrete=False).plot("x:segment:fs", ci=ci, n_points=5, engine="matplotlib")

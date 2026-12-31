@@ -35,6 +35,7 @@ from superglm import (
     RandomEffect,
     Spline,
     SuperGLM,
+    collapse_levels,
 )
 from superglm.solvers.rank import SHARED_RANK_POLICY
 from superglm.types import LambdaPolicy
@@ -2966,6 +2967,35 @@ def _reference_curve(X, y, basis, groups: dict[str, list[str]]):
     model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
     model.fit(relabelled, y)
     return model.term_inference("band", with_se=True).smooth_curve
+
+
+@pytest.mark.parametrize("base", [0, 1, 2])
+def test_merged_bands_may_be_numbered_like_the_bands_they_hold(base) -> None:
+    """A group's name is a label: ``"2"`` for bands 3 and 4 gives the errors ``"34"`` gives."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"band": rng.choice(list("123456"), 600, p=[0.05, 0.1, 0.15, 0.2, 0.2, 0.3])})
+    y = rng.poisson(np.exp(0.15 * X["band"].astype(int))).astype(float)
+
+    def errors(names):
+        groups = dict(zip(names, (["1", "2"], ["3", "4"], ["5", "6"]), strict=True))
+        spec = OrderedCategorical(
+            order=list("123456"),
+            base=names[base],
+            grouping=collapse_levels(X["band"], groups=groups),
+            basis=Polynomial(degree=2),
+        )
+        model = SuperGLM(family="poisson", features={"band": spec}, selection_penalty=0.0).fit(X, y)
+        native, mean = (model.term_inference("band", centering=c) for c in ("native", "mean"))
+        rows = [row.se for row in model.summary()._coef_rows if row.se is not None]
+        return [
+            native.se_log_relativity,
+            mean.se_log_relativity,
+            mean.smooth_curve.se_log_relativity,
+            rows,
+        ]
+
+    for numbered, named in zip(errors(["1", "2", "3"]), errors(["12", "34", "56"]), strict=True):
+        np.testing.assert_allclose(numbered, named, rtol=1e-9)
 
 
 def test_a_grouped_display_curve_is_the_fitted_curve_bit_for_bit() -> None:

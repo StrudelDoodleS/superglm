@@ -13,6 +13,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS, SQRT_EPS, TINY
+from superglm.features.grouping import read_at
 from superglm.features.missing import curve_alone, without_level
 from superglm.features.points import curve_grid
 from superglm.inference._term_helpers import _spline_se, mean_centered_variance
@@ -289,7 +290,7 @@ def _level_rows(spec, levels, held, columns) -> NDArray:
     def rows(labels):
         return np.asarray(spec.transform(labels), dtype=np.float64)[:, columns]
 
-    L = rows(np.asarray(levels, dtype=object))
+    L = rows(read_at(spec, levels))
     base = L[levels.index(spec._base_level)]
     L = L - base
     if held is not None:
@@ -626,7 +627,7 @@ def blank_level(
     own, blank = [g for g in groups if g.feature_name == name], np.array([np.nan])
     row = spec.transform(blank)[0]
     if spec._term_kind == "ordered":
-        centre = np.array([spec._base_level], dtype=object)
+        centre = read_at(spec, [spec._base_level])
     if centre is not None:
         row = row - spec.transform(centre).mean(axis=0)
     value = float(row @ np.concatenate([beta[g.sl] for g in own]))
@@ -799,15 +800,15 @@ def feature_se_from_cov(
                 flags=flags,
             )
             valued = valued if center else None
-            base = np.array([spec._base_level], dtype=object)
+            read, base = read_at(spec, every), read_at(spec, [spec._base_level])
             se = _spline_se(
                 spec,
                 name,
                 feature_groups,
                 active_groups,
                 Cov_active,
-                x_eval=every,
-                reference_x=base if valued is None else every[valued],
+                x_eval=read,
+                reference_x=base if valued is None else read[valued],
                 center=center and valued is None,
                 determines=determines,
             )

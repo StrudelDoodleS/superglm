@@ -879,7 +879,7 @@ def _add_blank_trace(
         mark = mark_blank(ti.name, level, value_range(curve), value, *ends)
         text = f"{ti.name}: {LEVEL}<br>{label}: {value:.4f}"
         if ends[0] is not None and not np.isnan(ends[0]):
-            text += f"<br>{int((1 - ti.alpha) * 100)}% CI: [{ends[0]:.4f}, {ends[1]:.4f}]"
+            text += f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [{ends[0]:.4f}, {ends[1]:.4f}]"
         text += "<extra></extra>"
         below, above = mark.arms
         whiskers = {"error_y_array": above, "error_y_arrayminus": below}
@@ -1083,7 +1083,7 @@ def _add_continuous_term_traces(
     if interval in ("simultaneous", "both") and ci_lo_resp_sim is not None:
         _l_sim_lo = ci_lo_link_sim if ci_lo_link_sim is not None else ci_lo_resp_sim
         _l_sim_hi = ci_hi_link_sim if ci_hi_link_sim is not None else ci_hi_resp_sim
-        ci_name_sim = f"{int((1 - ti.alpha) * 100)}% simultaneous band"
+        ci_name_sim = f"{100.0 * (1.0 - ti.alpha):g}% simultaneous band"
 
         _sim_w = 1.35 if ci_style == "lines" else _SIM_EDGE_LW
         sim_line = (
@@ -1138,7 +1138,7 @@ def _add_continuous_term_traces(
     if interval in ("pointwise", "both") and ci_lo_resp_pw is not None:
         _l_pw_lo = ci_lo_link_pw if ci_lo_link_pw is not None else ci_lo_resp_pw
         _l_pw_hi = ci_hi_link_pw if ci_hi_link_pw is not None else ci_hi_resp_pw
-        ci_name_pw = f"{int((1 - ti.alpha) * 100)}% pointwise CI"
+        ci_name_pw = f"{100.0 * (1.0 - ti.alpha):g}% pointwise CI"
 
         _pw_w = 1.2 if ci_style == "lines" else _PW_EDGE_LW
         pw_line = (
@@ -1393,12 +1393,12 @@ def _add_categorical_term_trace(
             customdata = np.column_stack([resp_y, ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover_marker = (
                 f"{ti.name}: %{{hovertext}}<br>Relativity: %{{y:.4f}}"
-                f"<br>{int((1 - ti.alpha) * 100)}% CI: [%{{customdata[1]:.4f}}, %{{customdata[2]:.4f}}]"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[1]:.4f}}, %{{customdata[2]:.4f}}]"
                 "<extra></extra>"
             )
             link_hover = (
                 f"{ti.name}: %{{hovertext}}<br>η: %{{y:.4f}}"
-                f"<br>{int((1 - ti.alpha) * 100)}% CI: [%{{customdata[3]:.4f}}, %{{customdata[4]:.4f}}]"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[3]:.4f}}, %{{customdata[4]:.4f}}]"
                 "<extra></extra>"
             )
         else:
@@ -1484,7 +1484,7 @@ def _add_categorical_term_trace(
             customdata = np.column_stack([ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover = (
                 f"{ti.name}: %{{x}}<br>Relativity: %{{y:.4f}}"
-                f"<br>{int((1 - ti.alpha) * 100)}% CI: [%{{customdata[0]:.4f}}, %{{customdata[1]:.4f}}]"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[0]:.4f}}, %{{customdata[1]:.4f}}]"
                 "<extra></extra>"
             )
         else:
@@ -1493,7 +1493,7 @@ def _add_categorical_term_trace(
         link_hover = (
             f"{ti.name}: %{{x}}<br>η: %{{y:.4f}}"
             + (
-                f"<br>{int((1 - ti.alpha) * 100)}% CI: [%{{customdata[2]:.4f}}, %{{customdata[3]:.4f}}]"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[2]:.4f}}, %{{customdata[3]:.4f}}]"
                 if ci_lo_link is not None and ci_hi_link is not None
                 else ""
             )
@@ -1996,7 +1996,7 @@ def _numeric_hovertemplate(
     """Hovertemplate for one-point numeric summaries with optional CI text."""
     template = f"{name}: per unit<br>{y_label}: %{{y:.4f}}"
     if ci_low is not None and ci_high is not None and not (np.isnan(ci_low) or np.isnan(ci_high)):
-        template += f"<br>{int((1 - alpha) * 100)}% CI: [{ci_low:.4f}, {ci_high:.4f}]"
+        template += f"<br>{100.0 * (1.0 - alpha):g}% CI: [{ci_low:.4f}, {ci_high:.4f}]"
     return template + "<extra></extra>"
 
 

@@ -826,10 +826,12 @@ def _categorical_block(
     levels = list(ti.levels or [])
     grouping = getattr(spec, "_grouping", None)
 
+    estimated = [*getattr(spec, "_non_base", levels), *getattr(spec, "_fitted_specials", ())]
+
     def fixed(level) -> bool:
         """A level with no coefficient (the base, a pinned level) reads 1 under native."""
         group = level if grouping is None else grouping.original_to_group.get(level, level)
-        return centering == "native" and group not in getattr(spec, "_non_base", levels)
+        return centering == "native" and group not in estimated
 
     flags = [False] * len(levels) if ti.separated is None else list(ti.separated)
     marked = [str(lv) for lv, flag in zip(levels, flags, strict=True) if flag and not fixed(lv)]

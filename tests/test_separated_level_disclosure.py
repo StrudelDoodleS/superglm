@@ -1210,6 +1210,19 @@ def test_the_rating_table_block_names_its_separated_level(fitted, tmp_path):
     assert any(isinstance(v, str) and v.startswith("Not estimates: E.") for v in cells)
 
 
+def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term():
+    """A special level has a coefficient of its own, so its factor is no base's fixed 1."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
+    _fit(model := _model(lev=lev), X, y, exposure, "fit")
+    for centering in ("native", "mean"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SeparationWarning)
+            payload = model.rating_table_payload(X, y, offset=np.log(exposure), centering=centering)
+        block = next(b for b in payload.main_effects if b.name == "lev")
+        assert block.note is not None and block.note.startswith("Not estimates: unknown.")
+
+
 def test_the_rating_table_marks_the_factors_a_base_column_cell_moves():
     """B x P separated, P the base of b: B's factor and B x Q's move with it, and are marked.
 

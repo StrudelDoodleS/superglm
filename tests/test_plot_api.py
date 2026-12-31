@@ -1399,6 +1399,13 @@ class TestDrawnValuesMatchFit:
         assert len(usual) == len(asked) == bands
         assert all(a < b for a, b in zip(asked, usual, strict=True))
 
+    def test_plotly_hover_names_the_level_asked_for(self, unpenalised_model):
+        """A level between two whole percents is written in full."""
+        figure = unpenalised_model.plot(engine="plotly", alpha=0.005)
+        hovers = [trace.hovertemplate or "" for trace in figure.data]
+        named = [text for text in hovers if "% CI" in text]
+        assert named and all("99.5% CI" in text for text in named)
+
     def test_matplotlib_categorical_panel_puts_each_level_over_its_label(
         self, unpenalised_model, reference
     ):

@@ -73,6 +73,11 @@ class MurphyPayload:
     kind: str = "murphy"
     schema_version: int = 1
 
+    @property
+    def margin(self) -> NDArray[np.float64]:
+        """Half the simultaneous band's width at each cut-off, at the level the comparison asked for."""
+        return (self.sup_t or 0.0) * self.difference_se
+
     def __post_init__(self) -> None:
         grid = readonly_float(self.thresholds)
         for name in ("a", "b", "difference", "difference_se"):

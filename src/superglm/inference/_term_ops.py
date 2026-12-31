@@ -13,6 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.features.constraint import held_with, rule_reach, rules_of
+from superglm.features.grouping import read_at
 from superglm.features.hand_drawn import drawn_on, point_change
 from superglm.features.missing import BLOCK, LEVEL, without_level
 from superglm.features.points import TermPoint, points_of
@@ -460,7 +461,7 @@ class _TermReport:
         if self.centering == "mean":
             # Evaluate the curve minus the mean over the centred levels (including free levels)
             # across the whole term; ``_recenter_term`` shifts the interval with the curve.
-            levels = np.array(raw["levels"], dtype=object)[centred]
+            levels = read_at(spec, raw["levels"])[centred]
             mean = np.asarray(spec.transform(levels), dtype=np.float64).mean(axis=0)
             basis = np.asarray(inner.transform(raw["x"]), dtype=np.float64)
             rows = np.pad(basis, ((0, 0), (0, len(mean) - basis.shape[1]))) - mean
