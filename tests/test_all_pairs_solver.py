@@ -15,7 +15,7 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
-from superglm.all_pairs import iterative
+from superglm.all_pairs import direct, iterative, krylov
 from superglm.all_pairs.reml import Penalty, fit_pairs
 
 
@@ -807,3 +807,19 @@ def test_pairs_that_fit_exactly_finish_unconverged(route):
     assert not fit.converged
     assert fit.scale < 1e-6 * np.var(y)
     np.testing.assert_allclose(fit.fitted, y, atol=1e-3)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_chunks_of_rows_and_named_columns_change_nothing(monkeypatch, route):
+    """600 rows in nine chunks of 61 and a ragged tenth; 13 named columns in blocks of 3."""
+    data = book(seed=15, n=600, named="spline")
+    settings = {"route": route, "weights": data.weights}
+    kernel = ExplicitKernel(data.codes, weights=data.weights)
+    whole = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
+    monkeypatch.setattr(krylov, "_CHUNK", 61)
+    monkeypatch.setattr(direct, "_NAMED_BLOCK", 3)
+    parts = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
+    assert parts.products == whole.products
+    assert parts.shrinkage == pytest.approx(whole.shrinkage, rel=1e-6)
+    np.testing.assert_allclose(parts.fitted, whole.fitted, atol=1e-6)
+    np.testing.assert_allclose(parts.named_edf, whole.named_edf, rtol=1e-6)

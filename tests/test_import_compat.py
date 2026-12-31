@@ -1361,6 +1361,8 @@ _FIRST_USE: dict[str, str] = {
         "a generator primitive no shipped kernel calls: Lomax's log-CDF differentiates in log "
         "cumulative hazard instead, and only the test fixtures' log-sum-exp engine reads it"
     ),
+    "superglm.all_pairs.direct._add_rows": "the all-pairs term's exact route, which no public model "
+    "reaches yet: only superglm.all_pairs.reml.fit_pairs calls it",
 }
 
 _WARMUP_CENSUS = r"""

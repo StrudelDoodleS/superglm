@@ -17,6 +17,7 @@ in the next residual.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -32,6 +33,11 @@ _CHUNK = 2048
 #: Directions of the space whose scaled eigenvalue is a smaller share of the largest are left out of
 #: the projected fit: single-precision images carry a rounding of 2**-24, about 6e-8.
 SPACE_FLOOR = 1e-7
+
+
+def _chunks(rows: int) -> Iterator[slice]:
+    for start in range(0, rows, _CHUNK):
+        yield slice(start, start + _CHUNK)
 
 
 class PairSpace:
@@ -70,8 +76,7 @@ class PairSpace:
         width = new - old
         both = np.zeros((new, 2 * width))  # (M B)' [b, M b]; its first half is B'M b, M symmetric
         right = np.zeros((width, self.targets.shape[1]))
-        for start in range(0, len(images), _CHUNK):
-            at = slice(start, start + _CHUNK)
+        for at in _chunks(len(self.root)):
             stored = self._images[at, :new].astype(np.float64)
             fresh = stored[:, old:]
             both += stored.T @ np.hstack([self._basis[at, old:new].astype(np.float64), fresh])
@@ -90,8 +95,7 @@ class PairSpace:
         The pair coefficients' own residual is ``Z' W^(1/2)`` times this.
         """
         out = -self.root[:, None] * self.named.multiply(named)
-        for start in range(0, len(out), _CHUNK):
-            at = slice(start, start + _CHUNK)
+        for at in _chunks(len(self.root)):
             out[at] += self.targets[at]
             if len(pairs):
                 out[at] -= self._images[at, : len(pairs)].astype(np.float64) @ pairs
@@ -101,8 +105,7 @@ class PairSpace:
     def combine(self, pairs: NDArray) -> tuple[NDArray, NDArray]:
         """``B c`` and its image ``M B c`` for one vector of coordinates."""
         out, image = np.empty(len(self.root)), np.empty(len(self.root))
-        for start in range(0, len(out), _CHUNK):
-            at = slice(start, start + _CHUNK)
+        for at in _chunks(len(self.root)):
             out[at] = self._basis[at, : self.size].astype(np.float64) @ pairs
             image[at] = self._images[at, : self.size].astype(np.float64) @ pairs
         return out, image
@@ -110,8 +113,7 @@ class PairSpace:
     def against(self, rows: NDArray) -> NDArray:
         """``(M B)' rows`` for one row vector."""
         out = np.zeros(self.size)
-        for start in range(0, len(rows), _CHUNK):
-            at = slice(start, start + _CHUNK)
+        for at in _chunks(len(self.root)):
             out += self._images[at, : self.size].astype(np.float64).T @ rows[at]
         return out
 
@@ -156,8 +158,7 @@ class PairSpace:
         old, new = self.size, keep.shape[1]
         scale = float(np.sqrt(np.diag(self._inner)[:old].max()))
         keep = keep * scale
-        for start in range(0, len(self.root), _CHUNK):
-            at = slice(start, start + _CHUNK)
+        for at in _chunks(len(self.root)):
             for store in (self._basis, self._images):
                 store[at, :new] = store[at, :old].astype(np.float64) @ keep
         for small in (self._inner, self._outer):
