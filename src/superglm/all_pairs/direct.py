@@ -1,0 +1,271 @@
+"""The exact route: the pairs' own Gram matrix, formed once and diagonalised once.
+
+``pair_gram`` counts the rows into ``Z'WZ``, ``Z'WX`` and ``Z'Wy``. ``DirectPairs`` holds the
+eigenvectors of ``Z'WZ``; every smoothing and shrinkage after that costs one factorisation of the
+named terms' size, because the pairs are then eliminated first. Nothing is random.
+``direct_is_cheaper`` compares the work with the iterative route's.
+
+Method: a centred indicator of ``k`` levels lies in the ``k - 1`` directions orthogonal to the
+constant, so a pair needs ``(k_a - 1)(k_b - 1)`` coordinates, not ``k_a k_b``. With ``x`` a centred
+indicator without its commonest level, ``|indicator|^2 = x'(I + 11')x``; the Cholesky factor of
+``I + 11'`` gives orthonormal coordinates, so ``ZZ'`` and the penalty ``|u|^2`` are unchanged. A row
+adds only to the cells of levels that are not the commonest; the rest follows from the base row.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from numba import njit  # type: ignore[import-untyped]
+from numpy.typing import NDArray
+from scipy.linalg import cho_factor, cho_solve, eigh
+
+from superglm.all_pairs.named import NamedDesign, Smoothing
+from superglm.all_pairs.profile import Point
+
+_NAMED_BLOCK = 16  # named columns expanded to rows at a time
+
+
+@njit(cache=True, nogil=True)
+def _add_rows(codes, slots, slot_starts, mains, cells, widths, weights, values, gram, cross):
+    """Add every row's ``weight * f f'`` (upper triangle) and ``f values'`` to ``gram`` and ``cross``.
+
+    ``f`` marks the constant, the row's uncommon levels and the cells of its uncommon pairs.
+    ``gram`` is skipped when it is empty.
+    """
+    n, columns = codes.shape
+    at = np.empty(columns, np.int64)
+    slot = np.empty(columns, np.int64)
+    marks = np.empty(1 + columns + columns * (columns - 1) // 2, np.int64)
+    for i in range(n):
+        if weights[i] == 0.0:
+            continue
+        found = 0
+        for c in range(columns):
+            s = slots[slot_starts[c] + codes[i, c] + 1]
+            if s >= 0:
+                at[found], slot[found] = c, s
+                found += 1
+        marks[0] = 0
+        count = 1
+        for p in range(found):
+            marks[count] = mains[at[p]] + slot[p]
+            count += 1
+        for p in range(found):
+            for q in range(p + 1, found):
+                start = cells[at[p], at[q]]
+                if start >= 0:
+                    marks[count] = start + slot[p] * widths[at[q]] + slot[q]
+                    count += 1
+        if len(gram):
+            for p in range(count):
+                row = gram[marks[p]]
+                for q in range(p, count):
+                    row[marks[q]] += weights[i]
+        for p in range(count):
+            row = cross[marks[p]]
+            for q in range(values.shape[1]):
+                row[q] += values[i, q]
+
+
+class PairContrasts:
+    """Orthonormal coordinates for every pair's centred cells.
+
+    ``tables[c]`` holds a column's coordinates by level, with a last row of zeros that code -1
+    (an unseen level) reaches.
+    """
+
+    def __init__(self, columns):
+        self.columns = columns
+        codes, levels = np.asarray(columns.codes), np.asarray(columns.levels)
+        self.pairs = [(a, b) for a, b in np.argwhere(np.asarray(columns.scale) > 0.0) if a < b]
+        self.tables, self.moved, slots = [], [], []
+        for c, count in enumerate(levels):
+            common = int(columns.commonest[c])
+            shares = columns.shares[columns.offsets[c] : columns.offsets[c + 1]]
+            rest = np.delete(np.arange(count), common)
+            centred = np.vstack([np.eye(count) - shares, np.zeros(count)])[:, rest]
+            root = np.linalg.cholesky(np.eye(len(rest)) + 1.0)
+            table = centred @ root
+            moved = np.append(rest, count) if np.any(codes[:, c] < 0) else rest
+            self.tables.append(table)
+            self.moved.append((table[common], table[moved] - table[common]))
+            slot = np.full(count + 1, -1)  # entry 0 is code -1
+            slot[(moved + 1) % (count + 1)] = np.arange(len(moved))
+            slots.append(slot)
+        widths = np.array([len(step) for _, step in self.moved], dtype=np.int64)
+        self.widths = widths
+        self.mains = 1 + np.r_[0, np.cumsum(widths)].astype(np.int64)
+        self.cells = np.full((len(levels),) * 2, -1, dtype=np.int64)
+        self.raw = int(self.mains[-1])
+        self.starts = [0]
+        for a, b in self.pairs:
+            self.cells[a, b] = self.raw
+            self.raw += int(widths[a] * widths[b])
+            self.starts.append(self.starts[-1] + self._size(a) * self._size(b))
+        self.size = self.starts[-1]
+        self._slots = np.concatenate(slots).astype(np.int64)
+        self._slot_starts = np.r_[0, np.cumsum(levels + 1)][:-1].astype(np.int64)
+
+    def _size(self, column: int) -> int:
+        return self.tables[column].shape[1]
+
+    def add_rows(self, weights: NDArray, values: NDArray, gram: NDArray) -> NDArray:
+        """Count the rows; returns the raw cross-products with ``weights * values``."""
+        cross = np.zeros((self.raw, values.shape[1]))
+        _add_rows(
+            self.columns.codes, self._slots, self._slot_starts, self.mains, self.cells,
+            self.widths, weights, weights[:, None] * values, gram, cross,
+        )  # fmt: skip
+        return cross
+
+    def contrast(self, raw: NDArray) -> NDArray:
+        """Turn raw counts, one row per mark, into the pairs' orthonormal coordinates."""
+        out = np.empty((self.size, raw.shape[1]))
+        for (a, b), start in zip(self.pairs, self.starts, strict=False):
+            (base_a, step_a), (base_b, step_b) = self.moved[a], self.moved[b]
+            cell = raw[self.cells[a, b] :][: len(step_a) * len(step_b)]
+            cell = cell.reshape(len(step_a), len(step_b), raw.shape[1])
+            main_a, main_b = (raw[self.mains[c] :][: self.widths[c]] for c in (a, b))
+            over_b = np.tensordot(step_a.T, cell, 1) + base_a[:, None, None] * main_b
+            plain = step_a.T @ main_a + base_a[:, None] * raw[0]
+            block = np.einsum("ibm,bj->ijm", over_b, step_b, optimize=True)
+            block += plain[:, None] * base_b[:, None]
+            block *= np.sqrt(self.columns.scale[a, b])
+            stop = start + block.shape[0] * block.shape[1]
+            out[start:stop] = block.reshape(stop - start, raw.shape[1])
+        return out
+
+    def fitted(self, coordinates: NDArray) -> NDArray:
+        """``Z u`` on the training rows, for ``u`` in the orthonormal coordinates."""
+        codes = self.columns.codes
+        out = np.zeros(len(codes))
+        for (a, b), start in zip(self.pairs, self.starts, strict=False):
+            shape = self._size(a), self._size(b)
+            inner = coordinates[start : start + shape[0] * shape[1]].reshape(shape)
+            table = np.sqrt(self.columns.scale[a, b]) * self.tables[a] @ inner @ self.tables[b].T
+            out += table[codes[:, a], codes[:, b]]
+        return out
+
+
+class DirectPairs:
+    """The regression on the named terms and every pair, in the eigenvectors of ``Z'WZ``."""
+
+    def __init__(self, columns, named: NamedDesign, weights: NDArray, response: NDArray):
+        self.contrasts = contrasts = PairContrasts(columns)
+        gram = np.zeros((contrasts.raw, contrasts.raw))
+        right = contrasts.contrast(contrasts.add_rows(weights, response[:, None], gram))[:, 0]
+        gram += np.triu(gram, 1).T
+        outer = contrasts.contrast(contrasts.contrast(gram).T)
+        del gram
+        cross = np.empty((contrasts.size, named.size))
+        nothing = np.empty((0, 0))
+        for start in range(0, named.size, _NAMED_BLOCK):
+            block = np.eye(named.size)[:, start : start + _NAMED_BLOCK]
+            raw = contrasts.add_rows(weights, named.multiply(block), nothing)
+            cross[:, start : start + _NAMED_BLOCK] = contrasts.contrast(raw)
+        values, self.vectors = eigh(outer, overwrite_a=True, check_finite=False, driver="evd")
+        self.values = np.maximum(values, 0.0)
+        self.named = cross.T @ self.vectors  # X'WZ
+        self.right = self.vectors.T @ right
+        self.named_right = named.gather((weights * response)[:, None])[:, 0]
+        self.square = float(weights @ response**2)
+
+    def spread(self, gram: NDArray, named: NDArray, pairs: NDArray) -> float:
+        """Weighted sum of squares of the fitted values of named and pair coefficients."""
+        cross = 2.0 * named @ (self.named @ pairs)
+        return max(float(named @ gram @ named + cross + self.values @ pairs**2), 0.0)
+
+    def fitted(self, pairs: NDArray) -> NDArray:
+        return self.contrasts.fitted(self.vectors @ pairs)
+
+
+@dataclass(frozen=True)
+class _Solve:
+    """The pairs eliminated at one shrinkage: what is left on the named coefficients."""
+
+    shrunk: NDArray
+    factor: tuple
+    named: NDArray
+    pairs: NDArray
+    loss: float
+
+
+class DirectProfile:
+    """``profile.Profile`` with exact traces."""
+
+    def __init__(self, direct: DirectPairs, smoothing: Smoothing, lambdas: NDArray, freedom: int):
+        self.direct, self.freedom = direct, freedom
+        self.fixed = smoothing.at(lambdas)
+        # C = Z'WZ - Z'WX A^-1 X'WZ. When the named terms span the pairs, only rounding is left.
+        whole = float(direct.values.sum())
+        left = whole - float(np.sum(direct.named * self.fixed.solve(direct.named)))
+        flat = left <= max(len(direct.contrasts.columns.codes), 1) * np.finfo(float).eps * whole
+        self.largest = 0.0 if flat else float(direct.values.max(initial=0.0))
+
+    def _solve(self, shrinkage: float) -> _Solve:
+        direct = self.direct
+        shrunk = 1.0 / (direct.values + shrinkage)
+        scaled = direct.named * shrunk
+        factor = cho_factor(
+            self.fixed.matrix - scaled @ direct.named.T, lower=True, check_finite=False
+        )
+        named = cho_solve(factor, direct.named_right - scaled @ direct.right, check_finite=False)
+        pairs = shrunk * (direct.right - direct.named.T @ named)
+        loss = direct.square - named @ direct.named_right - pairs @ direct.right
+        return _Solve(shrunk, factor, named, pairs, max(float(loss), np.finfo(float).tiny))
+
+    def _pairs_edf(self, solve: _Solve, shrinkage: float) -> float:
+        if not np.isfinite(shrinkage):
+            return 0.0
+        scaled = self.direct.named * solve.shrunk
+        named = np.sum(scaled * cho_solve(solve.factor, scaled, check_finite=False))
+        return float(self.direct.values @ solve.shrunk - shrinkage * named)
+
+    def criterion(self, shrinkages: NDArray) -> NDArray:
+        out = []
+        plain = np.sum(np.log(np.diag(self.fixed.factor[0])))
+        for shrinkage in shrinkages:
+            solve = self._solve(shrinkage)
+            logs = np.log1p(self.direct.values / shrinkage).sum()
+            logs += 2.0 * (np.sum(np.log(np.diag(solve.factor[0]))) - plain)
+            out.append(self.freedom * np.log(solve.loss) + logs + self.fixed.log_det)
+        return np.array(out)
+
+    def slope(self, shrinkages: NDArray) -> NDArray:
+        out = []
+        for shrinkage in shrinkages:
+            solve = self._solve(shrinkage)
+            energy = shrinkage * (solve.pairs @ solve.pairs)
+            out.append(self._pairs_edf(solve, shrinkage) - energy * self.freedom / solve.loss)
+        return np.array(out)
+
+    def at(self, shrinkage: float) -> Point:
+        solve, fixed = self._solve(shrinkage), self.fixed
+        b, u, count = solve.named, solve.pairs, len(fixed.parts)
+        pull = fixed.apply(b)
+        finite = np.isfinite(shrinkage)
+        energy = np.append(b @ pull, shrinkage * (u @ u) if finite else 0.0)
+        covariance = cho_solve(solve.factor, np.eye(len(b)), check_finite=False)
+        edf = np.append(
+            fixed.rank_terms - fixed.traces(covariance), self._pairs_edf(solve, shrinkage)
+        )
+        rest = np.column_stack([pull, np.zeros(len(b))])
+        coupling = np.zeros((count + 1,) * 2)
+        if finite:
+            rest[:, -1] = -shrinkage * (self.direct.named @ (solve.shrunk * u))
+            coupling[-1, -1] = shrinkage**2 * float(solve.shrunk @ u**2)
+        coupling += rest.T @ covariance @ rest
+        return Point(
+            lambdas=fixed.lambdas,
+            shrinkage=shrinkage,
+            scale=solve.loss / self.freedom,
+            freedom=self.freedom,
+            named=b,
+            pairs=u,
+            edf=edf,
+            energy=energy,
+            coupling=coupling,
+            probe_scores=np.zeros((0, count + 1)),
+        )
