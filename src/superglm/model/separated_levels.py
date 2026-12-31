@@ -1238,16 +1238,22 @@ def named_rows(model, frame) -> NDArray:
 
 
 def unnamed_directions(model) -> NDArray | None:
-    """Return dense held directions not named by a term record (``held_unnamed``), or ``None``."""
+    """Return dense held directions not named by a term record (``held_unnamed``), or ``None``.
+
+    NEON: With those of a curve's own record, which an edit by hand clears (``release_hand_set``).
+    """
     result = getattr(model, "_result", None)
     held, unnamed = (getattr(result, f"held_{name}", None) for name in ("directions", "unnamed"))
-    if held is None:
-        sets = separated_sets_of(model._specs, model._interaction_specs)
-        width = 1 + max((group.end for group in model._groups), default=0)
-        return dense_directions([its.places for its in sets], width)
-    if unnamed is None:
+    if held is not None and unnamed is None:
         return held  # Model saved when only unnamed directions were stored.
-    return held[:, list(unnamed)].toarray() if unnamed else None
+    sets = separated_sets_of(model._specs, model._interaction_specs)
+    width = 1 + max((group.end for group in model._groups), default=0)
+    own = [its.places for its in sets if held is None or len(its.terms) == 1]
+    found = dense_directions(own, width)
+    if held is None or not unnamed:
+        return found
+    rest = held[:, list(unnamed)].toarray()
+    return rest if found is None else np.hstack([rest, found])
 
 
 def _raw_base(spec) -> Any | None:

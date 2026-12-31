@@ -1571,26 +1571,41 @@ def test_a_price_set_by_hand_is_the_users(what):
     assert len(said_by(lambda: model.predict(X))[1]) == 1
 
 
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
 @pytest.mark.parametrize("kind", ["range", "pieces"])
-def test_a_curve_s_end_set_by_hand_is_the_users(kind):
-    """NEON: The end's own value set by hand is no longer named; another value's leaves it named."""
+def test_a_curve_s_end_set_by_hand_is_the_users(kind, method):
+    """NEON: The end's own value set by hand is no longer named, and has an error; another value's
+    leaves it named and blank."""
     from superglm.editor import EditorSession
 
     X, y, gone, own, _ = _runs_off(kind)
     name = "age" if kind == "range" else "band"
-    model = SuperGLM(family="poisson", features={name: own}, selection_penalty=0.0)
-    said_by(lambda: model.fit(X, y))
+    X["z"] = np.random.default_rng(1).uniform(size=len(X))
+    terms = {name: own, "z": Spline(kind="cr", k=5)}
+    model = SuperGLM(family="poisson", features=terms, selection_penalty=0.0)
+    said_by(lambda: getattr(model, method)(X, y))
     for index, times in ((0, 1), (4, 0)):
         session = EditorSession.from_model(model, train_data=(X, y))
         session.set_values(name, [index], [np.log(0.9)])
         edited, _ = said_by(session.to_model)
         assert len(said_by(lambda edited=edited: edited.predict(X[gone]))[1]) == times
-
-
-@pytest.mark.pins_behaviour
-def test_a_year_set_by_hand_says_nothing_of_the_regions_slopes():
         (_, error), _ = said_by(lambda edited=edited: edited.predict_link(X[gone], se_fit=True))
         assert np.isnan(error).all() == np.isnan(error).any() == bool(times)
+
+
+@pytest.mark.parametrize("method", ["fit", "fit_reml"])
+def test_a_level_nobody_has_beside_an_end_without_claims_is_told_too(method):
+    """NEON: "f", which no row has and which no claim places either, is not quoted in silence
+    because "e" beside it has a name of its own in the record."""
+    X, y, _, _, _ = _runs_off("pieces")
+    X["z"] = np.random.default_rng(1).uniform(size=len(X))
+    own = OrderedCategorical(order=list("abcdef"), base="b", basis=Piecewise(list("bcd")))
+    terms = {"band": own, "z": Spline(kind="cr", k=5)}
+    model = SuperGLM(family="poisson", features=terms, selection_penalty=0.0)
+    said_by(lambda: getattr(model, method)(X, y))
+    quote = X[:1].assign(band="f")
+    assert len(said_by(lambda: model.predict(quote))[1]) == 1
+    assert np.isnan(said_by(lambda: model.predict_link(quote, se_fit=True))[0][1]).all()
 
 
 @pytest.mark.parametrize("then", ["", "undo", "reset", "refit", "carry", "save"])

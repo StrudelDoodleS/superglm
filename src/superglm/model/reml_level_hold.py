@@ -328,8 +328,10 @@ class REMLLevelHold:
                 found += terms
                 self.held_sets += [name for f in terms if f.kind == "sets" for name in f.labels]
                 for item in slopes:
-                    told = all(reads_stopped(specs, name) for its in item.terms for name in its)
-                    self._hold(item, named=told)
+                    own = {name for its in item.terms for name in its}
+                    # NEON: A curve's own record names its ends, and an edit by hand clears it.
+                    told = own <= model._specs.keys() and len(own) == 1
+                    self._hold(item, named=told or all(reads_stopped(specs, at) for at in own))
                 if slopes:
                     if self._read_again(specs, frame):
                         numbers = [finding for finding in found if finding.kind == "values"]
