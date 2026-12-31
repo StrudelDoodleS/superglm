@@ -341,7 +341,7 @@ def face_record_at(model, W: NDArray):
         grouped_projected_factor,
     )
     from superglm.solvers.irls_direct import _face_decomposition, _feature_edf
-    from superglm.solvers.rank import weights_fingerprint
+    from superglm.solvers.rank import settle_known_edf, weights_fingerprint
 
     solver = model._solver_pirls_result()
     record = solver.rank_info
@@ -378,13 +378,14 @@ def face_record_at(model, W: NDArray):
             ),
             design.n,
         )
+    hessian_rank = augmented if face_augmented is None else face_augmented
     feature_edf, feature_edf1 = _feature_edf(
         centered,
-        augmented if face is None else face_augmented,
+        hessian_rank,
         factor if face is None else projected_rows,
         face,
     )
-    feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
+    settle_known_edf(feature_edf, curvature, hessian_rank)
     feature_edf.setflags(write=False)
     if feature_edf1 is not None:
         feature_edf1.setflags(write=False)
@@ -420,11 +421,15 @@ def _rank_centered_data_gram(X_active: DesignMatrix, W: NDArray) -> NDArray:
     ).data_gram
 
 
-def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
+def _rank_edf1(rank_info, data_gram: NDArray) -> NDArray:
     """Alternative EDF in the decomposition's retained coefficient space.
 
     On a face the factor decided, the record holds it, read off the face's
     projected rows with the EDF; the formed Gram is not read there.
+
+    Both parts of ``diag(2F - F^2)`` come from the same ``F`` so rounding
+    ``E`` in ``F`` enters only as ``E^2`` where ``F = I``, whereas pairing a
+    settled EDF with a rounded ``F^2`` would leave a first-order error.
     """
     import scipy.linalg
 
@@ -432,7 +437,7 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
         return rank_info.feature_edf1[rank_info.selected_columns].copy()
     decomposition = rank_info.augmented
     if decomposition.rank == 0:
-        return np.zeros_like(edf)
+        return np.zeros(data_gram.shape[0])
 
     if decomposition.cholesky_factor is not None and rank_info.face is None:
         active = decomposition.active_columns
@@ -444,12 +449,12 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
             check_finite=False,
         )
         retained_F = retained_inverse @ retained_gram
-        edf1 = 2.0 * edf
-        edf1[active] -= diagonal_of_square(retained_F)
+        edf1 = np.zeros(data_gram.shape[0])
+        edf1[active] = 2.0 * np.diag(retained_F) - diagonal_of_square(retained_F)
         return edf1
 
     F = rank_info.augmented_inverse() @ data_gram
-    return 2.0 * edf - diagonal_of_square(F)
+    return 2.0 * np.diag(F) - diagonal_of_square(F)
 
 
 def _rank_augmented_covariance(model, rank_info, active_groups):
@@ -1250,7 +1255,7 @@ def _free_inference_info(model):
         if data_gram is None:
             data_gram = _rank_centered_data_gram(X_active, W)
         edf = rank_info.feature_edf[rank_info.selected_columns].copy()
-        edf1 = _rank_edf1(rank_info, data_gram, edf)
+        edf1 = _rank_edf1(rank_info, data_gram)
         R_a = factor_from_gram(data_gram)
         return {
             "W": W,

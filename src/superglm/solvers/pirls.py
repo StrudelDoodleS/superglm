@@ -90,6 +90,7 @@ from superglm.solvers.rank import (
     decompose_factor,
     decompose_gram_if_authoritative,
     diagonal_of_product,
+    settle_known_edf,
 )
 from superglm.solvers.working_rows import (
     coefficient_initial_intercept,
@@ -2438,7 +2439,7 @@ def _fit_pirls_inner(
 
     if has_inference_curvature:
         selected_edf = diagonal_of_product(augmented_rank.pseudo_inverse(), centered.data_gram)
-        selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
+        settle_known_edf(selected_edf, selected_penalty, augmented_rank)
         feature_edf[selected_columns] = selected_edf
         for selected_group, original_group in zip(
             selected_groups,

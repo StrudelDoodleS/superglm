@@ -42,6 +42,7 @@ from superglm.solvers.rank import (
     diagonal_of_product,
     diagonal_of_square,
     face_pseudo_inverse,
+    settle_known_edf,
     weights_fingerprint,
 )
 
@@ -579,15 +580,16 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 centered_final.hessian, face, augmented_factor, dm.n, projected
             )
         )
+        hessian_rank = augmented_rank if face_rank is None else face_rank
         feature_edf, feature_edf1 = _feature_edf(
             centered_final,
-            augmented_rank if face_rank is None else face_rank,
+            hessian_rank,
             augmented_factor if face is None else projected_rows,
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
         )
-        feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
+        settle_known_edf(feature_edf, centered_final.penalty, hessian_rank)
         p_eff = 1.0 + float(np.sum(feature_edf))
         face_inverse = None if face_rank is None else partial(face_pseudo_inverse, face_rank, face)
 

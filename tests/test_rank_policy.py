@@ -1931,7 +1931,7 @@ def test_rank_inference_edf1_spectral_branch_matches_direct_influence(
         augmented=decomposition, face=None, augmented_inverse=decomposition.pseudo_inverse
     )
 
-    actual = state_ops._rank_edf1(rank_info, data_gram, edf)
+    actual = state_ops._rank_edf1(rank_info, data_gram)
 
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 

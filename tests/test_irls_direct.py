@@ -3617,8 +3617,7 @@ class TestDirectSolverBasic:
 
         result, weights, slack = _fit_on_a_face_that_cancels_its_heavy_rows()
         record = result.rank_info
-        edf = record.feature_edf[record.selected_columns].copy()
-        edf1 = _rank_edf1(record, record.take_data_gram(weights), edf)
+        edf1 = _rank_edf1(record, record.take_data_gram(weights))
         assert 25.0 / 9.0 - 2 * slack <= 1.0 + np.sum(edf1) <= 26.0 / 9.0 + 2 * slack
         assert np.all(edf1 >= -2 * slack) and np.all(edf1 <= 1.0 + 2 * slack)
 
