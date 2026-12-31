@@ -695,7 +695,7 @@ def plot_comparison(payload: Comparison, *, fig: Figure | None = None) -> Figure
             axes[1].plot(grid, murphy.a, label="a", **_line(CHART["edited"]))
             axes[1].plot(grid, murphy.b, label="b", **_line(CHART["original"]))
             axes[1].legend(fontsize=LABEL_PT)
-            axes[1].set_title(f"Murphy diagram at the {murphy.level:g} quantile")
+            axes[1].set_title(murphy.title)
             axes[1].set_ylabel("mean elementary score")
             difference = np.asarray(murphy.difference, dtype=np.float64)
             margin = murphy.margin

@@ -71,8 +71,7 @@ def _model(**options) -> SuperGLM:
     return SuperGLM(
         family="poisson",
         features={"lev": lev, "x": SplineTerm(n_knots=6)},
-        selection_penalty=0.0,
-        **options,
+        **{"selection_penalty": 0.0, **options},
     )
 
 
@@ -1171,7 +1170,7 @@ def test_mean_centering_centres_on_the_levels_that_are_not_separated(fitted, met
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
 def test_a_mean_centred_ordered_term_leaves_out_a_special_level_that_is_separated(method):
-    """The levels centre as in ``relativities()``, and the curve has the levels' own errors."""
+    """Mean-centred levels match ``relativities()``, and the curve matches their values and SEs."""
     X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
     lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=SplineTerm(k=4))
     _fit(model := _model(lev=lev), X, y, exposure, method)
@@ -1186,6 +1185,27 @@ def test_a_mean_centred_ordered_term_leaves_out_a_special_level_that_is_separate
     ]
     np.testing.assert_allclose(drawn[0], centred.log_relativity[:4], atol=1e-3)
     np.testing.assert_allclose(drawn[1], centred.se_log_relativity[:4], rtol=0.01)
+
+
+@pytest.mark.parametrize(
+    ("method", "constraint", "selection_penalty"),
+    [
+        ("fit", Constraint.fit.increasing, 0.0),
+        ("fit_reml", Constraint.fit.increasing, 0.0),
+        ("fit", None, 0.001),
+    ],
+)
+def test_a_special_level_separates_whatever_holds_the_curve(method, constraint, selection_penalty):
+    """A shape rule or a selection penalty holds the curve only, never the levels beside it."""
+    X, y, exposure = _book(levels=("1", "2", "3", "4", "unknown"))
+    basis = SplineTerm(kind="ps", k=5, constraint=constraint)
+    lev = OrderedCategorical(order=list("1234"), specials=["unknown"], basis=basis)
+    model = _model(lev=lev, selection_penalty=selection_penalty)
+    assert _of(_fit(model, X, y, exposure, method), SeparationWarning)
+    centred = model.term_inference("lev", centering="mean")
+    assert centred.separated.tolist() == [False] * 4 + [True]
+    assert centred.log_relativity[:4].mean() == pytest.approx(0.0, abs=1e-12)
+    assert np.all(centred.se_log_relativity[:4] < 0.5)
 
 
 # ── row 6: the rating table says which factor is not an estimate ──────────
@@ -1221,6 +1241,7 @@ def test_the_rating_table_names_a_separated_special_level_of_an_ordered_term():
             payload = model.rating_table_payload(X, y, offset=np.log(exposure), centering=centering)
         block = next(b for b in payload.main_effects if b.name == "lev")
         assert block.note is not None and block.note.startswith("Not estimates: unknown.")
+        assert "RandomEffect" in block.note and "collapse_levels" not in block.note
 
 
 def test_the_rating_table_marks_the_factors_a_base_column_cell_moves():

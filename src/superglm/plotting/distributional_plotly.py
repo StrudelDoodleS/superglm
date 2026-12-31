@@ -1037,7 +1037,7 @@ def plotly_comparison(payload: Any) -> go.Figure:
     murphy = payload.murphy
     titles = [f"{payload.score} score difference by segment"]
     if murphy is not None:
-        titles += [f"Murphy diagram at quantile {murphy.level:g}", "elementary score difference"]
+        titles += [murphy.title, "elementary score difference"]
     fig = make_subplots(rows=len(titles), cols=1, subplot_titles=titles, vertical_spacing=0.12)
 
     fig.add_trace(

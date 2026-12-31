@@ -105,14 +105,14 @@ def _recenter_term(
     new_ci_hi_sim = _maybe_array(
         ti.ci_upper_simultaneous * factor if ti.ci_upper_simultaneous is not None else None
     )
+    if ti.interval_df is not None:
+        # A centred level depends on every level averaged over, so their fewest df apply.
+        behind = np.broadcast_to(ti.interval_df, log_rel.shape)
+        fewest = float(np.min(behind if centre_on is None else behind[centre_on]))
+        ti = replace(ti, interval_df=fewest)
     if se_centered is not None:
         new_se = np.asarray(se_centered, dtype=np.float64)
-        # A centred level depends on every level averaged over, so their fewest df apply.
-        df = ti.interval_df
-        if df is not None:
-            behind = np.broadcast_to(df, log_rel.shape)
-            df = float(np.min(behind if centre_on is None else behind[centre_on]))
-        ti, z_alpha = replace(ti, interval_df=df), critical_value(ti.alpha, df)
+        z_alpha = critical_value(ti.alpha, ti.interval_df)
         new_ci_lo = _maybe_array(_safe_exp(new_log_rel - z_alpha * new_se))
         new_ci_hi = _maybe_array(_safe_exp(new_log_rel + z_alpha * new_se))
         if ti.critical_value_simultaneous is not None:

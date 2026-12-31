@@ -1167,7 +1167,9 @@ def _scan_separation(
     blocked = np.zeros(1 + compiled.design.p, dtype=bool)
     for g in compiled.groups:  # A reaching cap bounds a level's slope as well.
         name = str(g.feature_name)
-        blocked[1 + g.start : 1 + g.end] = name in capped or _penalised(name)
+        blocked[1 + g.start : 1 + g.end] = name in capped or (
+            _penalised(name) and penalty_targets_group(selection_penalty, g)
+        )
         if caps_enforced and isinstance(spec := compiled.specs.get(name), Categorical):
             blocked[1 + g.start : 1 + g.end] |= spec._capped_levels()
     slopes = separated_slopes(

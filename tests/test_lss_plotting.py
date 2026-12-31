@@ -459,8 +459,11 @@ def test_a_murphy_difference_is_drawn_with_the_band_the_comparison_asked_for(alp
     corners = plot_comparison(payload).axes[2].collections[0].get_paths()[0].vertices
     drawn = [corners[corners[:, 0] == x, 1].max() for x in murphy.thresholds]
     np.testing.assert_allclose(drawn, upper)
-    band = next(t for t in plotly_comparison(payload).data if t.name == "simultaneous band")
+    figure = plotly_comparison(payload)
+    band = next(t for t in figure.data if t.name == "simultaneous band")
     np.testing.assert_allclose(band.y[:3], upper)
+    titles = plot_comparison(payload).axes[1].get_title(), figure.layout.annotations[1].text
+    assert all("mean" in title and "quantile" not in title for title in titles)
 
 
 def test_comparison_without_segments_or_murphy(case, flat_fit) -> None:

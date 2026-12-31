@@ -2972,6 +2972,7 @@ def _reference_curve(X, y, basis, groups: dict[str, list[str]]):
 @pytest.mark.parametrize("base", [0, 1, 2])
 def test_merged_bands_may_be_numbered_like_the_bands_they_hold(base) -> None:
     """A group's name is a label: ``"2"`` for bands 3 and 4 gives the errors ``"34"`` gives."""
+    sm = pytest.importorskip("statsmodels.api")
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"band": rng.choice(list("123456"), 600, p=[0.05, 0.1, 0.15, 0.2, 0.2, 0.3])})
     y = rng.poisson(np.exp(0.15 * X["band"].astype(int))).astype(float)
@@ -2982,20 +2983,23 @@ def test_merged_bands_may_be_numbered_like_the_bands_they_hold(base) -> None:
             order=list("123456"),
             base=names[base],
             grouping=collapse_levels(X["band"], groups=groups),
-            basis=Polynomial(degree=2),
+            basis=Polynomial(degree=1),
         )
         model = SuperGLM(family="poisson", features={"band": spec}, selection_penalty=0.0).fit(X, y)
         native, mean = (model.term_inference("band", centering=c) for c in ("native", "mean"))
         rows = [row.se for row in model.summary()._coef_rows if row.se is not None]
-        return [
-            native.se_log_relativity,
-            mean.se_log_relativity,
-            mean.smooth_curve.se_log_relativity,
-            rows,
-        ]
+        curve = np.interp([0.5, 2.5, 4.5], mean.smooth_curve.x, mean.smooth_curve.se_log_relativity)
+        return native.se_log_relativity, mean.se_log_relativity, curve, rows
 
-    for numbered, named in zip(errors(["1", "2", "3"]), errors(["12", "34", "56"]), strict=True):
-        np.testing.assert_allclose(numbered, named, rtol=1e-9)
+    numbered = errors(["1", "2", "3"])
+    for ours, named in zip(numbered, errors(["12", "34", "56"]), strict=True):
+        np.testing.assert_allclose(ours, named, rtol=1e-9)
+    # A straight line through the merged bands, each at the mean of its members' positions.
+    place = np.repeat([0.5, 2.5, 4.5], 2)
+    line = sm.add_constant(place[X["band"].astype(int) - 1])
+    slope = sm.GLM(y, line, family=sm.families.Poisson()).fit().bse[1]
+    np.testing.assert_allclose(numbered[0], np.abs(place - place[2 * base]) * slope, atol=1e-7)
+    np.testing.assert_allclose(numbered[1], np.abs(place - 2.5) * slope, atol=1e-7)
 
 
 def test_a_grouped_display_curve_is_the_fitted_curve_bit_for_bit() -> None:

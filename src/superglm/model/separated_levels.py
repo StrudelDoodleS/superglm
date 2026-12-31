@@ -219,11 +219,16 @@ def unnamed_curves(curves, specs: Mapping[str, Any]) -> list[SeparatedCurve]:
     return [curve for curve in curves if not named(curve)]
 
 
+def _level_kind(spec) -> str:
+    """Return the ``diagnostics.separation.NOUNS`` key of a main effect's separated labels."""
+    return {"numeric": "values", "ordered": "specials"}.get(spec._term_kind, "levels")
+
+
 def predicted_separated_levels(name, spec, values: NDArray) -> tuple[str, str] | None:
     """Return ``(kind, label_text)`` for recorded separated labels reached by ``values``, or ``None``."""
     met = spec._predicted_levels(values)
     named = [label for label in separated_labels(spec) if label in met]
-    kind = {"numeric": "values", "ordered": "specials"}.get(spec._term_kind, "levels")
+    kind = _level_kind(spec)
     noun = "values" if kind == "values" else "levels"
     return (kind, f"{name!r} {noun} {', '.join(map(str, named))}") if named else None
 
@@ -799,7 +804,8 @@ def separated_sources(model, name: str) -> list[tuple[str, str]]:
 
     def levels(term: str, of: str = "") -> list[tuple[str, str]]:
         held, spec = record.levels.get(term, ()), model._specs[term]
-        kind, noun = ("levels", "level") if hasattr(spec, "_non_base") else ("values", "value")
+        kind = _level_kind(spec)
+        noun = "value" if kind == "values" else "level"
         return [(kind, f"{noun} {level}{of}") for level in separated_labels(spec) if level in held]
 
     def cells(term: str, of: str = "") -> list[tuple[str, str]]:

@@ -166,7 +166,10 @@ def bounded_columns(specs, interaction_specs, groups) -> np.ndarray:
             elif hasattr(spec, "_pairs") and name in set(reach.held) - reach.held_from_below:
                 loose = _cells_below(specs, spec, [owner for owner, _ in reach.held[name]])
                 bounded = np.array([pair not in loose for pair in spec._pairs])
-            mask[group.start : group.end] = bounded
+            # An ordered term's rule holds its curve; its special levels and blank rows stay free.
+            mask[group.start : group.end] = bounded & (
+                group.subgroup_type not in ("special", BLOCK)
+            )
     return mask
 
 

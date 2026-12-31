@@ -340,14 +340,13 @@ class _TermReport:
         )
 
     def ordered(self) -> TermInference:
-        """Return K levels with SEs against the base level, and on a spline basis the fitted curve.
+        """Return the ordered and special levels with base-anchored SEs, plus the fitted curve.
 
-        A step-mode pickle reaches here and raises the migration error from
-        ``spec.reconstruct``. Specials are free levels with no position on the spline
-        axis: they stay out of ``level_x`` and are flagged for renderers, matched on
-        the labels ``reconstruct`` exported rather than ``spec._specials`` (which is
-        string-coerced). ``centering="mean"`` centres on the levels given by
-        ``level_flags``, matching ``relativities()``.
+        Legacy step-mode pickles raise a migration error inside ``spec.reconstruct``.
+        Special levels sit off the ordered axis, so they are omitted from ``level_x``
+        and flagged using the exported labels from ``reconstruct`` rather than the
+        string-coerced ``spec._specials``. Under ``centering="mean"``, centring averages
+        the levels selected by ``level_flags``, matching ``relativities()``.
         """
         from superglm.features.factor_smooth import with_population_curve
         from superglm.features.spline import _SplineBase
@@ -427,11 +426,13 @@ class _TermReport:
     def ordered_curve(
         self, raw: dict, smooth_levels: list, centre_on: NDArray | None, level_df: NDArray | None
     ) -> SmoothCurve:
-        """An ordered spline's fitted curve, with its errors when the term carries them.
+        """Return an ordered term's fitted curve with its standard errors and confidence band.
 
-        The curve is a statement about the spline block alone, so its errors are too: the
-        free-level block is filtered out of the covariance groups. A mean-centred curve leans on
-        every level in ``centre_on`` (all when ``None``) and takes their fewest ``level_df``.
+        Under ``centering="native"``, the curve depends only on the smooth block, so
+        free-level blocks are excluded from its covariance groups. Under
+        ``centering="mean"``, the curve is centred on the levels in ``centre_on``
+        (all levels when ``None``), including any free levels in that set, and uses
+        their minimum ``level_df`` for its confidence band.
         """
         spec = self.spec
         inner = spec._spline

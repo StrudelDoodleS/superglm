@@ -291,7 +291,7 @@ def _dispatch_plotly(
 
 
 def _reconstruct_interaction(model, name: str, *, n_points: int, alpha: float = 0.05) -> dict:
-    """Reconstruct an interaction, threading grid size and interval level when supported."""
+    """Reconstruct an interaction, passing grid size and significance level where supported."""
     ispec = model._interaction_specs[name]
     from superglm.features.factor_smooth import FactorSmooth
 
@@ -307,13 +307,13 @@ def _reconstruct_interaction(model, name: str, *, n_points: int, alpha: float = 
 
 
 def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.05) -> dict:
-    """A factor smooth's level curves in the varying-coefficient shape.
+    """Return a factor smooth's per-level curves in the varying-coefficient plot layout.
 
-    The curves and their ``1 - alpha`` intervals are the ones
-    ``SuperGLM.factor_smooth`` reports, on its grid of ``n_points`` values of
-    the smoothed variable: each level's own curve for ``basis="fs"``, its
-    deviation from the population curve for ``basis="sz"``. Every level has a
-    curve, so there is no base level.
+    Curves and their ``1 - alpha`` pointwise confidence bands match
+    ``SuperGLM.factor_smooth`` on a grid of ``n_points`` values of the smoothed
+    variable: each level's full curve for ``basis="fs"`` and its deviation from
+    the population curve for ``basis="sz"``. Every level has a curve, so no base
+    level is set.
     """
     from superglm.inference.factor_smooths import factor_smooth_result
 

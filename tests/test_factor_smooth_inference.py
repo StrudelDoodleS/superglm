@@ -564,7 +564,7 @@ def test_factor_smooth_standard_errors_survive_a_near_singular_level() -> None:
 
 
 def test_a_factor_smooth_plot_draws_the_interval_asked_for() -> None:
-    """The bands of ``plot(alpha=)`` are the ones ``factor_smooth(confidence_level=)`` reports."""
+    """Confidence bands from ``plot(alpha=)`` match ``factor_smooth`` at ``1 - alpha``."""
     import matplotlib
 
     matplotlib.use("Agg")
