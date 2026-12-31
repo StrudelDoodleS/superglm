@@ -31,6 +31,7 @@ from superglm.solvers.centered_system import (
 from superglm.solvers.irls_direct._centred import _system_offset_mean
 from superglm.solvers.pirls import REMLGeometrySummary
 from superglm.solvers.rank import (
+    _EDF_ROUNDING,
     SHARED_RANK_POLICY,
     RankDecomposition,
     RankInfo,
@@ -42,7 +43,7 @@ from superglm.solvers.rank import (
     diagonal_of_product,
     diagonal_of_square,
     face_pseudo_inverse,
-    influence_diagonal,
+    influence_diagonals,
     weights_fingerprint,
 )
 
@@ -265,29 +266,36 @@ def _feature_edf(
     factor: Callable[[int], NDArray],
     face: NDArray | None = None,
     inverse: NDArray | None = None,
+    data_rows: Callable[[], NDArray] | None = None,
 ) -> tuple[NDArray, NDArray | None]:
-    """``diag((D + S)^+ D)``: each coefficient's effective degrees of freedom, and its ``edf1``.
+    """Return ``diag((D + S)^+ D)`` (per-coefficient EDF) and optionally ``edf1``.
 
-    ``D`` is the centred data Gram, ``S`` the penalty; on an active face ``Z`` the diagonal is
-    ``diag(Z (Z'(D + S)Z)^+ Z'D)``, read off the projected rows ``factor(0)`` where the factor
-    decided the face (``_face_factor_edf``); elsewhere ``edf1`` is ``None``. A diagonal that is
-    not finite (subnormal weights) is recomputed scaled: off a face by ``J = diag(2^k_j)``, which
-    leaves ``diag(H^+ D)`` unchanged (van der Sluis 1969), on a face by one power of two.
-    ``factor(exponent)`` gives the rows at scale ``2^-exponent``; ``inverse`` is
-    ``face_pseudo_inverse(decomposition, face)`` when already formed.
+    ``D`` is the centred data Gram and ``S`` is the quadratic penalty. Off an active constraint
+    face, ``influence_diagonals`` returns ``edf1`` when unpenalised or when the row route reads
+    the lazy factor ``data_rows()`` (``R'R = D``), and ``None`` on the Gram route. On a face
+    ``Z``, ``_face_factor_edf`` reads ``diag(Z (Z'(D + S)Z)^+ Z'D)`` and ``edf1`` from projected
+    rows ``factor(0)`` if the factor decided the face or ``rounding()`` > ``_EDF_ROUNDING``.
+    Non-finite diagonals (subnormal working weights) are recomputed scaled, by ``J = diag(2^k_j)``
+    off a face (van der Sluis 1969) or by one power of two on one. ``factor(exponent)`` supplies
+    rows at scale ``2^-exponent``; ``inverse`` reuses ``face_pseudo_inverse`` if already formed.
     """
-    if face is not None and decomposition.method == "qr_svd":
-        return _face_factor_edf(factor(0), centered_penalty_factor(centered), face)
+    root = partial(centered_penalty_factor, centered)
+    if face is not None and (
+        decomposition.method == "qr_svd" or decomposition.rounding() > _EDF_ROUNDING
+    ):
+        return _face_factor_edf(factor(0), root(), face)
     if inverse is None:
         inverse = face_pseudo_inverse(decomposition, face)
+    unscaled_edf1 = None
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        unscaled = (
-            influence_diagonal(decomposition, inverse, centered.data_gram, centered.penalty)
-            if face is None
-            else diagonal_of_product(inverse, centered.data_gram)
-        )
+        if face is None:
+            unscaled, unscaled_edf1 = influence_diagonals(
+                decomposition, inverse, centered.data_gram, centered.penalty, data_rows, root
+            )
+        else:
+            unscaled = diagonal_of_product(inverse, centered.data_gram)
     if np.all(np.isfinite(unscaled)):
-        return unscaled, None
+        return unscaled, unscaled_edf1
     hessian = centered.hessian
     largest = float(np.max(np.abs(hessian), initial=0.0))
     if largest == 0.0 or not math.isfinite(largest):
@@ -305,7 +313,7 @@ def _feature_edf(
             np.ldexp(part, pair) for part in (centered.data_gram, centered.penalty)
         )
         inverse = equilibrated.pseudo_inverse()
-        return influence_diagonal(equilibrated, inverse, scaled_gram, scaled_penalty), None
+        return influence_diagonals(equilibrated, inverse, scaled_gram, scaled_penalty)
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
@@ -579,6 +587,10 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 dm, np.ldexp(W, -exponent), face, center=centre, center_lo=centre_lo
             )[0]
 
+        def data_rows() -> NDArray:
+            centre, centre_lo = final_system.centre_pair()
+            return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
+
         projected = partial(_projected_rank, dm, fit.groups, W, centered_final)
         face_rank = (
             None
@@ -587,16 +599,21 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 centered_final.hessian, face, augmented_factor, dm.n, projected
             )
         )
+        hessian_rank = augmented_rank if face_rank is None else face_rank
         feature_edf, feature_edf1 = _feature_edf(
             centered_final,
-            augmented_rank if face_rank is None else face_rank,
+            hessian_rank,
             augmented_factor if face is None else projected_rows,
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
+            data_rows=data_rows,
         )
         feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
-        p_eff = 1.0 + float(np.sum(feature_edf))
+        # Unpenalised, tr(F) equals the integer rank, free or on a face; using it directly
+        # avoids rounding in the sum of per-column shares.
+        penalised = np.any(centered_final.penalty)
+        p_eff = 1.0 + float(np.sum(feature_edf) if penalised else hessian_rank.rank)
         face_inverse = None if face_rank is None else partial(face_pseudo_inverse, face_rank, face)
 
         step_data_rank = step.data_rank

@@ -43,6 +43,7 @@ from superglm.solvers.centered_system import (
     grouped_projected_factor,
     grouped_structural_nulls,
     grouped_weighted_factor,
+    penalty_factor,
     two_pass_centred_gram,
 )
 from superglm.solvers.clip_rows import (
@@ -89,7 +90,7 @@ from superglm.solvers.rank import (
     decide_data_rank,
     decompose_factor,
     decompose_gram_if_authoritative,
-    influence_diagonal,
+    influence_diagonals,
 )
 from superglm.solvers.working_rows import (
     coefficient_initial_intercept,
@@ -2437,8 +2438,15 @@ def _fit_pirls_inner(
     group_edf = {group.name: 0.0 for group in groups}
 
     if has_inference_curvature:
-        selected_edf = influence_diagonal(
-            augmented_rank, augmented_rank.pseudo_inverse(), centered.data_gram, centered.penalty
+        selected_edf, selected_edf1 = influence_diagonals(
+            augmented_rank,
+            augmented_rank.pseudo_inverse(),
+            centered.data_gram,
+            centered.penalty,
+            lambda: grouped_weighted_factor(
+                selected_dm, W_final, center=centre, center_lo=centre_lo
+            ),
+            penalty_rows or (lambda: penalty_factor(centered.penalty)),
         )
         selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
         feature_edf[selected_columns] = selected_edf
@@ -2449,6 +2457,7 @@ def _fit_pirls_inner(
         ):
             group_edf[original_group.name] = float(np.sum(selected_edf[selected_group.sl]))
     else:
+        selected_edf1 = augmented_rank.solved_shares()
         # Breheny & Huang (2009) group-lasso EDF.  ``p_g`` reads
         # ``GroupSlice.penalty_size``, as the ``sqrt(p_g)`` weight does.  The
         # per-column share divides by the emitted width, so the columns sum
@@ -2467,6 +2476,11 @@ def _fit_pirls_inner(
             group_edf[group.name] = df_group
             feature_edf[group.sl] = df_group / group.size
 
+    feature_edf1 = None
+    if selected_edf1 is not None:
+        feature_edf1 = np.zeros(p)
+        feature_edf1[selected_columns] = selected_edf1
+        feature_edf1.setflags(write=False)
     mean_x = np.zeros(p)
     mean_x[selected_columns] = centered.mean_x
     selected_columns.setflags(write=False)
@@ -2484,6 +2498,7 @@ def _fit_pirls_inner(
         augmented=augmented_rank,
         coefficient=coefficient_rank,
         feature_edf=feature_edf,
+        feature_edf1=feature_edf1,
         group_edf=group_edf,
         objective_loss=None,
         covariance_policy="rule_free",

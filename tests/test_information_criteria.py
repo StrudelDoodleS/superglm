@@ -109,11 +109,6 @@ def test_the_formulas_at_counts_worked_by_hand():
     curves = CountedParameters(2.5, {"x": 0.75, "z": -0.25}, ("dispersion", "p"))
     assert (curves.aic_df, curves.bic_df) == (5.0, 4.5)
     assert information_criteria(-1.0, CountedParameters(4.0), 5)["aicc"] == np.inf
-    # Spare room below 0.0005 counts as zero (inf); genuine room (0.001) stays finite.
-    rounded, room = CountedParameters(4.0 - 4e-4), CountedParameters(3.999)
-    assert information_criteria(-1.0, rounded, 5)["aicc"] == np.inf
-    by_hand = 2.0 + 2 * 3.999 + 2 * 3.999 * 4.999 / 0.001
-    assert information_criteria(-1.0, room, 5)["aicc"] == pytest.approx(by_hand, rel=1e-9)
     assert ebic_term(10, 3) == pytest.approx(np.log(120), rel=1e-12)
 
 

@@ -58,7 +58,7 @@ from superglm.solvers.rank import (
     decompose_gram,
     decompose_gram_if_authoritative,
     diagonal_of_square,
-    influence_diagonal,
+    influence_diagonals,
     penalized_rank_certified,
     selected_group_name_set,
 )
@@ -289,6 +289,8 @@ def _legacy_rank_state(model, solver, W: NDArray):
 
 def _legacy_active_state(model, solver, W: NDArray):
     """Rebuild old fit inference with grouped, centered coefficient algebra."""
+    from superglm.solvers.centered_system import centered_penalty_factor, grouped_weighted_factor
+
     design, active_groups, centered, coefficient_rank, profile_rank, data_rank = _legacy_rank_state(
         model, solver, W
     )
@@ -303,7 +305,7 @@ def _legacy_active_state(model, solver, W: NDArray):
             _public_augmented_covariance(model, augmented, active_groups),
             np.empty((0, 0)),
             np.empty((0, 0)),
-            np.empty(0),
+            (np.empty(0), None),
             data_rank,
         )
     _, xtw1, _, _ = centered.raw_weighted_moments()
@@ -317,6 +319,7 @@ def _legacy_active_state(model, solver, W: NDArray):
     augmented[1:, 0] = intercept_cross
     augmented[1:, 1:] = profile_inverse
     augmented = _public_augmented_covariance(model, augmented, active_groups)
+    centre, centre_lo = centered.centre_pair()
     return (
         design,
         active_groups,
@@ -324,7 +327,14 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
-        influence_diagonal(profile_rank, profile_inverse, centered.data_gram, centered.penalty),
+        influence_diagonals(
+            profile_rank,
+            profile_inverse,
+            centered.data_gram,
+            centered.penalty,
+            lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
+            partial(centered_penalty_factor, centered),
+        ),
         data_rank,
     )
 
@@ -342,6 +352,7 @@ def face_record_at(model, W: NDArray):
         centered_penalty_factor,
         grouped_augmented_factor,
         grouped_projected_factor,
+        grouped_weighted_factor,
     )
     from superglm.solvers.irls_direct import _face_decomposition, _feature_edf
     from superglm.solvers.rank import weights_fingerprint
@@ -386,6 +397,7 @@ def face_record_at(model, W: NDArray):
         augmented if face is None else face_augmented,
         factor if face is None else projected_rows,
         face,
+        data_rows=lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
     )
     feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
     feature_edf.setflags(write=False)
@@ -423,24 +435,20 @@ def _rank_centered_data_gram(X_active: DesignMatrix, W: NDArray) -> NDArray:
     ).data_gram
 
 
-def _rank_edf1(rank_info, data_gram: NDArray) -> NDArray:
-    """Alternative EDF in the decomposition's retained coefficient space.
+def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
+    """Return Wood's alternative EDF ``diag(2F - F^2)`` in the retained coefficient space.
 
-    On a face the factor decided, the record holds it, read off the face's
-    projected rows with the EDF; the formed Gram is not read there.
-
-    Both parts of ``diag(2F - F^2)`` come from the same ``F``, rather than
-    pairing ``F^2`` with the fit's reported EDF. Where ``F = I``, rounding
-    ``E`` in ``F`` then enters only as ``E^2``; it also stays consistent when
-    reported EDF is not ``diag(F)`` (as under a sparse group lasso).
+    Returns ``rank_info.feature_edf1`` when the solver recorded it (unpenalised fits, row-route
+    and face-factor reads, and proximal BCD without quadratic curvature) without reading
+    ``data_gram``. Otherwise forms ``2 * edf - diag(F^2)`` from ``data_gram``.
     """
     import scipy.linalg
 
-    if rank_info.face is not None and rank_info.feature_edf1 is not None:
+    if rank_info.feature_edf1 is not None:
         return rank_info.feature_edf1[rank_info.selected_columns].copy()
     decomposition = rank_info.augmented
     if decomposition.rank == 0:
-        return np.zeros(data_gram.shape[0])
+        return np.zeros_like(edf)
 
     if decomposition.cholesky_factor is not None and rank_info.face is None:
         active = decomposition.active_columns
@@ -452,12 +460,12 @@ def _rank_edf1(rank_info, data_gram: NDArray) -> NDArray:
             check_finite=False,
         )
         retained_F = retained_inverse @ retained_gram
-        edf1 = np.zeros(data_gram.shape[0])
-        edf1[active] = 2.0 * np.diag(retained_F) - diagonal_of_square(retained_F)
+        edf1 = 2.0 * edf
+        edf1[active] -= diagonal_of_square(retained_F)
         return edf1
 
     F = rank_info.augmented_inverse() @ data_gram
-    return 2.0 * np.diag(F) - diagonal_of_square(F)
+    return 2.0 * edf - diagonal_of_square(F)
 
 
 def _rank_augmented_covariance(model, rank_info, active_groups):
@@ -1258,7 +1266,7 @@ def _free_inference_info(model):
         if data_gram is None:
             data_gram = _rank_centered_data_gram(X_active, W)
         edf = rank_info.feature_edf[rank_info.selected_columns].copy()
-        edf1 = _rank_edf1(rank_info, data_gram)
+        edf1 = _rank_edf1(rank_info, data_gram, edf)
         R_a = factor_from_gram(data_gram)
         return {
             "W": W,
@@ -1272,7 +1280,7 @@ def _free_inference_info(model):
             "coefficient_estimable": _record_coefficient_mask(model),
         }
 
-    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, edf, data_rank = (
+    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, shares, data_rank = (
         _legacy_active_state(model, solver, W)
     )
     if X_active.p == 0:
@@ -1288,8 +1296,9 @@ def _free_inference_info(model):
             "coefficient_estimable": np.zeros(len(solver.beta), dtype=bool),
         }
 
-    F = profile_inverse @ data_gram
-    edf1 = 2.0 * np.diag(F) - diagonal_of_square(F)
+    edf, edf1 = shares
+    if edf1 is None:
+        edf1 = 2.0 * edf - diagonal_of_square(profile_inverse @ data_gram)
 
     R_a = factor_from_gram(data_gram)
 

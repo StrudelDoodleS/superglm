@@ -72,15 +72,11 @@ def information_criteria(
 
     ``size`` is the weight contract's observation count
     (``dispersion.observation_count``). ``aicc`` is ``inf`` whenever
-    ``size - counted.aic_df - 1`` is below ``0.0005``.
+    ``size <= counted.aic_df + 1``.
     """
     df = counted.aic_df
     aic = -2.0 * log_likelihood + 2.0 * df
     spare = size - df - 1.0
-    # Spare below 5e-4 prints as zero to three decimals and can be ill-conditioned EDF rounding.
-    # At 5e-4 the correction already adds at least 8,000 to AIC, so no comparison turns on it.
-    if spare < 5e-4:
-        spare = 0.0
     return {
         "aic": float(aic),
         "bic": float(-2.0 * log_likelihood + np.log(size) * counted.bic_df),

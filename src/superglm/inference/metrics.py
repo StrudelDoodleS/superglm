@@ -114,6 +114,7 @@ from superglm.solvers.rank import (
     decompose_gram_if_authoritative,
     diagonal_of_square,
     face_pseudo_inverse,
+    influence_diagonals,
     selected_group_name_set,
     streamed_weighted_factor,
 )
@@ -1756,6 +1757,16 @@ class ModelMetrics:
             profile_rank,
             partial(_coefficient_estimability, data_rank, self._groups, active_groups, len(beta)),
         )
+
+        def data_rows() -> NDArray:
+            row_centre, row_centre_lo = _centre_pair(X_a, W)
+            return streamed_weighted_factor(
+                iter_dense_chunks(X_a), W, center=row_centre, center_lo=row_centre_lo
+            )
+
+        self.__dict__["_reformed_influence"] = lambda inverse: influence_diagonals(
+            profile_rank, inverse, centered_data_gram, S_active, data_rows, root
+        )
         self.__dict__["_intercept_centre"] = centre = _active_centre(
             XtW1, W, self._groups, active_groups, len(beta), centre_shift
         )
@@ -1930,9 +1941,9 @@ class ModelMetrics:
 
         data_gram = self._active_centered_data_gram
         profile_inverse = self._active_info[3][1:, 1:]
-        F = profile_inverse @ data_gram
-        edf = np.diag(F)
-        edf1 = 2.0 * edf - diagonal_of_square(F)
+        edf, edf1 = self.__dict__["_reformed_influence"](profile_inverse)
+        if edf1 is None:
+            edf1 = 2.0 * edf - diagonal_of_square(profile_inverse @ data_gram)
         return edf, edf1
 
     @property

@@ -234,25 +234,75 @@ def diagonal_of_product(left: NDArray, right: NDArray) -> NDArray:
     return np.einsum("ij,ji->i", left, right)
 
 
-def influence_diagonal(
-    decomposition: RankDecomposition, inverse: NDArray, data_gram: NDArray, penalty: NDArray
-) -> NDArray:
-    """Return ``diag(H^+ D)`` for ``H = D + S``, each entry from the smaller of ``D`` and ``S``.
+# Rounding in H^+ scales as eps * cond(H). Above 1e-5 it threatens the three decimal places
+# summary() prints for EDF, so EDF switches to the data rows and penalty root.
+_EDF_ROUNDING = 1e-5
 
-    Here ``D`` is the centred data Gram ``data_gram`` and ``S`` is the quadratic ``penalty``.
-    Because ``H^+ D = H^+ H - H^+ S``, the two readings ``diag(H^+ D)`` and
-    ``diag(H^+ H) - diag(H^+ S)`` agree mathematically. Rounding in ``inverse`` is multiplied by
-    ``D`` in the first and by ``S`` in the second. Taking the smaller diagonal entry limits that
-    error beside near-copies, and any unpenalised column the solve kept on its own reads 1.
 
-    Neither reading forms a ``p``-by-``p`` product; ``diag(H^+ H)`` comes from
-    ``decomposition.solved_shares()``. Pass ``decomposition`` of ``D + S`` with its
-    ``pseudo_inverse()``, off any active constraint face.
+def influence_diagonals(
+    decomposition: RankDecomposition,
+    inverse: NDArray,
+    data_gram: NDArray,
+    penalty: NDArray,
+    data_rows: Callable[[], NDArray] | None = None,
+    root: Callable[[], NDArray] | None = None,
+) -> tuple[NDArray, NDArray | None]:
+    """Return ``diag(F)`` and optionally ``diag(2F - F^2)`` for ``F = (D + S)^+ D``.
+
+    ``D`` is the centred data Gram (``data_gram``), ``S`` is the quadratic penalty (``penalty``),
+    and ``decomposition`` and ``inverse`` belong to ``H = D + S`` in the same coordinates.
+    Because ``F = H^+ H - H^+ S``, each penalised entry is read from the smaller diagonal of
+    ``D`` and ``S`` using two O(p^2) contractions, so rounding in ``H^+`` does not multiply a
+    dominant block.
+
+    Unpenalised fits have ``F = H^+ H`` and return ``solved_shares()`` for both diagonals. When
+    ``H`` is too ill conditioned for three-decimal EDF or the penalised sum turns negative,
+    ``_influence_from_rows`` computes both diagonals from the lazy factors ``data_rows()`` and
+    ``root()`` (satisfying ``R'R = D`` and ``P'P = S``).
+
+    The row route needs one solved block of ``rank`` columns with share 1, so it is skipped when
+    copies are solved together or either factor callable is ``None``. The second return value is
+    ``edf1`` (Wood 2013, sec. 2.4) when computed here, or ``None`` on the Gram route.
     """
+    shares = decomposition.solved_shares()
+    if not np.any(penalty):
+        return shares, shares.copy()
     edf = diagonal_of_product(inverse, data_gram)
     light = np.diag(penalty) <= np.diag(data_gram)
-    edf[light] = (decomposition.solved_shares() - diagonal_of_product(inverse, penalty))[light]
-    return edf
+    edf[light] = (shares - diagonal_of_product(inverse, penalty))[light]
+    solved = shares == 1.0
+    if data_rows is None or root is None or np.count_nonzero(solved) != decomposition.rank:
+        return edf, None
+    free = solved & ~np.any(penalty, axis=0)
+    if decomposition.rounding() > _EDF_ROUNDING or np.sum(edf[~free]) < 0.0:
+        return _influence_from_rows(data_rows(), root(), free, solved & ~free)
+    return edf, None
+
+
+def _influence_from_rows(
+    rows: NDArray, root: NDArray, free: NDArray, penalised: NDArray
+) -> tuple[NDArray, NDArray]:
+    """Return ``diag(F)`` and ``diag(2F - F^2)`` from row factor ``rows`` and penalty ``root``.
+
+    ``free`` and ``penalised`` are disjoint masks over one solved block; left-out columns stay 0.
+    An R-only QR puts ``free`` columns first so they score 1 each and project out of the rest.
+    Stacking the residual rows ``R`` on ``root[:, penalised]``, column-scaling and factoring by
+    QR gives the penalised block ``T^-1 Q_data' R_scaled`` (Wood 2011; Pya and Wood 2015,
+    Appendix 2; Fasiolo et al. 2020, supplement B). Column scaling acts by similarity on that
+    block, so ``diag(F)`` and ``diag(F^2)`` are unchanged without forming ``H``.
+    """
+    first = np.count_nonzero(free)
+    order = np.r_[np.flatnonzero(free), np.flatnonzero(penalised)]
+    rest = np.linalg.qr(rows[:, order], mode="r")[first:, first:]
+    stacked = np.vstack((rest, root[:, penalised]))
+    stacked /= _safe_column_norms(stacked)
+    orthogonal, triangle = np.linalg.qr(stacked)
+    data = slice(rest.shape[0])
+    influence = scipy.linalg.solve_triangular(triangle, orthogonal[data].T @ stacked[data])
+    edf, edf1 = free.astype(float), free.astype(float)
+    edf[penalised] = np.diag(influence)
+    edf1[penalised] = 2.0 * np.diag(influence) - diagonal_of_square(influence)
+    return edf, edf1
 
 
 def diagonal_of_square(matrix: NDArray) -> NDArray:
@@ -1149,6 +1199,18 @@ class RankDecomposition:
             raise RuntimeError("retained spectral basis is unavailable")
         return np.einsum("jk,jk->j", self.solution_basis, self.estimable_functional_basis)
 
+    def rounding(self) -> float:
+        """Return ``eps * cond`` of the equilibrated block solved, or 0 at rank 0.
+
+        Measures the rounding scale of ``pseudo_inverse()`` and of EDF read from the formed
+        Hessian. Uses retained eigenvalues after the rank cut when stored, or the squared
+        Cholesky condition estimate on the full-rank Cholesky path.
+        """
+        values = self.retained_values
+        if values is None:
+            return _EPS * self.pre_truncation_condition**2
+        return _EPS * float(np.max(values) / np.min(values)) if values.size else 0.0
+
     def null_basis(self) -> NDArray:
         if self.parameter_null_basis is None:
             return np.zeros((self.width, 0))
@@ -1337,10 +1399,10 @@ class RankInfo:
     face_rows: NDArray | None = field(default=None, repr=False, compare=False)
     face_augmented: RankDecomposition | None = field(default=None, repr=False, compare=False)
     face_coefficient: RankDecomposition | None = field(default=None, repr=False, compare=False)
-    # On a face the factor decided, Wood's alternative EDF ``diag(2F - F^2)``
-    # of the face fit's influence ``F``, read off its projected rows with
-    # ``feature_edf`` (``irls_direct._face_factor_edf``).  ``None`` elsewhere:
-    # inference forms it from the data Gram.
+    # Wood's alternative EDF ``diag(2F - F^2)`` when recorded alongside ``feature_edf``:
+    # unpenalised fits and row-route reads (``influence_diagonals``), active constraint faces
+    # read from projected rows (``irls_direct._face_factor_edf``), and proximal BCD without
+    # quadratic curvature. ``None`` elsewhere, so inference forms it from the data Gram.
     feature_edf1: NDArray | None = field(default=None, repr=False, compare=False)
     # The covariance a fit publishes on a face: ``"rule_free"``, with no shape row held, which
     # every fit now records, and ``"face"``, the face fit's, for a record saved before fits did:

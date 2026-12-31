@@ -1902,9 +1902,15 @@ def test_rank_inference_edf1_counts_duplicate_retained_direction_once() -> None:
     np.testing.assert_allclose(inference["edf1"], [1.0, 0.0], atol=1e-12)
 
 
+@pytest.mark.pins_behaviour
 def test_rank_inference_edf1_spectral_branch_matches_direct_influence(
     monkeypatch,
 ) -> None:
+    """Check that ``state_ops._rank_edf1`` matches direct ``edf1`` on the eigenvector branch.
+
+    Pins that, for a rank-2 eigenvector decomposition with no recorded ``feature_edf1``,
+    ``_rank_edf1`` returns ``2 * edf - diag(F @ F)`` computed directly from ``F = H^+ D``.
+    """
     import superglm.solvers.rank as rank_module
 
     factor = np.array([[1.0, 0.3, -0.4], [0.2, 1.1, 0.7]])
@@ -1928,10 +1934,13 @@ def test_rank_inference_edf1_spectral_branch_matches_direct_influence(
     edf = np.diag(F).copy()
     expected = 2.0 * edf - np.diag(F @ F)
     rank_info = SimpleNamespace(
-        augmented=decomposition, face=None, augmented_inverse=decomposition.pseudo_inverse
+        augmented=decomposition,
+        face=None,
+        feature_edf1=None,
+        augmented_inverse=decomposition.pseudo_inverse,
     )
 
-    actual = state_ops._rank_edf1(rank_info, data_gram)
+    actual = state_ops._rank_edf1(rank_info, data_gram, edf)
 
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 

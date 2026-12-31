@@ -297,9 +297,9 @@ class TestMonotoneEdgeOfRange:
             handed.append((np.array(fit.W), np.array(centered.mean_x), np.array(centered.penalty)))
             return (centered, *rest)
 
-        def feature_edf(centered, decomposition, factor, face=None, inverse=None):
+        def feature_edf(centered, decomposition, factor, face=None, **rest):
             handed.append(face)
-            return real_feature_edf(centered, decomposition, factor, face, inverse)
+            return real_feature_edf(centered, decomposition, factor, face, **rest)
 
         monkeypatch.setattr(irls_finalise, "_final_centred_system", system)
         monkeypatch.setattr(irls_finalise, "_feature_edf", feature_edf)
