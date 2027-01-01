@@ -772,8 +772,9 @@ def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
     """In a base-form count hurdle, a level whose positive counts are all 1 must still return
     finite mean intervals and predictive draws after both ``fit`` and ``fit_reml``.
 
-    The base count ``mean`` is held at its fitted boundary with a warning while the zero
-    probability remains drawn, so the interval reflects uncertainty in the claim probability.
+    NEON: The fit names the level. The base count ``mean`` is held at its fitted boundary (with a
+    warning after ``fit``) while the zero probability remains drawn, so the interval reflects
+    uncertainty in the claim probability.
     """
     y = np.r_[np.zeros(180), np.ones(15), np.full(5, 2.0), np.zeros(90), np.ones(10)]
     frame = pd.DataFrame({"region": np.repeat(["main", "small"], [200, 100])})
@@ -782,16 +783,18 @@ def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
         sg.Hurdle(sg.PoissonLS()), lambda: [cat("region"), *[s("x")] * curves], lambda: []
     )
     _, told = said_by(lambda: (model.fit_reml if curves else model.fit)(frame, y))
-    assert not told
+    assert "'mean:region' 'small'" in str(told[0])
     small = frame[-1:]
     eta, error = (table["zero"].item() for table in _links(model, small))
-    interval, (told,) = said_by(lambda: model.mean_interval(small))
-    assert "1 row kept at the fitted mean" in str(told)
+    # NEON: fit_reml leaves the level's effect out of the draws, so no row is left to keep.
+    kept = ["1 row kept at the fitted mean"] * (1 - curves)
+    interval, told = said_by(lambda: model.mean_interval(small))
+    assert all(words in str(said) for words, said in zip(kept, told, strict=True))
     assert interval["mean"].item() == pytest.approx(0.1, rel=1e-5)
     ends = expit([-eta - 1.96 * error, -eta + 1.96 * error])
     np.testing.assert_allclose(interval[["mean_lower", "mean_upper"]].iloc[0], ends, rtol=0.03)
-    drawn, (told,) = said_by(lambda: model.posterior_predictive(small, 2000))
-    assert "1 row kept at the fitted mean" in str(told)
+    drawn, told = said_by(lambda: model.posterior_predictive(small, 2000))
+    assert all(words in str(said) for words, said in zip(kept, told, strict=True))
     assert set(np.unique(drawn)) == {0.0, 1.0} and drawn.mean() == pytest.approx(0.1, abs=0.03)
 
 
