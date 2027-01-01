@@ -375,6 +375,21 @@ def real_line_mean(location: NDArray, scale: NDArray, skew: NDArray) -> NDArray[
     return readonly(mu + 2.0 * eps * sigma * _SQRT_2_OVER_PI)
 
 
+def log_normal_variance(mean: NDArray, scale: NDArray, skew: NDArray) -> NDArray[np.float64]:
+    """``Var[Y] = E[Y]^2 (K(2 sigma, eps) / K(sigma, eps)^2 - 1)`` for the log-normal variant.
+
+    ``Y^2`` has twice the location and twice the scale of ``Y``, giving the ratio
+    ``K(2 sigma, eps) / K(sigma, eps)^2``. At small ``scale``, subtracting the two logarithms
+    cancels to float64 rounding, so ``sigma^2`` times the second derivative of ``log K`` in
+    ``sigma`` replaces the difference with relative error ``O(sigma^2)``.
+    """
+    logk, _, _, bend, *_ = log_mean_loading(scale, skew)
+    spread = log_mean_loading(2.0 * scale, skew)[0] - 2.0 * logk
+    spread = np.where(scale < 1e-4, scale * scale * bend, spread)
+    with np.errstate(over="ignore", under="ignore"):
+        return readonly(np.exp(2.0 * np.log(mean) + spread) * -np.expm1(-spread))
+
+
 def mean_rows(
     response: NDArray,
     mean: NDArray,

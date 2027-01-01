@@ -1308,3 +1308,14 @@ def test_the_check_needs_the_rows_offset(poisson_fit):
     glm, X, y, _, _ = poisson_fit
     with pytest.raises(ValueError, match="needs these rows' offset; pass offset="):
         glm.offset_check(X, y)
+
+
+def test_rows_whose_tail_has_no_mean_are_named():
+    """``offset_check()`` reports rows whose fitted Lomax tail has no finite predicted mean;
+    without the guard, ``grouped_ratio()`` fails with ``"denominator must be finite"``."""
+    rng = np.random.default_rng(1)
+    X = pd.DataFrame({"o": rng.uniform(-0.5, 0.5, 600)})
+    y = 100 * rng.pareto(1.3 * np.exp(X["o"].to_numpy()))
+    lss = sg.SuperLSS(sg.LomaxLSS(), shape=[sg.offset("o")]).fit(X, y)
+    with pytest.raises(ValueError, match="rows have no finite predicted mean"):
+        lss.offset_check(X, y)

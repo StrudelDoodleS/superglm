@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from superglm import SuperLSS
 from superglm.distributional import Predictor
 from superglm.distributional.families._links import BoundedLogitLink
 from superglm.distributional.families.two_piece import TwoPieceLogNormalLSS, TwoPieceNormalLSS
@@ -22,6 +23,7 @@ from superglm.distributional.weights import (
 )
 from superglm.features import Numeric
 from superglm.links import IdentityLink, LogLink
+from tests._two_piece_lss_oracles import expectation_by_quadrature
 from tests.bound_predictor_fixtures import model_from_templates
 
 
@@ -274,6 +276,42 @@ def test_default_prediction_cdf_quantile_and_information_in_every_form():
     )
     t = real_line.quantile(p, theta_location)
     assert np.allclose(real_line.cdf(t, theta_location), p, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("parametrisation", ["line", "location", "mean"])
+def test_variance_is_that_of_the_law(parametrisation):
+    """Pin ``variance()`` in all three parametrisations against the first two moments by
+    quadrature over the density, and check small-scale log-normal variances as ratios so an
+    absolute tolerance cannot mask values near ``1e-16``; without a stated variance, numeric
+    CRPS in ``cross_validate()`` returns ``nan`` in every fold."""
+    line = parametrisation == "line"
+    family = TwoPieceNormalLSS() if line else TwoPieceLogNormalLSS(parametrisation=parametrisation)
+    for mu, sigma, eps in [(0.7, 0.8, 0.4), (0.7, 0.3, -0.7), (0.7, 0.5, 0.0)]:
+        value = (lambda w: mu + sigma * w) if line else (lambda w: np.exp(mu + sigma * w))
+        first, second = (
+            expectation_by_quadrature(lambda w: value(w) ** k, eps)
+            for k in (1, 2)  # noqa: B023
+        )
+        theta = np.array([[first if parametrisation == "mean" else mu, sigma, eps]])
+        assert family.variance(theta)[0] == pytest.approx(second - first**2, rel=1e-9)
+    for scale in 1e-8, 0.99e-4, 1.01e-4:  # exp(T) is then T but for a relative O(scale).
+        small = tp.log_normal_variance(np.ones(1), np.array([scale]), np.array([0.2]))
+        near = scale**2 * tp.standard_variance(0.2)
+        assert small[0] / near == pytest.approx(1.0, rel=10 * scale + 1e-7)
+
+
+@pytest.mark.parametrize("family", [TwoPieceNormalLSS(), TwoPieceLogNormalLSS()])
+def test_crps_is_twice_the_pinball_loss_over_every_quantile(family):
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"x": rng.random(300)})
+    y = np.exp(0.5 * frame["x"] + 0.4 * rng.standard_normal(300)).to_numpy()
+    model = SuperLSS(family, **{family.parameters[0].name: ["x"]}).fit(frame, y)
+    crps = model.scores(frame[:5], y[:5], which=("crps",))["crps"]
+    p = (np.arange(20_000) + 0.5) / 20_000
+    for row, told in enumerate(crps):
+        theta = model.predict_parameters(frame.iloc[[row] * len(p)]).to_numpy()
+        gap = family.quantile(p, theta) - y[row]
+        assert told == pytest.approx(2.0 * np.mean(((gap > 0) - p) * gap), rel=1e-3)
 
 
 def test_refusal_precedes_geometry_initialization_and_evaluation():

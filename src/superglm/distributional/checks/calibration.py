@@ -688,6 +688,12 @@ def _actual_expected(
     several tables of the same rows can compute it once."""
     width = binning.n_groups
     weights = rows.weights
+    if endless := np.count_nonzero(~np.isfinite(mean)):
+        raise ValueError(
+            f"{endless} of {len(mean)} rows have no finite predicted mean, so there is no "
+            "expected total to compare (a fitted tail too heavy to have a mean, or float64 "
+            "overflow). Use calibration() or scores() to check the fitted distributions instead."
+        )
 
     actual, exposure, _ = grouped_ratio(
         weights * rows.response, weights, binning.codes, n_groups=width

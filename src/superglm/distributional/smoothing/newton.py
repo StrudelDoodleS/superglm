@@ -63,6 +63,7 @@ from superglm.distributional.smoothing.objective import (
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
 from superglm.distributional.solver.chunks import ChunkSize
+from superglm.distributional.solver.curvature import CurvaturePolicyError
 from superglm.distributional.solver.solver import _DenseObservedReuseSession
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
 from superglm.reml.convergence import (
@@ -539,26 +540,12 @@ class _TrialFitter:
         lambdas: Mapping[str, float],
         *,
         initial: NDArray,
-        reuse_source: DenseSolverResult | None,
+        reuse_source: DenseSolverResult,
     ) -> tuple[DenseSolverResult, float | None]:
         """Fit at ``lambdas``; the objective is ``None`` unless the fit is stationary."""
-        if self.face is None:
-            result = _fit_fixed_state(
-                self.family,
-                self.layout,
-                self.y,
-                self.likelihood_plan,
-                lambdas=lambdas,
-                face=None,
-                initial=initial,
-                config=self.config,
-                chunk_size=self.chunk_size,
-                phase_recorder=self.phase_recorder,
-                _reuse_session=self.reuse_session,
-                _reuse_source=reuse_source,
-            )
-        else:
-            result = _fit_endpoint_authority_stationary(
+        fit_once = _fit_fixed_state if self.face is None else _fit_endpoint_authority_stationary
+        try:
+            result = fit_once(
                 self.family,
                 self.layout,
                 self.y,
@@ -572,6 +559,12 @@ class _TrialFitter:
                 _reuse_session=self.reuse_session,
                 _reuse_source=reuse_source,
             )
+        except CurvaturePolicyError:
+            # Unreadable curvature refuses the trial so the caller can try a shorter step; return
+            # the accepted fit with zeroed work and fallback counts so nothing is double-counted.
+            curvature = replace(reuse_source.terminal_curvature, fallback_count=0)
+            idle = {"iterations": 0, "history": (), "backtracking_steps": 0}
+            return replace(reuse_source, terminal_curvature=curvature, **idle), None
         stationary = result.converged and (
             self.face is None or _assessment_is_numerically_stationary(result, self.tolerance)
         )

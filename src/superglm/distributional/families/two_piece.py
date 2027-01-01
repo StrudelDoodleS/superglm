@@ -80,6 +80,7 @@ from superglm.distributional.kernels.two_piece import (
     location_rows,
     location_third_fourth,
     log_mean_loading,
+    log_normal_variance,
     mean_expected_information,
     mean_hessian_direction,
     mean_join_jumps,
@@ -87,6 +88,7 @@ from superglm.distributional.kernels.two_piece import (
     mean_rows,
     mean_third_fourth,
     real_line_mean,
+    standard_variance,
     two_piece_cdf,
     two_piece_quantile,
 )
@@ -660,6 +662,8 @@ class TwoPieceLogNormalLSS(
     stacked_curvature_directions: ClassVar[bool] = True
     # The response is strictly positive.
     response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0)
+    # Every moment of this law is finite, so an infinite mean or variance is float64 overflow.
+    finite_moments: ClassVar[bool] = True
 
     parametrisation: Parametrisation = "mean"
     scale_floor: float = 0.01
@@ -1025,6 +1029,11 @@ class TwoPieceLogNormalLSS(
             return readonly(values[:, 0])
         return mean_of_location(values[:, 0], values[:, 1], values[:, 2])
 
+    def variance(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``Var(Y)`` per row in either natural parametrisation."""
+        values = self._theta(theta, None)
+        return log_normal_variance(self.default_prediction(values), values[:, 1], values[:, 2])
+
     def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
         values = self._theta(theta, None)
         response = np.broadcast_to(np.asarray(y, dtype=np.float64), (len(values),))
@@ -1384,6 +1393,11 @@ class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPre
     def default_prediction(self, theta: NDArray) -> NDArray[np.float64]:
         values = self._theta(theta, None)
         return real_line_mean(values[:, 0], values[:, 1], values[:, 2])
+
+    def variance(self, theta: NDArray) -> NDArray[np.float64]:
+        """Return ``Var(Y)`` per row from ``(location, scale, skew)``."""
+        values = self._theta(theta, None)
+        return readonly(values[:, 1] ** 2 * standard_variance(values[:, 2]))
 
     def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
         values = self._theta(theta, None)

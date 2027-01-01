@@ -529,9 +529,8 @@ def test_infinite_moments_are_named():
     assert gamma == {"mean": pytest.approx(1000.0), "spread": pytest.approx(0.6)}
     lognormal = law_moments(LogNormalLS(), np.array([[1000.0, 0.6]]), scale="log10")[0]
     assert lognormal["spread"] == pytest.approx(0.658, abs=1e-3)
-    # The two-piece laws have no closed-form variance.
     two_piece = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 0.5, 0.2]]), scale="log10")
-    assert two_piece[0]["mean"] == pytest.approx(1000.0) and two_piece[0]["spread"] is None
+    assert two_piece[0] == {"mean": pytest.approx(1000.0), "spread": pytest.approx(0.585168256)}
     json.dumps(lomax + [gaussian, gamma, lognormal, *two_piece], allow_nan=False)
     # A finite CV is a number where its variance leaves float64, and not an infinite one.
     for family, row, cv in (
@@ -579,11 +578,15 @@ def test_a_lognormal_cv_reads_the_same_at_any_mean(form):
     assert [each["spread"] for each in moments] == pytest.approx([expected] * 3, rel=1e-14)
 
 
+@pytest.mark.pins_behaviour
 def test_a_lognormal_moment_past_float64_is_unknown_not_infinite():
-    """Every moment of a log-normal is finite: exp(722) is past float64, not a divergence."""
+    """Pin an unknown spread where a variance leaves float64: every moment of a log-normal, in one
+    piece or two, is finite, so exp(722) is past float64 and not a divergence."""
     family = LogNormalLS(parametrisation="location")
     past = law_moments(family, np.array([[0.0, 38.0]]), scale="log10")[0]
     assert past == {"mean": None, "spread": None}
+    wide = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 15.0, 0.85]]), scale="log10")[0]
+    assert wide == {"mean": 1000.0, "spread": None}
 
 
 def test_a_deviation_float64_cannot_tell_is_unknown():
