@@ -20,33 +20,38 @@ import numpy as np
 import numpy.random
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
-from scipy.linalg import cho_factor, cho_solve, eigh
+from scipy.linalg import cho_solve, eigh
 
-from superglm.all_pairs.named import NamedDesign, Smoothing
+from superglm.all_pairs.named import NamedDesign, Smoothing, against, lower_factor
 from superglm.all_pairs.profile import Point
 
 _NAMED_BLOCK = 16  # named columns expanded to rows at a time
 
-# Predicted seconds on one core, set on whole fits of a made-up table on 31 December 2026 (a busy
-# server, so good to about a third). Exact against iterative, by rows and pair coordinates:
-# 20,000 rows: 0.21 and 0.15 s at 675, 0.69 and 0.14 at 1,293. 60,000: 0.30 and 0.38 at 675, 0.73
-# and 0.63 at 1,293, 0.95 and 0.49 at 1,516. 200,000: 1.3 and 2.9 at 1,516, 9.6 and 3.9 at 3,356.
-# So the exact route stops being the cheaper one near 600, 1,100 and 2,300 coordinates.
+# Predicted seconds on one core, set on whole fits of made-up tables on 31 December 2026 and 1
+# January 2027 (a busy server, so good to about a third). Exact against iterative, by rows and pair
+# coordinates, with interactions from weak to strong: 20,000 rows: 0.12 to 0.21 and 0.15 to 0.43 s
+# near 800, 0.59 and 0.44 at 1,516. 60,000: 0.24 to 0.30 and 0.38 to 2.7 near 800, 0.73 and 0.63 to
+# 1.7 at 1,516, 8.6 and 2.8 at 3,499. 200,000: 0.86 to 1.3 and 2.9 to 24 at 1,516, 9.6 and 3.9 at
+# 3,356. So the exact route stops being the cheaper one near 1,000, 1,800 and 2,500 coordinates.
 _EIGEN = 1.5e-10  # a coordinate cubed, for the eigenvectors
-_SOLVE = 4e-8  # a coordinate times the named coefficients squared, for the smoothing steps
+_SOLVE = 2e-8  # a coordinate times the named coefficients squared, for the smoothing steps
 _ADD = 5e-9  # one addition to the pairs' Gram matrix
-_VECTORS = 100  # kernel products in one iterative fit: 80 to 176
+_VECTORS = 200  # kernel products in one iterative fit: 80 to 600, more the stronger the pairs
 _ROW, _ENTRY = 6e-8, 1.5e-10  # a row and a partner entry, for each vector
 _START = 0.08  # the iterative route's work that does not grow with the rows
 #: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
 _MOST_COORDINATES = 4000
 
 
+def coordinates(columns) -> int:
+    """The pairs' coordinates on the exact route, the size of its matrices."""
+    contrasts = np.asarray(columns.levels) - 1
+    return int(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
+
+
 def direct_is_cheaper(kernel, named: int) -> bool:
     """Whether the exact route is predicted to take less time beside ``named`` coefficients."""
-    columns = kernel.columns
-    contrasts = np.asarray(columns.levels) - 1.0
-    size = float(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
+    size = coordinates(kernel.columns)
     if size > _MOST_COORDINATES:
         return False
     share = kernel.entries / kernel.n  # uncommon pairs a row, beside its constant and main marks
@@ -214,7 +219,7 @@ class _Solve:
     """The pairs eliminated at one shrinkage: what is left on the named coefficients."""
 
     shrunk: NDArray
-    factor: tuple
+    factor: NDArray
     named: NDArray
     pairs: NDArray
     loss: float
@@ -225,10 +230,10 @@ class DirectProfile:
 
     def __init__(self, direct: DirectPairs, smoothing: Smoothing, lambdas: NDArray, freedom: int):
         self.direct, self.freedom = direct, freedom
-        self.fixed = smoothing.at(lambdas)
+        self.fixed, self._matrix = smoothing.at(lambdas), smoothing.matrix(lambdas)
         # C = Z'WZ - Z'WX A^-1 X'WZ. When the named terms span the pairs, only rounding is left.
         whole = float(direct.values.sum())
-        left = whole - float(np.sum(direct.named * self.fixed.solve(direct.named)))
+        left = whole - float(np.sum(self.fixed.half(direct.named) ** 2))
         flat = left <= max(len(direct.contrasts.columns.codes), 1) * np.finfo(float).eps * whole
         self.largest = 0.0 if flat else float(direct.values.max(initial=0.0))
 
@@ -236,10 +241,9 @@ class DirectProfile:
         direct = self.direct
         shrunk = 1.0 / (direct.values + shrinkage)
         scaled = direct.named * shrunk
-        factor = cho_factor(
-            self.fixed.matrix - scaled @ direct.named.T, lower=True, check_finite=False
-        )
-        named = cho_solve(factor, direct.named_right - scaled @ direct.right, check_finite=False)
+        factor = lower_factor(self._matrix - scaled @ direct.named.T)
+        right = direct.named_right - scaled @ direct.right
+        named = cho_solve((factor, True), right, check_finite=False)
         pairs = shrunk * (direct.right - direct.named.T @ named)
         loss = direct.square - named @ direct.named_right - pairs @ direct.right
         return _Solve(shrunk, factor, named, pairs, max(float(loss), np.finfo(float).tiny))
@@ -248,16 +252,16 @@ class DirectProfile:
         if not np.isfinite(shrinkage):
             return 0.0
         scaled = self.direct.named * solve.shrunk
-        named = np.sum(scaled * cho_solve(solve.factor, scaled, check_finite=False))
+        named = np.sum(against(solve.factor, scaled) ** 2)
         return float(self.direct.values @ solve.shrunk - shrinkage * named)
 
     def criterion(self, shrinkages: NDArray) -> NDArray:
         out = []
-        plain = np.sum(np.log(np.diag(self.fixed.factor[0])))
+        plain = np.sum(np.log(np.diag(self.fixed.factor)))
         for shrinkage in shrinkages:
             solve = self._solve(shrinkage)
             logs = np.log1p(self.direct.values / shrinkage).sum()
-            logs += 2.0 * (np.sum(np.log(np.diag(solve.factor[0]))) - plain)
+            logs += 2.0 * (np.sum(np.log(np.diag(solve.factor))) - plain)
             out.append(self.freedom * np.log(solve.loss) + logs + self.fixed.log_det)
         return np.array(out)
 
@@ -275,16 +279,15 @@ class DirectProfile:
         pull = fixed.apply(b)
         finite = np.isfinite(shrinkage)
         energy = np.append(b @ pull, shrinkage * (u @ u) if finite else 0.0)
-        covariance = cho_solve(solve.factor, np.eye(len(b)), check_finite=False)
-        edf = np.append(
-            fixed.rank_terms - fixed.traces(covariance), self._pairs_edf(solve, shrinkage)
-        )
+        taken = fixed.traces_against(solve.factor)
+        edf = np.append(fixed.rank_terms - taken, self._pairs_edf(solve, shrinkage))
         rest = np.column_stack([pull, np.zeros(len(b))])
         coupling = np.zeros((count + 1,) * 2)
         if finite:
             rest[:, -1] = -shrinkage * (self.direct.named @ (solve.shrunk * u))
             coupling[-1, -1] = shrinkage**2 * float(solve.shrunk @ u**2)
-        coupling += rest.T @ covariance @ rest
+        half = against(solve.factor, rest)
+        coupling += half.T @ half
         return Point(
             lambdas=fixed.lambdas,
             shrinkage=shrinkage,

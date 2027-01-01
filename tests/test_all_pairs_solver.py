@@ -22,6 +22,8 @@ from superglm.all_pairs.reml import Penalty, fit_pairs
 class ExplicitKernel:
     """``PairKernel``'s interface over an explicit ``Z``; ``products`` counts vectors."""
 
+    threads = 1
+
     def __init__(self, codes, *, weights=None, scale=None):
         codes = np.asarray(codes, dtype=np.int32)
         n, count = codes.shape
@@ -811,12 +813,13 @@ def test_pairs_that_fit_exactly_finish_unconverged(route):
 
 @pytest.mark.parametrize("route", ["direct", "krylov"])
 def test_chunks_of_rows_and_named_columns_change_nothing(monkeypatch, route):
-    """600 rows in nine chunks of 61 and a ragged tenth; 13 named columns in blocks of 3."""
+    """600 rows in pieces of 250, each in chunks of 61 and a ragged last; 13 named columns by 3."""
     data = book(seed=15, n=600, named="spline")
     settings = {"route": route, "weights": data.weights}
     kernel = ExplicitKernel(data.codes, weights=data.weights)
     whole = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
     monkeypatch.setattr(krylov, "_CHUNK", 61)
+    monkeypatch.setattr(krylov, "_PIECE", 250)
     monkeypatch.setattr(direct, "_NAMED_BLOCK", 3)
     parts = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
     assert parts.products == whole.products

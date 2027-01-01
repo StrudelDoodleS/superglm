@@ -1,8 +1,10 @@
 """The iterative route: a growing space, every parameter re-chosen inside it, and a true residual.
 
-``solve_space`` is one iterative solve. Its settings (probes, tolerance, start) are its arguments,
-so that a cheap solve on fewer rows or probes can hand its smoothing to a full one. The space
-itself and the REML profile inside it are in ``krylov``.
+``solve_space`` is one iterative solve. The space is in ``krylov``, the REML profile inside it in
+``projected`` and the smoothing steps in ``climb``. Nearly all of its time is in the rows: the kernel's
+products and the passes over the stored vectors. A start at the answer's own smoothing and shrinkage
+saved no kernel call on three made-up wide tables, so rounds on a sample of the rows, which give no
+more than a start, would save nothing.
 """
 
 from __future__ import annotations
@@ -12,19 +14,36 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.all_pairs.krylov import SPACE_FLOOR, PairSpace, ProjectedProfile
+from superglm.all_pairs.climb import MOST_STEPS, Climb
+from superglm.all_pairs.krylov import SPACE_FLOOR, PairSpace
 from superglm.all_pairs.profile import Point
-from superglm.all_pairs.regression import FINER, Data, PairsFit, TrueFit, climb, result, true_fit
+from superglm.all_pairs.projected import Eliminated, ProjectedProfile
+from superglm.all_pairs.regression import FINER, Data, PairsFit, TrueFit, result, true_fit
 
+# Set on five made-up tables (12, 30 and 60 columns, 20,000 to 60,000 rows, one smoothing value a
+# column) against a tight solve with the same probes. At these values the fit lies within 0.6% of its
+# statistical error of the tight one.
 #: A direction is not needed in the next block when it holds less than this share of what the targets
 #: are allowed together. It stays in the residual and returns if it matters later. Against 0.1 it
 #: saves up to 20% of the products; 3 saves more and doubles the largest error.
 _LEFT_OUT = 1.0
+#: One that holds less than this is left out even of a call with room for it, as each stored vector
+#: is read again in every later turn. On three made-up wide tables it saved 8 to 13% of the vectors at
+#: the same kernel calls and shrinkage. 0.1 saved 25% and moved the shrinkage by 0.1%, and 1 saved 40%
+#: and moved it by up to 2%.
+_MET = 0.01
 #: Vectors the kernel takes at a time: fewer cost it as much (``kernel.PairKernel``).
 _AT_A_TIME = 16
-#: Blocks of the space held before it is compressed to half: 3 kB a row with 15 probes. The
-#: tables behind ``_LEFT_OUT`` (see ``regression``) took 3 to 8 blocks; pairs that explain nearly everything take more.
+#: Blocks of the space held before it is compressed to half: 3 kB a row with 15 probes. The tables
+#: above took 3 to 8 blocks, wide ones of 100,000 rows 15; pairs that explain nearly everything more.
 _BLOCKS = 24
+#: A smoothing step is worth its factorisation when it moves the fit by this share of what the space
+#: is still short of. On those tables 1 saved a factorisation at most and left a log smoothing value
+#: 0.2 short; 0.03 took up to 5 more.
+_WORTH_A_STEP = 0.1
+#: From this shortfall on, in units of what is allowed, a turn settles the smoothing. 1 and 20 took
+#: the same factorisations; settling in every turn took up to 4 more with a smoothing value a column.
+_NEARLY = 4.0
 # Limits that only a fit in trouble meets; ``PairsFit.converged`` then says so.
 _MOST_BLOCKS = 200  # blocks in one solve
 _RESTARTS, _MOST_CORRECTIONS = 3, 50  # of the final conjugate gradients
@@ -32,16 +51,43 @@ _EPS = float(np.finfo(np.float64).eps)
 
 
 class _Stored:
-    """The regression with the pairs kept to a ``PairSpace``."""
+    """The regression with the pairs kept to a growing ``PairSpace``.
 
-    def __init__(self, data: Data, space: PairSpace):
-        self.data, self.space, self.small = data, space, space.project()
+    It keeps the last smoothing it was read at, so that a turn at the same smoothing factors
+    nothing and eliminates the named terms from the new block only.
+    """
+
+    def __init__(self, data: Data, space: PairSpace, lambdas: NDArray):
+        self.data, self.space = data, space
+        self.taken = Eliminated(space, data.at(lambdas))
+        self._whiten = np.zeros((0, 0))
+        self._profile: ProjectedProfile | None = None
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
-        return ProjectedProfile(self.small, self.data.smoothing, lambdas, self.data.freedom)
+        moved = not np.array_equal(lambdas, self.taken.fixed.lambdas)
+        if moved:
+            self.taken = Eliminated(self.space, self.data.at(lambdas))
+        grown = len(self._whiten) != self.space.size
+        if grown:
+            self._whiten = self.space.whiten()
+        if self._profile is None or moved or grown:
+            self.taken.extend()
+            small = self.taken.project(self._whiten)
+            self._profile = ProjectedProfile(small, self.taken.fixed, self.data.freedom)
+        return self._profile
+
+    def compress(self, keep: NDArray) -> float:
+        """Compress the space to its orthonormal pair directions ``keep``; returns their scale."""
+        scale = self.space.compress(self._whiten @ keep)
+        self.taken = Eliminated(self.space, self.taken.fixed)
+        self._whiten, self._profile = np.zeros((0, 0)), None
+        return scale
+
+    def gains(self, shrinkage: float) -> NDArray:
+        return self.space.gains(self.taken.outer, self.taken.right, shrinkage)
 
     def distance(self, one: Point, two: Point) -> float:
-        pairs = self.small.whiten @ (one.pairs - two.pairs)
+        pairs = self._whiten @ (one.pairs - two.pairs)
         return self.space.spread(one.named - two.named, pairs)
 
 
@@ -86,32 +132,42 @@ class _Search:
         capacity = _BLOCKS * (probes + 1)
         self.data, self.lambdas, self.rounds = data, lambdas, 0
         self.space = PairSpace(
-            kernel, data.named, data.smoothing.gram, data.root, targets, capacity
+            kernel, data.named, data.smoothing.gram, data.root, targets, capacity, data.threads
         )
-        plain = data.smoothing.at(lambdas).solve(self.space.named_targets)
-        left = self.space.target_squares - np.sum(self.space.named_targets * plain, axis=0)
-        reach = float(np.mean(left[1:]))  # the trace of C, from the probes
+        self.stored = _Stored(data, self.space, lambdas)
+        self.climb, self.near = Climb(self.stored), False
+        reach = float(np.mean(self.stored.taken.squares[1:]))  # the trace of C, from the probes
         whole = float(np.mean(self.space.target_squares[1:]))
         self.trace = whole  # of M, from the probes
         self.empty = reach <= data.rows * _EPS * whole
         # Pairs that explain a fifth of the variance: used only while REML wants no pairs.
         self.working = 4.0 * reach / data.rows if shrinkage is None else shrinkage
-        self.named, self.pairs = plain, np.zeros((0, probes + 1))
+        self.named, self.pairs = self.stored.taken.plain, np.zeros((0, probes + 1))
         self.off = False  # whether REML wanted no pairs at the last turn
 
     def choose(self, tolerance: float, max_rounds: int) -> _Turn:
-        """Re-choose the parameters inside the space, up to ``max_rounds`` times in all."""
-        problem, off = _Stored(self.data, self.space), self.off
+        """Re-choose the parameters inside the space, up to ``max_rounds`` times in all.
+
+        One smoothing step a turn until the space is nearly good enough, and none that would
+        change the fit by much less than the space still does; then as many as it takes to settle.
+        """
+        stored, off = self.stored, self.off
         settled = max_rounds == 0  # past the limit the parameters are held, not settled
         if self.rounds < max_rounds:
-            chosen, settled = climb(problem, self.lambdas, FINER * tolerance)
+            stored.profile(self.lambdas)
+            left = float(self._still_to_gain()[0])
+            lacking = 0.0 if off or not np.isfinite(left) else _WORTH_A_STEP * np.sqrt(left)
+            chosen, settled = self.climb.top(
+                self.lambdas, FINER * tolerance, lacking=lacking,
+                most=MOST_STEPS if off or self.near else 1,
+            )  # fmt: skip
             self.lambdas, self.rounds = chosen.lambdas, self.rounds + 1
             off = not np.isfinite(chosen.shrinkage)
             self.working = self.working if off else chosen.shrinkage
-        profile = problem.profile(self.lambdas)
+        profile = stored.profile(self.lambdas)
         at = profile.at(self.working)
         named, pairs = profile.solutions(self.working)
-        pairs = problem.small.whiten @ pairs
+        pairs = profile.small.whiten @ pairs
         moved = 0.0
         if not (off and self.off):  # without pairs twice, the fit has not moved
             change = pairs[:, 0].copy()
@@ -121,21 +177,26 @@ class _Search:
         point = profile.at(np.inf) if off else at
         return _Turn(point, at, profile, named, pairs, moved, settled)
 
+    def _still_to_gain(self) -> NDArray:
+        """What each target's penalised loss is predicted to fall by if the space goes on growing.
+
+        The next gains are predicted to fall geometrically at the last ratio.
+        """
+        gains = self.stored.gains(self.working)
+        if len(gains) < 2:
+            return np.full(self.named.shape[1], np.inf)
+        ratio = np.clip(gains[-1] / np.maximum(gains[-2], np.finfo(float).tiny), 0.0, 0.9)
+        return gains[-1] * ratio / (1.0 - ratio)
+
     def shortfall(self, turn: _Turn, tolerance: float) -> NDArray:
         """Each target's predicted loss still to gain, over what it is allowed.
 
-        The next gains are predicted to fall geometrically at the last ratio. For the response the
-        gain bounds the fit's weighted squared error; for a probe, over the shrinkage, it is the
-        error of its share of the effective coefficients. While REML wants no pairs, the two
-        together may take off half of what the working shrinkage's criterion lies above that:
-        larger shrinkages, closer to it, are resolved much sooner.
+        For the response the gain bounds the fit's weighted squared error; for a probe, over the
+        shrinkage, it is the error of its share of the effective coefficients. While REML wants no
+        pairs, the two together may take off half of what the working shrinkage's criterion lies
+        above that: larger shrinkages, closer to it, are resolved much sooner.
         """
-        gains = self.space.gains(turn.profile.fixed, self.working)
-        if len(gains) < 2:
-            return np.full(self.named.shape[1], np.inf)
-        tiny = np.finfo(float).tiny
-        ratio = np.clip(gains[-1] / np.maximum(gains[-2], tiny), 0.0, 0.9)
-        left = gains[-1] * ratio / (1.0 - ratio)
+        left = self._still_to_gain()
         allowed = np.empty(len(left))
         if self.off:
             here, off = turn.profile.criterion(np.array([self.working, np.inf]))
@@ -146,7 +207,9 @@ class _Search:
             error = max(np.std(shares, ddof=1) / np.sqrt(len(shares)), 0.01 * turn.at.edf[-1])
             allowed[1:] = self.working * FINER * error
             allowed[0] = self.data.rows * (tolerance * self.data.typical_error(turn.at)) ** 2
-        return left / np.maximum(allowed, tiny)
+        shortfall = left / np.maximum(allowed, np.finfo(float).tiny)
+        self.near = bool(shortfall.max() <= _NEARLY)
+        return shortfall
 
     def grow(self, turn: _Turn | None, shortfall: NDArray, check: bool = False) -> TrueFit | None:
         """Extend the space by the residual directions that some target still needs.
@@ -155,41 +218,44 @@ class _Search:
         the turn's fit and that fit's residual, and the fit comes back recomputed from the
         kernel's own values, with its error.
         """
-        data, space = self.data, self.space
-        rest = space.residual(self.named, self.pairs, self.working)
-        sizes = np.sqrt(np.einsum("ij,ij->j", rest, rest))
-        scaled = rest * (np.sqrt(np.minimum(shortfall, 1.0 / _EPS)) / np.maximum(sizes, _EPS))
-        parts = []
+        space, first = self.space, int(check)
+        rest, squares = space.residual(self.named, self.pairs, self.working)
+        sizes = np.maximum(np.sqrt(np.diag(squares)), _EPS)
+        scale = np.diag(np.sqrt(np.minimum(shortfall, 1.0 / _EPS)) / sizes)
+        own = np.eye(len(sizes), 1) / sizes[0]  # the residual of the fit itself, at unit size
         if check:
-            parts = [space.combine(self.pairs[:, 0])[0][:, None], rest[:, :1] / max(sizes[0], _EPS)]
-            scaled = scaled[:, 1:] - parts[1] @ (parts[1].T @ scaled[:, 1:])
-        values, vectors = np.linalg.eigh(scaled.T @ scaled)
-        clear = int(np.sum(values > SPACE_FLOOR * values[-1]))
-        needed = len(parts) + max(int(np.sum(values > _LEFT_OUT)), 1)
-        room = _AT_A_TIME * -(-needed // _AT_A_TIME) - len(parts)
+            scale = scale[:, 1:] - own @ (own.T @ squares @ scale[:, 1:])
+        values, vectors = np.linalg.eigh(scale.T @ squares @ scale)
+        clear = int(np.sum(values > max(SPACE_FLOOR * values[-1], _MET)))
+        clear = clear if check else max(clear, 1)
+        needed = 2 * first + max(int(np.sum(values > _LEFT_OUT)), 1)
+        room = _AT_A_TIME * -(-needed // _AT_A_TIME) - 2 * first
         kept = slice(len(values) - min(room, clear), None)
-        parts.append(scaled @ (vectors[:, kept] / np.sqrt(values[kept])))
-        block = np.hstack(parts)
-        values = space.product(data.root[:, None] * block)
-        images, first = data.root[:, None] * values, int(check)
-        if turn is not None and space.size + block.shape[1] - first > space.capacity:
+        block = scale @ (vectors[:, kept] / np.sqrt(values[kept]))
+        core = None
+        if check:
+            core, block = space.combine(self.pairs[:, 0])[0], np.hstack([own, block])
+        images = space.images(rest, block, core)
+        if turn is not None and space.size + block.shape[1] > space.capacity:
             self._compress(turn)
-        space.grow(block[:, first:], images[:, first:])
-        if turn is None or not check:
+        space.grow(rest, block, images[:, first:])
+        if turn is None or core is None:
             return None
-        true = true_fit(data, turn.point, block[:, 0], values[:, 0])
+        fixed, shrinkage = turn.profile.fixed, turn.point.shrinkage
+        true = true_fit(self.data, fixed, shrinkage, core, images[:, 0])
         # The residual sent to the kernel came from single precision. What it lacks of the true
         # one is measured by the trace of M, which is more than M's norm.
-        size = sizes[0] * np.sqrt(max(float(block[:, 1] @ images[:, 1]), 0.0))
+        image = space.inner[space.starts[-1], space.starts[-1]]
+        size = sizes[0] * np.sqrt(max(float(image), 0.0))
         size += np.sqrt(self.trace) * np.linalg.norm(true.rest - rest[:, 0])
-        return replace(true, error=data.error_bound(size, self.working))
+        return replace(true, error=self.data.error_bound(size, self.working))
 
     def recompute(self, turn: _Turn) -> TrueFit:
         """The turn's fit from the kernel's own values, on its own: two products."""
-        core = self.space.combine(turn.pairs[:, 0])[0]
+        core, shrinkage = self.space.combine(turn.pairs[:, 0])[0], turn.point.shrinkage
         pairs = self.space.product((self.data.root * core)[:, None])[:, 0]
-        true = true_fit(self.data, turn.point, core, pairs)
-        error = self._bound(true.rest, self._image(true.rest), turn.point.shrinkage)
+        true = true_fit(self.data, turn.profile.fixed, shrinkage, core, pairs)
+        error = self._bound(true.rest, self._image(true.rest), shrinkage)
         return replace(true, error=error)
 
     def finish(self, turn: _Turn, true: TrueFit | None, good: bool) -> PairsFit:
@@ -204,7 +270,7 @@ class _Search:
         solutions = turn.profile.solutions(self.working)[1]
         joined = np.column_stack([solutions, turn.profile.vectors[:, ::-1]])
         basis = np.linalg.qr(joined)[0][:, : self.space.capacity // 2]
-        scale = self.space.compress(turn.profile.small.whiten @ basis)
+        scale = self.stored.compress(basis)
         self.pairs = basis.T @ solutions / scale
 
     def polish(self, turn: _Turn, true: TrueFit, allowed: float) -> TrueFit:
@@ -217,7 +283,7 @@ class _Search:
         data, space, shrinkage = self.data, self.space, turn.point.shrinkage
         if true.error <= allowed:
             return true
-        profile = _Stored(data, space).profile(turn.point.lambdas)  # the space has grown since
+        profile = self.stored.profile(turn.point.lambdas)  # the space has grown since
         core = np.divide(true.rows, data.root, where=data.root > 0.0, out=np.zeros(len(data.root)))
         for _ in range(_RESTARTS):
             rest, image = true.rest, self._image(true.rest)
@@ -236,7 +302,7 @@ class _Search:
                 if self._bound(rest, image, shrinkage) <= 0.5 * allowed:
                     break
             pairs = space.product((data.root * core)[:, None])[:, 0]
-            better = true_fit(data, turn.point, core, pairs)
+            better = true_fit(data, profile.fixed, shrinkage, core, pairs)
             better = replace(
                 better, error=self._bound(better.rest, self._image(better.rest), shrinkage)
             )
@@ -268,7 +334,7 @@ def solve_space(
 ) -> PairsFit | None:
     """The iterative route; ``None`` when the named terms leave nothing for the pairs.
 
-    Each turn re-chooses every parameter inside the space and grows it by the residuals. When the
+    Each turn re-chooses the parameters inside the space and grows it by the residuals. When the
     gains predict that no more is needed, that block also checks the fit against the kernel. The
     fit is accepted if its true residual bounds its error by ``tolerance`` statistical errors and
     the parameters chosen with the block added move it by no more than that.
@@ -286,6 +352,9 @@ def solve_space(
         if checked is not None and still and checked[1].error <= error:
             return search.finish(*checked, turn.settled)
         shortfall = search.shortfall(turn, tolerance)
+        if search.near and not turn.settled and search.rounds < max_rounds:
+            turn = search.choose(tolerance, max_rounds)  # settled before it is checked
+            shortfall = search.shortfall(turn, tolerance)
         ready = bool(np.all(shortfall <= 1.0))
         if search.off and (ready and still or not left):
             return search.finish(turn, None, turn.settled and left > 0)

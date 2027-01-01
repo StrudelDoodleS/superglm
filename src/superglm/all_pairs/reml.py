@@ -14,16 +14,22 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.all_pairs.direct import DirectPairs, DirectProfile, direct_is_cheaper
+from superglm.all_pairs.climb import Climb
+from superglm.all_pairs.direct import DirectPairs, DirectProfile, coordinates, direct_is_cheaper
 from superglm.all_pairs.iterative import solve_space
-from superglm.all_pairs.krylov import ProjectedProfile, Projection
 from superglm.all_pairs.named import NamedDesign, Penalty, Smoothing
+from superglm.all_pairs.passes import Threads
 from superglm.all_pairs.profile import Point, best_shrinkage
-from superglm.all_pairs.regression import FINER, Data, PairsFit, climb, result, true_fit
+from superglm.all_pairs.projected import ProjectedProfile, Projection
+from superglm.all_pairs.regression import FINER, Data, PairsFit, result, true_fit
 
 __all__ = ["NamedDesign", "PairsFit", "Penalty", "fit_pairs"]
 
 _EPS = float(np.finfo(np.float64).eps)
+#: The named terms' smoothing on their own, which the pairs start from, settles to this share of the
+#: statistical error. On the tables of ``climb`` 0.3 saved a factorisation at most, 0.003 took up to 8
+#: more, and all three took the same kernel calls.
+_ALONE = 0.03
 
 
 class _Whole:
@@ -45,19 +51,24 @@ class _NamedOnly:
 
     def __init__(self, data: Data):
         self.data = data
-        right = data.right[:, None]
-        nothing = np.zeros((0, 0))
-        self.small = Projection(
-            whiten=nothing,
-            outer=nothing,
-            named=np.zeros((len(right), 0)),
-            right=np.zeros((0, 1)),
-            named_targets=right,
-            target_squares=np.array([data.weights @ data.response**2]),
-        )
+        self.square = float(data.weights @ data.response**2)
+        self._last: ProjectedProfile | None = None
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
-        return ProjectedProfile(self.small, self.data.smoothing, lambdas, self.data.freedom)
+        if self._last is None or not np.array_equal(self._last.fixed.lambdas, lambdas):
+            fixed, right = self.data.at(lambdas), self.data.right[:, None]
+            half = fixed.half(right)
+            nothing = np.zeros((0, 0))
+            small = Projection(
+                whiten=nothing,
+                outer=nothing,
+                solved=np.zeros((len(right), 0)),
+                right=np.zeros((0, 1)),
+                plain=fixed.back(half),
+                squares=np.maximum(self.square - np.sum(half**2, axis=0), 0.0),
+            )
+            self._last = ProjectedProfile(small, fixed, self.data.freedom)
+        return self._last
 
     def distance(self, one: Point, two: Point) -> float:
         gap = one.named - two.named
@@ -80,7 +91,7 @@ def solve_direct(
     if not profile.largest > 0.0:
         return None
     if max_rounds:
-        point, converged = climb(problem, lambdas, FINER * tolerance)
+        point, converged = Climb(problem).top(lambdas, FINER * tolerance)
     else:
         point = profile.at(best_shrinkage(profile) if shrinkage is None else shrinkage)
         converged = True
@@ -90,7 +101,7 @@ def solve_direct(
         # At the solution lam u = Z'W(y - fitted), so the noise over lam gives u its row vector.
         core = data.root * (data.response - fitted) / point.shrinkage
         pairs = kernel.product((data.root * core)[:, None])[:, 0]
-        true = true_fit(data, point, core, pairs)
+        true = true_fit(data, data.smoothing.at(point.lambdas), point.shrinkage, core, pairs)
         # The trace of Z'WZ is more than its norm, and the residual is rounding alone.
         size = np.sqrt(direct.values.sum()) * np.linalg.norm(true.rest)
         true = replace(true, error=data.error_bound(size, point.shrinkage))
@@ -126,7 +137,8 @@ def fit_pairs(
     ``route`` "auto" picks the cheaper by predicted work, "direct" is exact, "krylov" iterative;
     ``tolerance`` share of the fitted values' typical statistical error allowed to the solve and
     to the last change; ``max_rounds`` most times the smoothing is re-estimated, 0 keeps
-    ``start`` and only solves.
+    ``start`` and only solves. The fit runs on ``kernel.threads`` threads; their number changes
+    no bit of it below 2,000 named coefficients, and rounding alone above.
 
     NEON facts, warns: ``RuntimeWarning`` when the named terms fit the response exactly; the scale
     is then nan and no pairs are fitted.
@@ -148,42 +160,40 @@ def fit_pairs(
     if probes < 2 and route != "direct":
         raise ValueError(f"NEON: probes must be at least 2; it is {probes}.")
 
-    data = _prepare(named, penalties, np.where(used, response, 0.0), weights)
-    smoothing, whole = data.smoothing, response[used] / data.response_unit
-    shrinkage = None
-    lambdas = smoothing.unit.copy()
-    if start is not None:
-        lambdas = np.array(start[0], dtype=np.float64, ndmin=1) / data.weight_unit
-        shrinkage = float(start[1]) / data.weight_unit
-        if len(lambdas) != len(smoothing.penalties) or not np.all(lambdas > 0.0):
-            raise ValueError("NEON: start needs one positive smoothing value for each penalty.")
-    alone = _NamedOnly(data)
-    if _fits_exactly(data, alone, data.weights[used] @ whole**2):
-        return _exact_fit(data, alone)
-    settled = True
-    if max_rounds:
-        point, settled = climb(alone, lambdas, FINER * tolerance)
-        lambdas = point.lambdas if start is None else lambdas
-    else:
-        point = alone.profile(lambdas).at(np.inf)
-    fit = None
-    if kernel.cells and (max_rounds or shrinkage is None or np.isfinite(shrinkage)):
-        shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
-        if route == "direct" or (route == "auto" and direct_is_cheaper(kernel, named.size)):
-            fit = solve_direct(
-                data, kernel, lambdas, shrinkage, tolerance=tolerance, max_rounds=max_rounds
-            )
-        else:
-            fit = solve_space(
-                data, kernel, lambdas, shrinkage, probes=probes, seed=seed, tolerance=tolerance,
-                max_rounds=max_rounds,
-            )  # fmt: skip
-    if fit is not None:
-        return fit
-    return result(
-        data, point, None, route="named only", rounds=min(max_rounds, 1), products=0,
-        converged=settled,
-    )  # fmt: skip
+    values, threads = np.where(used, response, 0.0), Threads(kernel.threads)
+    with threads.pool():
+        data = _prepare(named, penalties, values, weights, threads)
+        lambdas, shrinkage = data.smoothing.unit.copy(), None
+        if start is not None:
+            lambdas = np.array(start[0], dtype=np.float64, ndmin=1) / data.weight_unit
+            shrinkage = float(start[1]) / data.weight_unit
+            if len(lambdas) != len(penalties) or not np.all(lambdas > 0.0):
+                raise ValueError("NEON: start needs one positive smoothing value for each penalty.")
+        alone = _NamedOnly(data)
+        if _fits_exactly(data, alone, data.weights @ (values / data.response_unit) ** 2):
+            return _exact_fit(data)
+        if start is None and max_rounds:
+            lambdas = Climb(alone).top(lambdas, _ALONE)[0].lambdas
+        fit = None
+        if kernel.cells and (max_rounds or shrinkage is None or np.isfinite(shrinkage)):
+            shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
+            settings = {"tolerance": tolerance, "max_rounds": max_rounds}
+            if route == "direct" or (route == "auto" and direct_is_cheaper(kernel, named.size)):
+                with threads.dense(coordinates(kernel.columns)):
+                    fit = solve_direct(data, kernel, lambdas, shrinkage, **settings)
+            else:
+                fit = solve_space(
+                    data, kernel, lambdas, shrinkage, probes=probes, seed=seed, **settings
+                )
+        if fit is not None:
+            return fit
+        point, settled = alone.profile(lambdas).at(np.inf), True
+        if max_rounds:
+            point, settled = Climb(alone).top(lambdas, FINER * tolerance)
+        return result(
+            data, point, None, route="named only", rounds=min(max_rounds, 1), products=0,
+            converged=settled,
+        )  # fmt: skip
 
 
 def _power_of_two(size: float) -> float:
@@ -191,7 +201,9 @@ def _power_of_two(size: float) -> float:
     return float(2.0 ** np.round(np.log2(size))) if size > 0.0 else 1.0
 
 
-def _prepare(named: NamedDesign, penalties, response: NDArray, weights: NDArray) -> Data:
+def _prepare(
+    named: NamedDesign, penalties, response: NDArray, weights: NDArray, threads: Threads
+) -> Data:
     """The weighted regression in its own units, with the unpenalised columns' fit taken off.
 
     A response with a large mean would otherwise lose digits in every sum of squares.
@@ -217,23 +229,25 @@ def _prepare(named: NamedDesign, penalties, response: NDArray, weights: NDArray)
         shift_rows=shift_rows,
         response_unit=response_unit,
         weight_unit=weight_unit,
+        threads=threads,
     )
 
 
 def _fits_exactly(data: Data, alone: _NamedOnly, square: float) -> bool:
-    """Whether the named terms leave nothing but rounding of the response's sum of squares."""
+    """Whether the named terms leave nothing but rounding of ``square``, the raw response's sum."""
     if data.freedom <= 0:
         return True
     lowest = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
-    named = data.smoothing.at(lowest).solve(alone.small.named_targets)
-    left = float(alone.small.target_squares[0] - np.sum(named * alone.small.named_targets))
+    with data.threads.dense(data.smoothing.size):
+        named = data.smoothing.at(lowest).solve(data.right[:, None])
+    left = float(alone.square - np.sum(named[:, 0] * data.right))
     if left > np.sqrt(_EPS) * square:  # far from exact, by a difference good to eight digits
         return False
     noise = data.root * (data.response - data.named.multiply(named)[:, 0])
     return bool(noise @ noise <= data.rows * _EPS * square)
 
 
-def _exact_fit(data: Data, alone: _NamedOnly) -> PairsFit:
+def _exact_fit(data: Data) -> PairsFit:
     """The named terms' interpolating fit, with a warning that no noise is left to estimate."""
     warnings.warn(
         "NEON: the named terms fit the response exactly, so the noise variance cannot be "
@@ -242,15 +256,15 @@ def _exact_fit(data: Data, alone: _NamedOnly) -> PairsFit:
         stacklevel=3,
     )
     lambdas = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
-    fixed = data.smoothing.at(lambdas)
-    edf = np.append(fixed.rank_terms - fixed.traces(fixed.inverse), 0.0)
+    fixed = data.at(lambdas)
+    edf = np.append(fixed.rank_terms - fixed.traces, 0.0)
     nothing = np.zeros((len(edf),) * 2)
     point = Point(
         lambdas=lambdas,
         shrinkage=np.inf,
         scale=np.nan,
         freedom=data.freedom,
-        named=fixed.solve(alone.small.named_targets)[:, 0],
+        named=fixed.solve(data.right),
         pairs=np.zeros(0),
         edf=edf,
         energy=np.zeros(len(edf)),

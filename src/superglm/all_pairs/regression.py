@@ -1,15 +1,8 @@
-"""The weighted regression that both routes solve: its data, its outer steps and its result.
+"""The weighted regression that both routes solve: its data, a fit's true residual, and the result.
 
-``Data`` holds the regression in its own units. ``climb`` moves the smoothing values to the maximum
-of the restricted likelihood inside whatever problem it is given: the whole one on the direct
-route, the stored space on the iterative one, where it costs no kernel product. ``true_fit``
-recomputes a fit in double precision with its true residual, and ``result`` turns it into the
-public ``PairsFit``.
-
-Method: the outer step is the generalised Fellner-Schall step (Wood and Fasiolo 2017, *Biometrics*
-73) with the average information (Gilmour, Thompson and Cullis 1995, *Biometrics* 51) in place of
-its diagonal bound. The shrinkage is not stepped: ``profile.best_shrinkage`` takes the largest
-restricted likelihood over all of its values.
+``Data`` holds the regression in its own units. ``true_fit`` recomputes a fit in double precision
+with its true residual, and ``result`` turns it into the public ``PairsFit``. The smoothing values
+are chosen in ``climb``.
 
 The solve's error: with the named coefficients exact for approximate pair coefficients ``u`` and
 ``r = h - (C + lam I) u``, the weighted sum of squared errors of the fit is at most
@@ -25,25 +18,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.named import NamedDesign, Smoothing, SmoothingPoint
-from superglm.all_pairs.profile import Point, at_lowest, best_shrinkage, nearby_shrinkage
+from superglm.all_pairs.passes import Threads
+from superglm.all_pairs.profile import Point
 
-# The step constants here, and ``_LEFT_OUT`` in ``iterative``, were set on five made-up tables (12,
-# 30 and 60 columns, 20,000 to 60,000 rows, one smoothing value a column) against a tight solve
-# with the same probes. At these values the fit lies within 0.6% of its statistical error of the
-# tight one.
-#: A smoothing step divides by at least this share of the Fellner-Schall curvature, so it is at
-#: most ten Fellner-Schall steps long, and no log parameter moves by more than ``_LONGEST``.
-#: Floors of 0.3 and 0.03 and moves of 1 and 10 changed neither the steps nor the products.
-_CURVATURE_FLOOR, _LONGEST = 0.1, 4.0
 #: Smoothing steps settle to this share of the tolerance, and a probe's regression is solved until
 #: its error adds this share of the probes' own standard error to the effective coefficients.
-#: Against 0.1 it saves up to 13% of the products.
+#: Against 0.1 it saves up to 13% of the products, on the tables described in ``iterative``.
 FINER = 0.3
-_FALLING = np.exp(-1.0)  # a smoothing value whose next step is a smaller factor is still falling
-#: A rise of the predicted gain, in units of twice the log likelihood, that does not shorten a
-#: step: a smoothing value on its way back from infinity has nothing to gain at first.
-_SMALL_GAIN = 0.1
-_MOST_STEPS = 100  # smoothing steps in one climb; ``PairsFit.converged`` says when it was met
 
 
 @dataclass(frozen=True)
@@ -98,6 +79,14 @@ class Data:
     shift_rows: NDArray
     response_unit: float
     weight_unit: float
+    threads: Threads
+
+    def at(self, lambdas: NDArray) -> SmoothingPoint:
+        """The named terms' factor and traces, two thirds of their number cubed: a step's whole cost."""
+        with self.threads.dense(self.smoothing.size):
+            fixed = self.smoothing.at(lambdas)
+            _ = fixed.traces  # formed here, while BLAS may use the threads
+        return fixed
 
     def eliminate(self, fixed: SmoothingPoint, rows: NDArray) -> NDArray:
         """``P rows``, ``P = I - W^(1/2) X A^-1 X' W^(1/2)``: the named terms taken off."""
@@ -114,53 +103,6 @@ class Data:
         return float(np.sqrt(point.scale * max(edf, 0.0) / self.rows))
 
 
-def _step(point: Point) -> tuple[NDArray, float]:
-    """The step in the named log smoothing values, and twice the gain it predicts."""
-    ratio = point.energy / point.scale
-    on = ratio > 0.0
-    root = np.sqrt(ratio[on])
-    values, vectors = np.linalg.eigh(point.information[np.ix_(on, on)] / root / root[:, None])
-    turned = vectors.T @ (point.score[on] / root)
-    move = np.zeros(len(ratio))
-    move[on] = vectors @ (turned / np.maximum(values, _CURVATURE_FLOOR)) / root
-    gain = float(point.score @ move)
-    return np.clip(move[:-1], -_LONGEST, _LONGEST), gain
-
-
-def climb(problem, lambdas: NDArray, tolerance: float) -> tuple[Point, bool]:
-    """The maximum of the restricted likelihood in ``problem``, and whether the steps settled.
-
-    They have settled when the last one moved the fitted values by less than ``tolerance`` times
-    their typical statistical error and no other shrinkage is better there. A smoothing value
-    still falling fast has not settled: on its way back from infinity its first steps move nothing.
-    Nor has a shrinkage at the lower end of its range, where the pairs leave no noise.
-    Steps in between follow one maximum of the shrinkage; the first and the last compare them all.
-    """
-    data = problem.data
-    profile = problem.profile(lambdas)
-    point = profile.at(best_shrinkage(profile))
-    if not len(lambdas):
-        return point, not at_lowest(profile, point.shrinkage)
-    move, gain = _step(point)
-    for _ in range(_MOST_STEPS):
-        for _ in range(4):  # a step that leaves more to gain than before went too far
-            profile = problem.profile(data.smoothing.clip(point.lambdas * np.exp(move)))
-            trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
-            next_move, next_gain = _step(trial)
-            if next_gain <= max(gain, _SMALL_GAIN):
-                break
-            move = move / 2.0
-        allowed = tolerance * data.typical_error(trial) * np.sqrt(data.rows)
-        ahead = data.smoothing.clip(trial.lambdas * np.exp(next_move)) / trial.lambdas
-        if np.sqrt(problem.distance(point, trial)) <= allowed and ahead.min() > _FALLING:
-            best = profile.at(best_shrinkage(profile))
-            if np.sqrt(problem.distance(best, trial)) <= allowed:
-                return trial, not at_lowest(profile, trial.shrinkage)
-            trial, (next_move, next_gain) = best, _step(best)
-        point, move, gain = trial, next_move, next_gain
-    return point, False
-
-
 @dataclass(frozen=True)
 class TrueFit:
     """A fit recomputed in double precision from its row vector ``a``."""
@@ -173,13 +115,14 @@ class TrueFit:
     error: float = np.inf  # bound on the weighted rms distance of ``fitted`` from the converged fit
 
 
-def true_fit(data: Data, point: Point, core: NDArray, pairs: NDArray) -> TrueFit:
+def true_fit(
+    data: Data, fixed: SmoothingPoint, shrinkage: float, core: NDArray, pairs: NDArray
+) -> TrueFit:
     """The fit with ``a = W^(1/2) core``, given ``pairs = Z Z' a`` from the kernel.
 
     The named coefficients are exact for these pairs, which the error bound needs.
     """
-    shrinkage, root = point.shrinkage, data.root
-    fixed = data.smoothing.at(point.lambdas)
+    root = data.root
     right = data.named.gather((data.weights * (data.response - pairs))[:, None])[:, 0]
     named = fixed.solve(right)
     fitted = data.named.multiply(named[:, None])[:, 0] + pairs
