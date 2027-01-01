@@ -279,18 +279,18 @@ def _reject_random_effect_selection_fit(model, method: str) -> None:
 
 
 def _check_random_effect_nesting(model, X) -> None:
-    """Validate declared nesting and name near-nested pairs on the training rows.
+    """Validate declared nesting and warn on near-nested pairs on the training rows.
 
     Runs once per REML entry point. A row that breaks ``RandomEffect(nested_in=)``
-    is an error; an undeclared pair that nests on all but a few rows is named
-    once, in a warning that never changes the fit.
+    is an error; undeclared pairs that nest on all but a few rows are named in one
+    warning, which never changes the fit.
     """
     import warnings
 
-    from superglm.features.random_effect import near_nesting_notes, validate_declared_nesting
+    from superglm.features.random_effect import near_nesting_note, validate_declared_nesting
 
     validate_declared_nesting(model._specs, X.column_array)
-    for note in near_nesting_notes(model._specs, X.column_array):
+    if note := near_nesting_note(model._specs, X.column_array):
         warnings.warn(note, UserWarning, stacklevel=4)
 
 
