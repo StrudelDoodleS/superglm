@@ -995,6 +995,16 @@ def lss_dropped_direction_message(
     )
 
 
+def lss_settled_by_rule_message(family_name: str, names: Sequence[str]) -> str:
+    """NEON: The disclosure where only a fit-time shape rule settles coefficients."""
+    return (
+        f"NEON: SuperLSS {family_name} fit: the rows alone give no estimate for "
+        f"{_shown_names(names)} (for example, a level whose responses are all the same, or a "
+        "column that repeats another). The value reported is where the shape rules hold it, or "
+        "where the search stopped, and its standard error is blank."
+    )
+
+
 def lss_null_model_nonconvergence_message(family_name: str, reason: str) -> str:
     """The disclosure a SuperLSS fit makes when its intercept-only null fit did not converge."""
     return (

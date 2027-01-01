@@ -21,6 +21,7 @@ from superglm.diagnostics.convergence import (
     lss_no_scatter_message,
     lss_null_model_nonconvergence_message,
     lss_semidefinite_curvature_message,
+    lss_settled_by_rule_message,
 )
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
 from superglm.distributional.families._declared import _row_multiplier
@@ -1113,6 +1114,8 @@ def _dropped_direction_disclosure(
     if not np.any(selected):
         return None
     names = tuple(layout.coefficient_names[i] for i in np.flatnonzero(selected))
+    if covariance_source is not None:
+        return lss_settled_by_rule_message(family_label(family), names)
     zero_se = bool(np.all(cov_diag[selected] == 0.0))
     return lss_dropped_direction_message(family_label(family), names, zero_se=zero_se)
 
