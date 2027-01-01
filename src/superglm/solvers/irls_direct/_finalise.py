@@ -283,11 +283,8 @@ def _retained_rank_info(
     centered_final: CenteredSystem,
     W: NDArray,
     augmented_rank: RankDecomposition,
-    feature_edf: NDArray,
-    feature_edf1: NDArray | None,
+    influence: Influence,
     *,
-    slope_edf: float,
-    edf_rounding: float,
     dm: DesignMatrix,
     groups: list[GroupSlice],
     p: int,
@@ -371,6 +368,7 @@ def _retained_rank_info(
             psd_by_construction=not _return_working_system,
             certify=not np.any(centered_final.penalty),
         )
+    feature_edf, feature_edf1, slope_edf, edf_rounding = influence
     group_edf = {g.name: float(np.sum(feature_edf[g.sl])) for g in groups}
     selected_columns = np.arange(p, dtype=int)
     selected_columns.setflags(write=False)
@@ -544,18 +542,17 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
                 centered_final.hessian, face, augmented_factor, dm.n, projected
             )
         )
-        hessian_rank = augmented_rank if face_rank is None else face_rank
-        feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
+        influence = _feature_edf(
             centered_final,
-            hessian_rank,
+            augmented_rank if face_rank is None else face_rank,
             data_rows,
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
             n=dm.n,
         )
-        feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
-        p_eff = 1.0 + slope_edf
+        influence.edf[np.abs(influence.edf) < 100.0 * np.finfo(float).eps] = 0.0
+        p_eff, edf_rounding = 1.0 + influence.total, influence.rounding
         face_inverse = None if face_rank is None else partial(face_pseudo_inverse, face_rank, face)
 
         step_data_rank = step.data_rank
@@ -564,10 +561,7 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
             centered_final,
             W,
             augmented_rank,
-            feature_edf,
-            feature_edf1,
-            slope_edf=slope_edf,
-            edf_rounding=edf_rounding,
+            influence,
             dm=dm,
             groups=fit.groups,
             p=fit.p,
