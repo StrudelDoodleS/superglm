@@ -261,7 +261,7 @@ def test_a_weight_is_evidence_where_it_counts_rows():
     claims, copy = (x % 60 == 0) & (x < 300), np.repeat(np.arange(400), 50)
     assert stretches(x, weight, claims) == stretches(x, np.ones(400), claims) == ()
     written_out = stretches(x[copy], np.ones(20000), claims[copy])
-    assert stretches(x, weight, claims, copies=weight) == written_out != ()
+    assert stretches(x, weight, claims * weight) == written_out != ()
 
 
 def test_the_order_of_the_rows_decides_nothing():
@@ -345,6 +345,49 @@ def test_an_offset_that_is_no_exposure_leaves_every_row_in():
     fitted = sg.SuperGLM(family="binomial", terms=[term], selection_penalty=0.0)
     fitted.fit(pd.DataFrame({"v": v}), y, offset=offset)
     assert fitted._specs["v"]._blank.left_out == 0
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_a_table_of_counts_reads_as_its_labels_written_out(weighted):
+    """NEON: A row of a table holds as many responses as it counts, more under frequency weights."""
+    law = sg.MultinomialLSS(("no", "yes", "other"))
+    table = np.array([[80, 20, 50]] * 4 + [[100, 0, 50]])
+    v, labels = np.repeat(np.arange(5.0), 150), np.repeat(np.tile(law.classes, 5), table.ravel())
+    how, weight = {"weight_semantics": "frequency"}, np.full(5, 10.0 if weighted else 1.0)
+    counts = pd.DataFrame(table / weight[:, None], columns=law.classes)
+    line = sg.term("v", sg.Piecewise([2.0], missing="average"))
+
+    def read(v, y, **rows):
+        fitted = sg.SuperLSS(law, *law.all_odds(line), **how).fit(pd.DataFrame({"v": v}), y, **rows)
+        return fitted.predict(pd.DataFrame({"v": [np.nan, 0.0, 1.0, 2.0, 3.0]})).to_numpy()
+
+    written_out = warned(lambda: read(v, labels))[0]
+    found = warned(lambda: read(np.arange(5.0), counts, sample_weight=weight))[0]
+    np.testing.assert_allclose(found, written_out, rtol=1e-5)
+    blank, *rest = np.log(found[:, 1] / found[:, 0])
+    assert blank == pytest.approx(np.mean(rest), abs=1e-9)
+
+
+def test_rows_of_another_class_say_nothing_of_a_pair():
+    """NEON: At 4 nearly every row is "other". That no "yes" is among the three rows left is chance."""
+    label = np.arange(2500) % 2
+    label = np.where(np.arange(2500) < 2000, np.where(np.arange(2500) % 10 == 9, 2, label), 2)
+    label[2000:2003] = 0
+    law = sg.MultinomialLSS(("no", "yes", "other"))
+    line = sg.term("v", sg.Piecewise([2.0], missing="average"))
+    X = pd.DataFrame({"v": np.repeat(np.arange(5.0), 500), "known": np.arange(2500) % 2 * 0.1})
+
+    def left_out(labels, offset=None):
+        odds = law.odds("yes", line, offset=offset), law.odds("other", line)
+        fitted = sg.SuperLSS(law, *odds).fit(X, np.array(law.classes)[labels])
+        return [p.compiled.specs["v"]._blank.left_out for p in fitted._model.compiled_predictors]
+
+    assert warned(lambda: left_out(label))[0] == [0, 0]
+    # NEON: Forty rows that say no are not chance; the "other" rows around them leave with them.
+    label[2000:2040] = 0
+    assert warned(lambda: left_out(label))[0] == [500, 0]
+    # NEON: An offset on the odds of one class is not an exposure.
+    assert warned(lambda: left_out(label, offset="known"))[0] == [0, 0]
 
 
 def test_a_zero_probability_has_two_ends():

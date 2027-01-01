@@ -278,15 +278,21 @@ class MultinomialLSS(NaturalDerivatives):
         """Return ``("zero", "one")`` per log-link predictor: odds approach 0 without the class and infinity without the reference."""
         return tuple(("zero", "one") if isinstance(link, LogLink) else () for link in links)
 
+    def predictor_counts(self, y: NDArray) -> NDArray[np.float64]:
+        """NEON: Return each row's counts of a predictor's own class and of the reference, indexed
+        ``(row, predictor, 0 or 1)``."""
+        counts = np.asarray(y, dtype=np.float64)[:, self._order]
+        return np.stack(np.broadcast_arrays(counts[:, :-1], counts[:, -1:]), axis=2)
+
     def predictor_responses(self, y: NDArray) -> NDArray[np.float64]:
         """Return each class's share of its own plus the reference's counts per predictor, or ``NaN`` where both are 0.
 
         Conditioning each non-reference class against the reference reduces level and
         cell separation checks to a binary logit per predictor (Begg and Gray, 1984).
         """
-        counts = np.asarray(y, dtype=np.float64)[:, self._order]
+        counts = self.predictor_counts(y)
         with np.errstate(invalid="ignore"):
-            return counts[:, :-1] / (counts[:, :-1] + counts[:, -1:])
+            return counts[..., 0] / counts.sum(axis=2)
 
     def _response(self, y, n) -> NDArray[np.float64]:
         response = validated_response_array(y, family=self, n_rows=n)

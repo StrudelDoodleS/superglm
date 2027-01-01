@@ -741,6 +741,7 @@ def compile_predictors(
     lambda2: float | dict[str, float] = 0.1,
     separation_boundaries: Sequence[tuple[str, ...]] | None = None,
     separation_response: NDArray | None = None,
+    separation_counts: NDArray | None = None,
     claims: Mapping[str, LevelClaims] = MappingProxyType({}),
     response_ends: Sequence[tuple[str, ...]] | None = None,
     rules_must_hold: bool = False,
@@ -815,10 +816,9 @@ def compile_predictors(
     # A row's exposure is in the mean's offset, whichever parameter's responses may stop by chance.
     mean, exposed = parameter_tuple[0], predictor_tuple[0]
     log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
-    told_apart = [
-        own for name, own in resolved_offsets.items() if name != mean.name or not log_link
-    ]
-    offset_unread = any(bool(np.ptp(own)) for own in told_apart)
+    # NEON: An offset on the odds of a class is no exposure: it raises one count of two.
+    read = mean.name if log_link and separation_counts is None else None
+    offset_unread = any(np.ptp(own) > 0.0 for name, own in resolved_offsets.items() if name != read)
     built: list[CompiledPredictor] = []
     without: dict[Hashable, set] = {}
     # The mean x scale curvature pairs groups of two predictors, so their
@@ -851,6 +851,7 @@ def compile_predictors(
                     separation_response=of_predictor(separation_response, parameter_index),
                     separation_offset=resolved_offsets[mean.name] if log_link else None,
                     offset_unread=offset_unread,
+                    separation_counts=of_predictor(separation_counts, parameter_index),
                     first_tensor_id=first_tensor_id,
                     # SuperLSS fitted an interaction on a ranged parent before declared
                     # interactions met the pair refusals, and keeps fitting it.

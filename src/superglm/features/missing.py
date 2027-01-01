@@ -196,33 +196,29 @@ def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def claimless_stretches(
-    x: NDArray,
-    cover: NDArray,
-    informative: Iterable[NDArray[np.bool_]],
-    copies: NDArray | None = None,
-    period: float | None = None,
+    x: NDArray, cover: NDArray, informative: Iterable[NDArray], period: float | None = None
 ) -> tuple[tuple[float, float], ...]:
     """NEON: The stretches of the axis ``x`` without an informative row, each too long for chance.
 
-    NEON: If a run had the rate beside it, all ``seen`` informative rows there would miss it with
-    chance ``(near / (near + run)) ** seen`` (two Poisson rates compared given their total). The
-    chance is the larger of the two sides', as the rate may change at the run, times the number of
-    runs. ``cover`` is weight times exposure; ``seen`` counts a row once, or ``copies`` times under
-    frequency weights. ``period`` is the length of a closed curve. Rows at NaN lie off the curve,
-    and ``()`` comes back if no row would stay.
+    NEON: If a run had the rate beside it, all ``seen`` informative responses there would miss it
+    with chance ``(near / (near + run)) ** seen`` (two Poisson rates compared given their total).
+    The chance is the larger of the two sides', as the rate may change at the run, times the number
+    of runs. ``near`` and ``run`` sum ``cover``, weight times exposure, and ``seen`` sums the counts
+    ``informative``, one array a boundary. ``period`` is the length of a closed curve. Rows at NaN
+    lie off the curve, and ``()`` comes back if no row would stay.
     """
     from superglm.features._spline_build import value_counts
 
-    on, turns, found = np.isfinite(x) & (cover > 0.0), 1, []
+    on, turns, found = np.isfinite(x), 1, []
     if period is not None:  # NEON: three turns, so that each run of one has its neighbours.
         turns, x = 3, np.concatenate([x - period, x, x + period])
         on, cover = np.tile(on, 3), np.tile(cover, 3)
-        copies = None if copies is None else np.tile(copies, 3)
-        informative = [np.tile(says, 3) for says in informative]
+        informative = [np.tile(held, 3) for held in informative]
     values, mass = value_counts(x[on], cover[on])
     mass, last = np.append(0.0, np.cumsum(mass)), len(values)
-    for says in informative:
-        full, count = value_counts(x[on & says], None if copies is None else copies[on & says])
+    for held in informative:
+        says = on & (held > 0.0)
+        full, count = value_counts(x[says], held[says])
         full, rows = np.searchsorted(values, full), np.zeros(last + 1)
         rows[full + 1] = count
         rows = np.cumsum(rows)
@@ -239,7 +235,7 @@ def claimless_stretches(
             chance = np.maximum(chance, np.where(end > start, (near / (near + run)) ** seen, 0.0))
         long = chance * (len(low) / turns) < CHANCE
         found += zip(values[low[long]].tolist(), values[high[long] - 1].tolist(), strict=True)
-    stays = off_stretches(values, found).any() or np.any((cover > 0.0) & ~on)
+    stays = off_stretches(values, found).any() or not on.all()
     return tuple(found) if stays else ()
 
 

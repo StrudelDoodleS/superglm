@@ -485,6 +485,7 @@ class _Build:
     centre_held_as_scored: bool = False
     separation_offset: NDArray | None = None
     offset_unread: bool = False
+    separation_counts: NDArray | None = None
     parameter: str = "mean"
     claims: LevelClaims | None = None
     response_ends: tuple = ()
@@ -500,6 +501,25 @@ class _Build:
         limits = {"zero": 0.0, "one": 1.0, "right-censored": np.inf}
         # Exclude NaN entries (multinomial rows belonging to neither class in the pair) at every boundary.
         return [live & ~((y == limits[end]) | (y != y)) for end in self.response_ends] or [live]
+
+    @cached_property
+    def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
+        """NEON: What tells a run of rows without a claim from chance: each row's cover, weight times
+        exposure, and its informative responses at each boundary. ``None`` if nothing does."""
+        if not self.response_ends or self.offset_unread:
+            return None
+        cover, y = self.sample_weight, np.asarray(self.separation_response)
+        each = np.ones(1) if self.physical_rows else cover
+        seen = [each * at_end for at_end in self.informative]
+        # NEON: A zero's probability is no better told by rows that are all positive.
+        if self.parameter in ("zero", "extra_zero"):
+            seen.append(each * ((cover > 0.0) & ~self.informative[0]))
+        if (counts := self.separation_counts) is not None:
+            cover, seen = cover * counts.sum(axis=1), [each * held for held in counts.T]
+        if (offset := self.separation_offset) is not None:
+            top = np.max(offset, where=cover > 0.0, initial=-np.inf)
+            cover = cover * np.exp(np.minimum(offset - top, 0.0))
+        return np.where(y == y, cover, 0.0), seen
 
     @property
     def scan_curves(self) -> bool:
@@ -765,27 +785,16 @@ def _say_level_is_free(spec: Any) -> None:
 def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
     """NEON: The ``Blank`` fields of the average a term's blank rows read, less claimless stretches."""
     spec, x, weight, stretches = term.spec, term.x_col, term.weight, ()
-    here = slice(None) if term.kept is None else term.kept
-    known, on = [at_end[here] for at_end in build.informative], slice(None)
-    cover, left_out = build.sample_weight[here], 0
-    read = build.response_ends and not (build.offset_unread or spec._blank.fitted)
-    if read and spec._term_kind != "numeric":
+    here, on, left_out = slice(None) if term.kept is None else term.kept, slice(None), 0
+    if not spec._blank.fitted and spec._term_kind != "numeric" and build.evidence:
+        (cover, seen), live = build.evidence, build.sample_weight[here] > 0.0
         axis, period = _axis(spec, x)
-        copies = None if build.physical_rows else cover
-        ends = list(known)
-        # NEON: A zero's probability is no better told by rows that are all positive.
-        if build.parameter in ("zero", "extra_zero"):
-            ends.append((cover > 0.0) & ~known[0])
-        if build.separation_offset is not None:
-            offset = build.separation_offset[here]
-            top = np.max(offset, where=cover > 0.0, initial=-np.inf)
-            cover = cover * np.exp(np.minimum(offset - top, 0.0))
-        if stretches := claimless_stretches(axis, cover, ends, copies, period):
+        seen = [held[here][live] for held in seen]
+        if stretches := claimless_stretches(axis[live], cover[here][live], seen, period):
             on = off_stretches(axis, stretches)
-            left_out = int(np.count_nonzero(~on & (build.sample_weight[here] > 0.0)))
-    row = _average_row(
-        spec, x[on], None if weight is None else weight[on], [at_end[on] for at_end in known]
-    )
+            left_out = int(np.count_nonzero(~on & live))
+    known = [at_end[here][on] for at_end in build.informative]
+    row = _average_row(spec, x[on], None if weight is None else weight[on], known)
     return {"row": row, "claimless": stretches, "left_out": left_out}
 
 
@@ -1688,6 +1697,7 @@ def compile_predictor_design(
     centre_held_as_scored: bool = False,
     separation_offset: NDArray | None = None,
     offset_unread: bool = False,
+    separation_counts: NDArray | None = None,
     parameter: str = "mean",
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
@@ -1796,6 +1806,7 @@ def compile_predictor_design(
         centre_held_as_scored=centre_held_as_scored,
         separation_offset=separation_offset,
         offset_unread=offset_unread,
+        separation_counts=separation_counts,
         parameter=parameter,
         claims=claims,
         response_ends=response_ends,

@@ -153,7 +153,7 @@ from superglm.features.factor_smooth import (
 )
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
-from superglm.features.missing import BLOCK, LEVEL, numbers_of
+from superglm.features.missing import BLOCK, LEVEL, numbers_of, reads_average
 from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -1465,6 +1465,9 @@ def _prepare_term_effect(
     at_blank = None
     if getattr(spec, "_blank", None) is not None:
         at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec, robust)
+        if contrasts is not None and reads_average(spec):
+            # NEON: An interaction adds nothing to a blank row that reads the levels' average.
+            effect[-1] = at_blank[1].value(beta)
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:
         added, parts = beside_it

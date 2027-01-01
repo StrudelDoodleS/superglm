@@ -364,8 +364,15 @@ def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
     terms = [sg.cat("kind", base="a", missing="level"), sg.term("number", sg.Numeric()), slopes]
     frame = pd.DataFrame({"kind": kind, "number": number})
     if lss:
-        said = " ".join(sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(frame, y).summary()["note"])
+        fitted = sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(frame, y)
+        its = fitted.term_inference("mean", "kind", simultaneous=False)
+        effect, said = its.effect, " ".join(fitted.summary()["note"])
     else:
         fitted = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0).fit(frame, y)
-        said = " ".join(str(fitted.summary()).replace("║", " ").split())
+        its = fitted.term_inference("kind")
+        effect, said = its.log_relativity, " ".join(str(fitted.summary()).replace("║", " ").split())
     assert "1 blank row" in said and "How did these rows come to be blank" not in said
+    blank, base = np.log(fitted.predict(pd.DataFrame({"kind": [None, "a"], "number": 5.0})))
+    wanted = [blank - base] * 2
+    shown = [effect[list(its.levels).index(LEVEL)], its.missing.log_relativity]
+    np.testing.assert_allclose(shown, wanted, rtol=1e-6)
