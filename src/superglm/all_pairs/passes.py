@@ -20,7 +20,8 @@ from numpy.typing import NDArray
 
 from superglm.all_pairs import pair_tables
 from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
-from superglm.all_pairs.row_keys import LevelTable, RowKeys
+from superglm.all_pairs.level_table import LevelTable
+from superglm.all_pairs.row_keys import RowKeys
 
 # What several threads hold at once, in blocks: tables, enough bundles of them to keep every thread
 # busy, and values read but not yet added to rows. A bundle or a key that needs more is taken alone.
@@ -149,8 +150,9 @@ class RowSums:
         pair_tables.fill_tables(
             self._blocks, self._key_sums, keys.keys, keys.level_start, keys.levels, keys.joints,
             keys.joint_start, keys.joint_levels, keys.reach, keys.row_start, keys.rows,
-            keys.partner_start, keys.partner_count, keys.partners, levels.lead, bundle,
-            levels.tables[bundle], tables, aligned_blocks(levels.first[-1] + keys.joints[-1]),
+            keys.partner_start, keys.partner_count, keys.partners, levels.column, levels.lead,
+            levels.run_start, levels.runs, bundle, levels.tables[bundle], tables,
+            aligned_blocks(levels.first[-1] + keys.joints[-1]),
         )  # fmt: skip
 
     def centred(self, bundle: int, tables) -> tuple[NDArray, NDArray]:
@@ -160,8 +162,9 @@ class RowSums:
         margins, constant, pair = _work(levels, bundle)
         for column in range(*levels.bundles[[bundle, bundle + 1]]):
             pair_tables.centre_tables(
-                levels.first, levels.unseen, levels.share, levels.lead, self._layout.pairs,
-                self.sums, self.total, column, levels.tables[bundle], tables, margins, constant, pair,
+                levels.first, levels.unseen, levels.share, levels.lead, levels.shift,
+                self._layout.pairs, self.sums, self.total, column, levels.tables[bundle], tables,
+                margins, constant, pair,
             )  # fmt: skip
         return margins, constant
 
@@ -179,8 +182,9 @@ class Signs:
         margins, constant, pair = _work(levels, bundle)
         for column in range(*levels.bundles[[bundle, bundle + 1]]):
             pair_tables.sign_tables(
-                levels.first, levels.unseen, levels.share, levels.lead, self._layout.pairs,
-                *self._draw, column, levels.tables[bundle], tables, margins, constant, pair,
+                levels.first, levels.unseen, levels.share, levels.lead, levels.shift,
+                self._layout.pairs, *self._draw, column, levels.tables[bundle], tables, margins,
+                constant, pair,
             )  # fmt: skip
         return margins, constant
 
@@ -233,8 +237,8 @@ def _read(layout: Layout, margins, tables: dict, out, base, piece: tuple[int, in
         out, base is None, margins, first, last, keys.level_start, keys.levels,
         keys.joints[bundle + 1], keys.joints[-1], keys.joint_start, keys.joint_levels, keys.reach,
         keys.row_start, keys.rows, keys.partner_start, keys.partner_count, keys.partners,
-        levels.lead, levels.tables[bundle], tables[bundle],
-        aligned_blocks(levels.first[-1] + keys.joints[-1]),
+        levels.column, levels.lead, levels.run_start, levels.runs, levels.tables[bundle],
+        tables[bundle], aligned_blocks(levels.first[-1] + keys.joints[-1]),
     )  # fmt: skip
 
 
@@ -284,15 +288,9 @@ def largest_run(starts, runs: list[tuple[int, int]]) -> int:
     return max((int(starts[stop] - starts[start]) for start, stop in runs), default=0)
 
 
-def largest_pair(levels: LevelTable, column: int = 0) -> int:
-    """Blocks in the largest table of a pair of columns from ``column`` on, commonest levels included."""
-    sizes = np.sort(np.diff(levels.first[column:]) + 1)
-    return int(np.prod(sizes[-2:]))
-
-
 def _work(levels: LevelTable, bundle: int) -> tuple[NDArray, NDArray, NDArray]:
     """Zero margins and constant for one bundle, and work space for one pair's table."""
-    pair = aligned_blocks(largest_pair(levels, levels.bundles[bundle]))
+    pair = aligned_blocks(levels.largest[bundle])
     return np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK)), pair
 
 

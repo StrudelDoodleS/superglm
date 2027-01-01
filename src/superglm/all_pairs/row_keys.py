@@ -7,8 +7,8 @@ combination of two or more of a bundle's levels that enough rows share becomes o
 every other uncommon level is a key of its own. A row then has fewer keys, hence far fewer
 pairs, and the pair tables are unchanged because a key's entry is added to each level it holds.
 
-:class:`LevelTable` numbers the uncommon levels and the tables' rows, :func:`choose_bundles`
-picks the bundles from a sample of rows, and :func:`row_keys` lists every row's keys.
+:func:`choose_bundles` picks the bundles from a sample of rows, and :func:`row_keys` lists every
+row's keys by the numbers that ``level_table`` gives the levels.
 
 Method: column co-coding (Elgohary, Boehm, Haas, Reiss and Reinwald, *Compressed linear algebra
 for large-scale machine learning*, PVLDB 9(12), 2016), which joins correlated columns greedily on
@@ -26,6 +26,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 from superglm.all_pairs.columns import PairColumns
+from superglm.all_pairs.level_table import LevelTable
 
 # About the nanoseconds, on one core of an EPYC 9645, that a block of 16 costs one way: to read an
 # entry of a partner list, to read a row's key, and to keep a place for a key beside another's.
@@ -35,64 +36,6 @@ ENTRY_COST, VISIT_COST, PLACE_COST = 1.4, 5.0, 3.5
 SAMPLE_ROWS = 16_384
 # Largest table of joint codes looked up directly; past it they are numbered by sorting.
 LOOKUP_SIZE = 1 << 22
-
-
-@dataclass(frozen=True)
-class LevelTable:
-    """Working numbers of the uncommon levels, and where a pair of them sits in the tables.
-
-    Columns are in working order, bundle by bundle. ``numbers[c]`` maps a code plus one to its
-    working number, -1 for the commonest level. Level ``l`` of a column has one table row, over the
-    levels of all later columns: ``(l, k)`` is block ``lead[l] + k``, and column ``c``'s rows are
-    blocks ``cells[c]`` to ``cells[c + 1]``; bundle ``b``'s start at ``tables[b]``. ``unseen[c]`` is
-    the number standing for code -1, or -1 when the column needs none. ``share`` lists column ``c``'s
-    shares from place ``first[c] + c``, its commonest level's last.
-    """
-
-    columns: NDArray[np.int64]
-    bundles: NDArray[np.int64]
-    first: NDArray[np.int64]
-    unseen: NDArray[np.int64]
-    share: NDArray[np.float64]
-    lead: NDArray[np.int64]
-    cells: NDArray[np.int64]
-    tables: NDArray[np.int64]
-    numbers: list[NDArray[np.int32]]
-
-
-def level_table(columns: PairColumns, bundles: list[list[int]], unseen) -> LevelTable:
-    """Number the uncommon levels of the bundles' columns; ``unseen`` flags columns that need code -1."""
-    order = np.array([c for bundle in bundles for c in bundle], np.int64)
-    bundle_starts = _starts([len(bundle) for bundle in bundles])
-    sizes = columns.levels[order] - 1 + unseen[order]
-    first = np.concatenate(([0], np.cumsum(sizes)))
-    widths = first[-1] - first[1:]
-    cells = np.concatenate(([0], np.cumsum(sizes * widths)))
-    column_of = np.repeat(np.arange(len(order)), sizes)
-    within = np.arange(first[-1]) - first[column_of]
-    lead = cells[column_of] + within * widths[column_of] - first[column_of + 1]
-    share, numbers = np.zeros(first[-1] + len(order)), []
-    for c, original in enumerate(order):
-        levels, commonest = columns.levels[original], columns.commonest[original]
-        number = np.full(levels + 1, -1, np.int32)
-        others = np.delete(np.arange(levels), commonest)
-        number[others + 1] = first[c] + np.arange(levels - 1)
-        share[number[others + 1] + c] = columns.shares[columns.offsets[original] + others]
-        share[first[c + 1] + c] = columns.shares[columns.offsets[original] + commonest]
-        if unseen[original]:
-            number[0] = first[c + 1] - 1
-        numbers.append(number)
-    return LevelTable(
-        columns=order,
-        bundles=bundle_starts,
-        first=first,
-        unseen=np.where(unseen[order], first[1:] - 1, -1),
-        share=share,
-        lead=lead,
-        cells=cells,
-        tables=cells[bundle_starts],
-        numbers=numbers,
-    )
 
 
 @dataclass(frozen=True)

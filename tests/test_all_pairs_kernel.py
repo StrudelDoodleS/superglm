@@ -12,7 +12,7 @@ import pytest
 
 from superglm.all_pairs import passes, row_keys
 from superglm.all_pairs.columns import pair_columns
-from superglm.all_pairs.kernel import PairKernel
+from superglm.all_pairs.kernel import PairKernel, level_table
 from tests.all_pairs_reference import explicit_matrix, explicit_pairs, explicit_signs
 
 UNIT_ROUNDOFF = 2.0**-53
@@ -49,6 +49,9 @@ def awkward_columns(case, seed=0):
     if case in ("scale", "everything"):
         scale = np.triu(rng.gamma(1.0, size=(len(levels), len(levels))), 1)
         scale[0, 7] = scale[2, 8] = 0.0
+    if case == "holes":  # half the pairs left out, two columns from all of theirs
+        scale = np.triu(rng.random((len(levels),) * 2) < 0.5, 1).astype(float)
+        scale[[4, 7]] = scale[:, [4, 7]] = 0.0
     if case in ("unseen", "everything"):
         codes = np.where(rng.random(codes.shape) < 0.05, -1, codes)
     return pair_columns(codes, levels, weights=weights, scale=scale)
@@ -62,7 +65,7 @@ def assert_close(actual, expected, columns, explicit):
     assert np.abs(actual - expected).max(initial=0.0) <= bound
 
 
-CASES = ["plain", "weights", "scale", "unseen", "everything"]
+CASES = ["plain", "weights", "scale", "holes", "unseen", "everything"]
 
 
 @pytest.mark.parametrize("vectors", [1, 5, 16, 35])
@@ -207,8 +210,8 @@ def test_renumbered_keys_equal_keys_listed_anew():
     columns = pair_columns(codes, levels)
     bundles = row_keys.choose_bundles(columns.codes, columns)
     unseen = np.arange(len(levels)) % 2 == 0
-    old = row_keys.level_table(columns, bundles, np.zeros(len(levels), bool))
-    new = row_keys.level_table(columns, bundles, unseen)
+    old = level_table(columns, bundles, np.zeros(len(levels), bool))
+    new = level_table(columns, bundles, unseen)
     moved = row_keys.renumbered(row_keys.row_keys(columns.codes, old), old, new)
     fresh = row_keys.row_keys(columns.codes, new)
     for name, expected in vars(fresh).items():
@@ -267,6 +270,25 @@ def test_large_level_count_uses_memory_by_cells(many, threads):
     assert_close(actual, table[codes[:, 0], codes[:, 1]], columns, np.ones(1))
 
 
+def test_pairs_left_out_take_no_room():
+    """Two copies of a 10,000-level column, whose own pair is no interaction, beside a small one."""
+    rng = np.random.default_rng(7)
+    ids, few = rng.integers(0, 10_000, 30_000), rng.integers(0, 4, 30_000)
+    kernel = PairKernel(pair_columns(np.column_stack([ids, ids, few]), [10_000, 10_000, 4]))
+    assert kernel.cells == 2 * 40_000
+    assert kernel.memory(16) < 200e6  # first: the product asked for 26 GB
+    rows = rng.normal(size=(30_000, 16))
+    tracemalloc.start()
+    try:
+        actual = kernel.product(rows)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak <= kernel.memory(16)
+    once = PairKernel(pair_columns(np.column_stack([ids, few]), [10_000, 4]))
+    assert_close(actual, 2.0 * once.product(rows), kernel.columns, np.ones(1))
+
+
 def uncommon_pairs(columns, codes):
     """Pairs of uncommon levels a row has, over the pairs kept, summed over rows."""
     uncommon = (codes != columns.commonest).astype(np.int64)
@@ -279,7 +301,7 @@ def test_entries_skip_the_commonest_level(case):
     columns = awkward_columns(case)
     kernel = PairKernel(columns)
     assert kernel.entries == uncommon_pairs(columns, columns.codes)
-    assert kernel.visited <= kernel.entries
+    assert kernel.visited <= kernel.entries or case == "holes"  # pairs left out are read too
 
 
 def test_joint_levels_cut_the_entries_visited():

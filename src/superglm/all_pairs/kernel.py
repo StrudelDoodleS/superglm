@@ -16,8 +16,9 @@ from numpy.typing import NDArray
 from superglm.all_pairs import passes
 from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
 from superglm.all_pairs.columns import PairColumns, checked_codes
+from superglm.all_pairs.level_table import level_table
 from superglm.all_pairs.passes import Layout, RowBlocks, RowSums, Signs, Threads
-from superglm.all_pairs.row_keys import choose_bundles, level_table, renumbered, row_keys
+from superglm.all_pairs.row_keys import choose_bundles, renumbered, row_keys
 
 # Allowance in :meth:`PairKernel.memory` for the small arrays it does not list one by one.
 _SMALL = 1 << 20
@@ -102,11 +103,10 @@ class PairKernel:
             listed = np.hstack(filled)[:, :width]
             for i in range(*levels.bundles[bundle : bundle + 2]):
                 low, high = levels.first[i : i + 2]
-                own = listed[levels.cells[i] - start : levels.cells[i + 1] - start]
-                own = own.reshape(high - low, levels.first[-1] - high, width)
                 for j in np.flatnonzero(self._pairs[i, i + 1 :]) + i + 1:
                     here = slice(*levels.first[j : j + 2])
-                    cells = own[:, here.start - high : here.stop - high]
+                    own = levels.lead[low:high, None] + levels.shift[i, j] - start
+                    cells = listed[own + np.arange(here.start, here.stop)]
                     pair = int(levels.columns[i]), int(levels.columns[j])
                     table = _pair_values(
                         cells, sums[low:high], sums[here], total, self.columns, pair
@@ -124,7 +124,7 @@ class PairKernel:
         most = max((stop - start for start, stop in batches), default=0)
         work = passes.largest_run(levels.tables, batches) + (most + 3) * top + int(keys.keys[-1])
         threads, names = self._threads.count, top + int(keys.joints[-1])
-        work += max(min(threads, most) * passes.largest_pair(levels), threads * names)
+        work += max(min(threads, most) * int(levels.largest.max(initial=0)), threads * names)
         if threads > 1:
             values = min(passes.VALUE_BLOCKS, len(keys.rows))
             work += max(values, int(np.diff(keys.row_start).max(initial=0)))

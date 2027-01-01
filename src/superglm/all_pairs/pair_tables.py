@@ -71,11 +71,12 @@ def sum_levels(key_sums, level_start, levels, sums):
 @njit(cache=True, nogil=True)
 def fill_tables(
     blocks, key_sums, keys, level_start, levels, joints, joint_start, joint_levels, reach, row_start,
-    rows, partner_start, partner_count, partners, lead, bundle, shift, tables, work,
+    rows, partner_start, partner_count, partners, column, lead, run_start, runs, bundle, base,
+    tables, work,
 ):  # fmt: skip
-    """Sum the row blocks into the tables of one bundle's levels with every later column's.
+    """Sum the row blocks into the tables of one bundle's levels with the later columns' paired with them.
 
-    ``shift`` is the table row block that ``tables[0]`` stands for. ``work`` has a block for each
+    ``base`` is the table block that ``tables[0]`` stands for. ``work`` has a block for each
     level and then for each joint key, as ``partners`` names them.
     """
     clear(tables, 0, len(tables))
@@ -83,7 +84,11 @@ def fill_tables(
     for j in range(keys[bundle], keys[bundle + 1]):
         held, end = level_start[j], level_start[j + 1]
         for p in range(held, end):
-            scatter(tables, levels, p + 1, end - p - 1, key_sums, j, lead[levels[p]] - shift)
+            level, last = levels[p], p + 1
+            for r in range(run_start[column[level]], run_start[column[level] + 1]):
+                place, last = _levels_in(levels, last, end, runs[r, 0], runs[r, 1])
+                own = lead[level] + runs[r, 2] - base
+                scatter(tables, levels, place, last - place, key_sums, j, own)
         if partner_start[j] == partner_start[j + 1]:
             continue
         start = reach[j]
@@ -98,14 +103,28 @@ def fill_tables(
             count = joint_start[g + 1] - joint_start[g]
             scatter(work, joint_levels, joint_start[g], count, work, top + g)
         for p in range(held, end):
-            add_range(tables, lead[levels[p]] - shift + start, work, start, top - start)
+            level = levels[p]
+            for r in range(run_start[column[level]], run_start[column[level] + 1]):
+                low, own = max(start, runs[r, 0]), lead[level] + runs[r, 2] - base
+                add_range(tables, own + low, work, low, runs[r, 1] - low)
+
+
+@njit(cache=True, nogil=True)
+def _levels_in(levels, place, end, low, high):
+    """Where the levels from ``low`` up to ``high`` stand in the ascending ``levels[place:end]``."""
+    while place < end and levels[place] < low:
+        place += 1
+    last = place
+    while last < end and levels[last] < high:
+        last += 1
+    return place, last
 
 
 @njit(cache=True, nogil=True)
 def read_tables(
     out, onto_rows, margins, first, last, level_start, levels, later, every, joint_start,
-    joint_levels, reach, row_start, rows, partner_start, partner_count, partners, lead, shift,
-    tables, work,
+    joint_levels, reach, row_start, rows, partner_start, partner_count, partners, column, lead,
+    run_start, runs, base, tables, work,
 ):  # fmt: skip
     """What one bundle's tables and margins give each row of its keys ``first`` to ``last``.
 
@@ -119,13 +138,20 @@ def read_tables(
         held, end, place = level_start[j], level_start[j + 1], partner_start[j]
         clear(own, 0, 1)
         for p in range(held, end):
-            row = lead[levels[p]] - shift
-            gather(tables, levels, p + 1, end - p - 1, margins, levels[p], own, 0, row)
+            level, stop = levels[p], p + 1
+            add(own, 0, margins, level)
+            for r in range(run_start[column[level]], run_start[column[level] + 1]):
+                at, stop = _levels_in(levels, stop, end, runs[r, 0], runs[r, 1])
+                row = lead[level] + runs[r, 2] - base
+                gather(tables, levels, at, stop - at, zero, 0, own, 0, row)
         if place < partner_start[j + 1]:
             start = reach[j]
             clear(work, start, top)
             for p in range(held, end):
-                add_range(work, start, tables, lead[levels[p]] - shift + start, top - start)
+                level = levels[p]
+                for r in range(run_start[column[level]], run_start[column[level] + 1]):
+                    low, row = max(start, runs[r, 0]), lead[level] + runs[r, 2] - base
+                    add_range(work, low, tables, row + low, runs[r, 1] - low)
             clear(work, top + later, top + every)
             for g in range(later, every):
                 count = joint_start[g + 1] - joint_start[g]
@@ -166,7 +192,7 @@ def split_visits(edges, row_start, rows, visit):
 
 @njit(cache=True, nogil=True)
 def centre_tables(
-    first, unseen, share, lead, scale, sums, total, a, shift, tables, margins, constant, pair
+    first, unseen, share, lead, shift, scale, sums, total, a, base, tables, margins, constant, pair
 ):  # fmt: skip
     """Turn the tables of column ``a`` from sums of rows into what each entry adds to a row.
 
@@ -177,9 +203,8 @@ def centre_tables(
     rows, work = first[a + 1] - first[a], np.empty((1, BLOCK))
     for c in range(a + 1, len(first) - 1):
         if scale[a, c] == 0.0:
-            _clear_pair(tables, first, lead, a, c, shift)
             continue
-        low, cells = first[c], first[c + 1] - first[c]
+        low, cells, here = first[c], first[c + 1] - first[c], base - shift[a, c]
         # The commonest level comes last in the rows and in the columns of ``pair``.
         wide = cells + 1
         corner = rows * wide + cells
@@ -187,7 +212,7 @@ def centre_tables(
         for k in range(cells):
             copy(pair, rows * wide + k, sums, low + k)
         for i in range(rows):
-            own, last = lead[first[a] + i] - shift + low, i * wide + cells
+            own, last = lead[first[a] + i] - here + low, i * wide + cells
             copy(pair, last, sums, first[a] + i)
             add_scaled(pair, corner, -1.0, sums, first[a] + i)
             for k in range(cells):
@@ -213,15 +238,8 @@ def centre_tables(
             for k in range(wide):
                 add_scaled(pair, i * wide + k, -q[k], work, 0)
         _split_values(
-            first, unseen, lead, a, c, shift, scale[a, c], p, q, pair, tables, margins, constant
+            first, unseen, lead, a, c, here, scale[a, c], p, q, pair, tables, margins, constant
         )
-
-
-@njit(cache=True, nogil=True)
-def _clear_pair(tables, first, lead, a, c, shift):
-    for level in range(first[a], first[a + 1]):
-        own = lead[level] - shift
-        clear(tables, own + first[c], own + first[c + 1])
 
 
 @njit(cache=True, nogil=True)
@@ -236,9 +254,12 @@ def _drop_unseen(pair, row, column, rows, cells):
 
 @njit(cache=True, nogil=True)
 def _split_values(
-    first, unseen, lead, a, c, shift, scale, p, q, pair, tables, margins, constant
+    first, unseen, lead, a, c, base, scale, p, q, pair, tables, margins, constant
 ):  # fmt: skip
-    """Values of a pair's coefficients ``pair``, split into constant, margins and table entries."""
+    """Values of a pair's coefficients ``pair``, split into constant, margins and table entries.
+
+    Level ``k`` of column ``c`` stands at ``lead[l] - base + k`` in the table row of level ``l``.
+    """
     low, rows, cells = first[c], first[a + 1] - first[a], first[c + 1] - first[c]
     wide, work = cells + 1, np.empty((1, BLOCK))
     # Less the share-weighted mean of every column, then of every row.
@@ -261,7 +282,7 @@ def _split_values(
         add_scaled(margins, low + k, scale, pair, rows * wide + k)
         add_scaled(margins, low + k, -scale, pair, corner)
     for i in range(rows):
-        own, last = lead[first[a] + i] - shift + low, i * wide + cells
+        own, last = lead[first[a] + i] - base + low, i * wide + cells
         add_scaled(pair, last, -1.0, pair, corner)
         add_scaled(margins, first[a] + i, scale, pair, last)
         for k in range(cells):
@@ -270,8 +291,8 @@ def _split_values(
 
 @njit(cache=True, nogil=True)
 def sign_tables(
-    first, unseen, share, lead, scale, columns, commonest, seed, probe, a, shift, tables, margins,
-    constant, pair,
+    first, unseen, share, lead, shift, scale, columns, commonest, seed, probe, a, base, tables,
+    margins, constant, pair,
 ):  # fmt: skip
     """:func:`centre_tables` for coefficients of +1 or -1 in place of sums of rows.
 
@@ -283,9 +304,8 @@ def sign_tables(
     word, bits = _GOLDEN * np.uint64(probe // 64 + 1), np.uint64(probe % 64)
     for c in range(a + 1, len(first) - 1):
         if scale[a, c] == 0.0:
-            _clear_pair(tables, first, lead, a, c, shift)
             continue
-        low, cells = first[c], first[c + 1] - first[c]
+        low, cells, here = first[c], first[c + 1] - first[c], base - shift[a, c]
         swapped = columns[a] > columns[c]
         key = _mix(root ^ _join(columns[a], columns[c], swapped))
         for i in range(rows + 1):
@@ -300,7 +320,7 @@ def sign_tables(
         p = share[first[a] + a : first[a + 1] + a + 1]
         q = share[low + c : low + c + cells + 1]
         _split_values(
-            first, unseen, lead, a, c, shift, np.sqrt(scale[a, c]), p, q, pair, tables, margins,
+            first, unseen, lead, a, c, here, np.sqrt(scale[a, c]), p, q, pair, tables, margins,
             constant,
         )  # fmt: skip
 
