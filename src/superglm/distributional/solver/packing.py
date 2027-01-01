@@ -47,9 +47,9 @@ def row_cholesky(
     Here ``C = size[:, :, None] * L`` is lower triangular. ``size`` holds each parameter's root
     diagonal curvature (falling back to the row maximum when a diagonal is zero, or zero for an
     all-zero row) so factorisation is invariant to parameter scaling. Any pivot at or below
-    ``LEAST_PIVOT`` is raised to it and clears ``positive``, which so marks the rows shown to have no
-    negative direction. Because the factorisation is unpivoted, a row that is nearly singular in
-    multiple directions can lose relative accuracy of order ``u / LEAST_PIVOT``.
+    ``LEAST_PIVOT`` is raised to it, clears ``positive`` (which marks rows with no negative
+    direction), and zeroes the off-diagonal entries below it in that column so rounding noise in
+    a semidefinite row is not amplified by ``1 / sqrt(LEAST_PIVOT)``.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     pairs = packed_pairs(width)
@@ -63,8 +63,8 @@ def row_cholesky(
         if m:
             left -= np.einsum("ij,ij->i", factor[:, k, :m], factor[:, m, :m])
         if k == m:
-            positive &= left > LEAST_PIVOT
+            positive &= (seen := left > LEAST_PIVOT)
             factor[:, m, m] = np.sqrt(np.maximum(left, LEAST_PIVOT))
         else:
-            factor[:, k, m] = left / factor[:, m, m]
+            factor[:, k, m] = np.where(seen, left / factor[:, m, m], 0.0)
     return size, factor, positive

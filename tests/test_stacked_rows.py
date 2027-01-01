@@ -16,13 +16,8 @@ from scipy.linalg import eigh
 from scipy.special import digamma, polygamma
 
 import superglm as sg
-from superglm.distributional.family import ObservationContract
-from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.prediction_design import DesignRows
-from superglm.distributional.solver.derivatives import (
-    _with_the_same_total,
-    require_cluster_curvature,
-)
+from superglm.distributional.solver.derivatives import _with_the_same_total
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.model.cluster_finish import Finished, Predictor, shared_noise_of
@@ -40,12 +35,13 @@ PARAMETERS = {
     "GeneralizedParetoLSS": ("scale", "shape"),
     "StudentTLSS": ("mean", "scale"),
     "TweedieLSS": ("mean", "dispersion"),
+    "ZIP": ("mean", "extra_zero"),
 }
 
 
 @cache
 def _book():
-    """Simulate uneven clusters (4 to 40 rows) with shared noise across six LSS families."""
+    """Simulate uneven clusters (4 to 40 rows) with shared noise across seven LSS families."""
     rng = np.random.default_rng(3)
     label = np.repeat(np.arange(LABELS), rng.integers(4, 40, LABELS))
     count = len(label)
@@ -63,6 +59,7 @@ def _book():
         "GeneralizedParetoLSS": mean * (rng.random(count) ** -0.2 - 1) / 0.2,
         "StudentTLSS": level + wide * (0.5 * shared + rng.standard_t(5, count)),
         "TweedieLSS": claims,
+        "ZIP": np.where(label % 3 < rng.integers(0, 4, count), counts, 0),
     }
     return label, frame, {name: np.asarray(y, dtype=float) for name, y in response.items()}
 
@@ -275,10 +272,16 @@ def test_rows_add_up_to_the_information_their_family_has(name, theta, link):
     assert 0.95 < ratio[0] and ratio[-1] < 1.05
 
 
-def test_a_tweedie_parameter_keeps_its_total_observed_curvature():
-    """Pin summed Tweedie cluster curvature diagonals against central differences of the score."""
-    fit, step = _fitted("TweedieLSS"), 1e-4
-    total = np.sum(fit.rows_at(fit.beta)[1], axis=0)[[0, 3]]
+@pytest.mark.parametrize("name", ["TweedieLSS", "ZIP"])
+def test_a_parameter_keeps_its_total_observed_curvature(name):
+    """Pin summed ``cluster_curvature`` against score differences without expected information.
+
+    Without rescaling projected indefinite rows to preserve their sum, total curvature drifts
+    from the observed negative Hessian and distorts standard errors.
+    """
+    fit, step = _fitted(name), 1e-4
+    own = [at for at, (a, b) in enumerate(packed_pairs(len(fit.links))) if a == b]
+    total = np.sum(fit.rows_at(fit.beta)[1], axis=0)[own]
     for k, state in enumerate(fit.layout.predictors[:2]):
         up, down = np.array([fit.beta, fit.beta])
         up[state.intercept_index] += step
@@ -330,6 +333,21 @@ def test_a_direction_in_which_every_row_is_negative_is_left_empty():
     np.testing.assert_allclose(_with_the_same_total(rows), rows * [1, 1, 1, 1, 1, 0], atol=1e-12)
 
 
+def test_a_row_that_tells_of_one_direction_keeps_its_curvature():
+    """Pin ``row_factor`` on a rank-1 five-parameter block representing a hurdle zero row.
+
+    Without zeroing off-diagonal entries below a floored pivot, rounding residuals divided by
+    ``sqrt(LEAST_PIVOT)`` inflate the fifth parameter's reconstructed curvature by up to 1e8.
+    """
+    along = np.array([3e-4, 1.3e-4, 7.9e-3, 1.1e-2, 0.45])
+    a, b = np.array(packed_pairs(5)).T
+    rounding = 1e-17 * np.random.default_rng(1).uniform(-1, 1, (50, len(a)))
+    rows = along[a] * along[b] + rounding
+    factor, _ = row_factor(np.ones((len(rows), 5)), rows)
+    back = np.einsum("ikm,ilm->ikl", factor, factor)[:, a, b]
+    np.testing.assert_allclose(back / (along[a] * along[b]), 1.0, atol=1e-5)
+
+
 def test_leaving_a_label_out_of_a_constant_spread_is_right_to_second_order():
     """Pin second-order accuracy of the leave-one-out step ``x / (2 - x)`` on a log spread."""
     size = np.exp(np.random.default_rng(1).normal(0, 0.4, 20))
@@ -343,24 +361,6 @@ def test_leaving_a_label_out_of_a_constant_spread_is_right_to_second_order():
     wanted = 19 / 20 * np.sum((x / (2 - x)) ** 2)
     assert left.covariance[2, 2] == pytest.approx(wanted, rel=1e-8)
     assert wanted == pytest.approx(19 / 20 * np.sum(np.log(1 - x) ** 2) / 4, rel=0.01)
-
-
-@pytest.mark.parametrize(
-    "name", ["GB2LSS", "LogLogisticLSS", "GammaMixtureLSS", "ZIP", "ZINB", "ZIT", "Hurdle"]
-)
-def test_a_family_without_expected_curvature_is_named(name):
-    given = [sg.GammaLS()] if name == "Hurdle" else []
-    with pytest.raises(ValueError, match=name):
-        require_cluster_curvature(getattr(sg, name)(*given), object())
-
-
-def test_truncated_rows_are_refused_by_name():
-    fit = _fitted("GammaLS")
-    count = len(fit.y)
-    bounds = ResponseBounds.from_arrays(np.zeros(count), np.full(count, np.inf), np.zeros(count))
-    plan = replace(fit.plan, observation=ObservationContract("censored_truncated", 1, bounds))
-    with pytest.raises(ValueError, match="truncated or censored.*GammaLS"):
-        require_cluster_curvature(fit.family, plan)
 
 
 # ── the search ────────────────────────────────────────────────────────────────

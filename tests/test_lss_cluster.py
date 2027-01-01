@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import pickle
+import re
 import warnings
 
 import numpy as np
@@ -24,6 +25,7 @@ from superglm.distributional import model as model_module
 from superglm.distributional.link_predictors import link_predictors
 from superglm.distributional.prediction_design import map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
+from superglm.distributional.smoothing import loop
 from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.solver import DenseSolverError
 from superglm.distributional.terms import summary_table
@@ -115,12 +117,10 @@ def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
 
 @pytest.mark.parametrize("law", [sg.GammaLS(), sg.GaussianLS()], ids=["gamma", "gaussian"])
 def test_columns_that_never_change_leave_the_errors_alone(law):
-    """Pin that constant columns with ``cluster=`` leave standard errors as in a fit without them.
+    """Pin standard errors beside constant columns across twelve representative float values.
 
-    The constant columns themselves get zero standard error; without zeroing rounding-only centred
-    columns in ``StackedRows.gram``, the intercept standard error reaches 1e14 to 1e15 and
-    link-prediction standard errors become rounding noise. Twelve values are tested because the
-    curvature-weighted mean rounds back to the constant for some.
+    Without zeroing columns whose centred sum of squares sits within rounding noise, their
+    residual curvature inflates the intercept standard error to ~1e14 and corrupts link SEs.
     """
     frame, y = _book(rows=20)
     y, first = (np.exp(y) if isinstance(law, sg.GammaLS) else y), law.parameters[0].name
@@ -203,6 +203,174 @@ def test_the_covariance_joins_the_parameters_as_dense_label_sums_do(horizon):
     )
     at, beside = (state.coefficient_slice for state in fit.layout.predictors)
     assert np.max(np.abs(fixed.covariance_[at, beside]) / np.outer(size[at], size[beside])) > 0.1
+
+
+def _without_expected_curvature(case):
+    """Return ``(frame, y, family, terms, bounds)`` for an observed-curvature or bounded fixture.
+
+    ``"both"`` truncates below 1 and censors above 4; ``"mixture"`` mixes in a 10% second
+    component at eight times the first mean.
+    """
+    frame, noise = _book(rows=20)
+    rank = stats.norm.cdf((noise - np.sin(6 * frame["day"]) - 0.5 * np.cos(5 * frame["row"])) / 1.1)
+    laws = {"ZIP": sg.ZIP(), "tied": sg.ZIP(tied=True), "mixture": sg.GammaMixtureLSS()}
+    law = laws.get(case, sg.LogLogisticLSS() if case == "LogLogisticLSS" else sg.GammaLS())
+    one, wide = np.ones(len(frame)), np.exp(0.6 * frame["day"] - 0.5)
+    others = {"ZIP": [0.3], "tied": [0.5, 1.0], "mixture": [0.1, 8.0, 0.6]}.get(case, [wide])
+    mean = 3 * np.exp(0.5 * frame["row"] - 0.5 * frame["day"])
+    theta = np.column_stack([mean, *(one * each for each in others)])
+    low = law.cdf(one, theta) if case in ("truncated", "both") else 0.0
+    y, bounds = np.array(law.quantile(low + (1 - low) * rank, theta)), {}
+    if case in ("truncated", "both"):
+        bounds["truncation"] = (1.0, None)
+    if case in ("censored", "both"):
+        bounds["censored"], y = y > 4.0, np.minimum(y, 4.0)
+    day, row = (sg.term(name, sg.Numeric()) for name in ("day", "row"))
+    second = {} if case == "mixture" else {law.parameters[1].name: [day]}
+    return frame, y, law, {law.parameters[0].name: [day, row], **second}, bounds
+
+
+@pytest.mark.parametrize("case", ["ZIP", "truncated", "censored"])
+@pytest.mark.parametrize("horizon", [None, 3])
+def test_steps_without_expected_curvature_are_taken_in_the_fits_own(case, horizon):
+    """Pin observed-curvature and bounded-row covariances against dense label sums.
+
+    Without ``Mode.bread`` taking the first-order step in the full-fit observed curvature while
+    leaving the leverage correction in projected positive-semidefinite rows, covariances shift.
+    """
+    frame, y, law, terms, bounds = _without_expected_curvature(case)
+    terms = {name: [sg.s("row", k=6), each[0]] for name, each in terms.items()}
+    span = {"cluster": "label"} if horizon is None else {"horizon": horizon, "cluster": "label"}
+    model = sg.SuperLSS(law, **terms, **span).fit(frame, y, lambdas=3.0, **bounds)
+    fit, label = StackedFit(model), frame["label"].to_numpy()
+    cut, own = (
+        Stacked(fit, fit.beta, fit.lambdas, label, horizon or 1, observed)
+        for observed in (False, True)
+    )
+    beyond = [np.linalg.solve(cut.H + cut.S - h, s) - cut.B @ s for h, s in zip(cut.Hg, cut.sg)]
+    moved = np.array([own.B @ s + more for s, more in zip(cut.sg, beyond)])
+    expected = cut.left / cut.share * moved.T @ moved + own.B @ cut.S @ own.B
+    size = np.sqrt(np.diag(expected))
+    np.testing.assert_allclose(
+        model.covariance_ / np.outer(size, size), expected / np.outer(size, size), atol=1e-7
+    )
+    alone = np.sqrt(np.diag(cut.left_out() + cut.B @ cut.S @ cut.B))
+    assert np.max(np.abs(size / alone - 1)) > 0.02
+
+
+@pytest.mark.parametrize(
+    "case", ["ZIP", "tied", "LogLogisticLSS", "mixture", "censored", "truncated", "both"]
+)
+def test_the_errors_are_those_of_fits_without_each_label(case):
+    """Pin cluster standard errors against real leave-one-label-out refits and expanded weights.
+
+    Without combining full-fit observed curvature with projected row leverage (and applying
+    frequency weights to both), errors deviate from real refits by 40% or disagree with expansion.
+    """
+    frame, y, law, terms, bounds = _without_expected_curvature(case)
+
+    def fit(kept, weight=None, **options):
+        given = {name: each[kept] if name == "censored" else each for name, each in bounds.items()}
+        model = sg.SuperLSS(law, **terms, weight_semantics="frequency", **options)
+        model.fit(frame.iloc[kept].reset_index(drop=True), y[kept], sample_weight=weight, **given)
+        return np.array(model.result_.coefficients), model
+
+    label, rows = frame["label"].to_numpy(), np.arange(len(y))
+    times = np.random.default_rng(4).integers(1, 5, len(y))
+    at, model = fit(rows, times, cluster="label")
+    others = [rows[label != its] for its in range(LABELS)]
+    away = np.array([fit(kept, times[kept])[0] - at for kept in others])
+    real = np.sqrt((LABELS - 1) / LABELS * np.sum(away**2, axis=0))
+    errors = np.sqrt(np.diag(model.covariance_))
+    assert np.all((0.85 < errors / real) & (errors / real < 1.15))
+    written = fit(np.repeat(rows, times), cluster="label")[1]
+    np.testing.assert_allclose(np.sqrt(np.diag(written.covariance_)), errors, rtol=1e-6)
+
+
+@pytest.mark.parametrize("zeros", [0, 2])
+def test_a_zero_part_with_nothing_to_tell_leaves_the_mean_alone(zeros):
+    """Pin ``ZIP`` mean-curve standard errors against ``PoissonLS`` when data have few or no zeros.
+
+    Without bounding ``extra_zero`` smoothing below at its REML value, the zero curve diverges
+    along the flat boundary and blanks standard errors on the mean.
+    """
+    rng = np.random.default_rng(7)
+    label = np.repeat(np.arange(40), 25)
+    day, row = rng.random(40)[label], rng.random(len(label))
+    frame = pd.DataFrame({"label": label, "day": day, "row": row})
+    shared = rng.normal(0, 0.4, 40)[label]
+    rate = 10 * np.exp(0.4 * np.sin(6 * day) + 0.3 * np.cos(6 * row) + shared)
+    y = np.maximum(rng.poisson(rate), 1.0)
+    y[rng.choice(len(y), zeros, replace=False)] = 0.0
+    terms = {"mean": _curves(8), "extra_zero": [sg.s("day", k=8)]}
+    wide = []
+    for law, given in ((sg.ZIP(), terms), (sg.PoissonLS(), {"mean": terms["mean"]})):
+        model = sg.SuperLSS(law, **given, cluster="label").fit_reml(frame, y)
+        wide.append(model.term_inference("mean", "day", simultaneous=False).se)
+    np.testing.assert_allclose(wide[0], wide[1], rtol=0.3)
+
+
+_HOLDS = "a power that fit_reml holds"
+
+
+@pytest.mark.parametrize("case", ["extra zeros", "a power", _HOLDS, f"{_HOLDS}, on light rows"])
+def test_a_level_whose_parameter_runs_to_its_limit_has_no_error(case):
+    """Pin that clustered and sandwich standard errors are withheld for levels at a flat limit.
+
+    Without flagging both large terminal steps and diverging ``fit_reml``-held predictors, scores
+    and observed curvature vanish together and yield small, false standard errors (~0.3 vs >50).
+    Includes a limit level with case weight ``1e-4`` whose standard error must still be withheld.
+    """
+    rng, label = np.random.default_rng(5), np.repeat(np.arange(40), 25)
+    b, way = rng.random(1000) < 0.5, "fit_reml" if "holds" in case else "fit"
+    frame = pd.DataFrame({"label": label, "kind": np.where(b, "b", "a")})
+    mu = 4.0 * np.exp(rng.normal(0.0, 0.3, 40)[label])
+    y, zero = rng.poisson(mu).astype(float), rng.random(1000) < 0.3
+    if case == "extra zeros":
+        law, parameter = sg.ZIP(), "extra_zero"
+        y = np.where(b, np.maximum(y, 1.0), np.where(zero, 0.0, y))
+    else:
+        law, parameter = sg.ZIT() if way == "fit" else sg.TweedieLSS(), "power"
+        y = np.where(b, y, np.where(rng.random(1000) < np.exp(-mu / 3), 0.0, rng.gamma(2, mu / 2)))
+        y = np.where(zero & (way == "fit"), 0.0, y)
+    terms = {"mean": [], parameter: [sg.cat("kind", base="a")]}
+    if way == "fit_reml":
+        terms["dispersion"] = terms[parameter]
+    terms["weight_semantics"] = "case"
+    weights = np.where(b & ("light" in case), 1e-4, 1.0)
+    plain, clustered = (
+        getattr(sg.SuperLSS(law, **terms, **its), way)(frame, y, sample_weight=weights)
+        for its in ({}, {"cluster": "label"})
+    )
+    robust = plain.sandwich_covariance(cluster=label)
+    assert plain.term_inference(parameter, "kind", simultaneous=False).se[1] > 50.0
+    for model, given in ((clustered, {}), (plain, {"covariance": robust})):
+        assert np.isnan(model.term_inference(parameter, "kind", simultaneous=False, **given).se[1])
+        errors = model.predict_link(frame, se_fit=True, **given)[1][parameter]
+        np.testing.assert_array_equal(np.isnan(errors), b)
+
+
+@pytest.mark.parametrize("law", [sg.Hurdle(sg.PoissonLS()), sg.Hurdle(sg.GammaLS())], ids=str)
+def test_a_level_with_zeros_only_leaves_the_other_errors_alone(law):
+    """Pin other levels' standard errors beside an all-zero hurdle level against dropping its rows.
+
+    Without zeroing zero-curvature columns in ``StackedRows.gram`` and symmetric fallback in
+    ``_alone``, count SEs drop by half and gamma smoothing allowance raises ``LinAlgError``.
+    """
+    rng, label = np.random.default_rng(5), np.repeat(np.arange(40), 25)
+    kind = np.where(rng.random(1000) < 0.35, "b", rng.choice(["a", "c"], 1000))
+    frame = pd.DataFrame({"label": label, "kind": kind, "row": rng.random(1000)})
+    amount = 4.0 * np.exp(0.3 * frame["row"] + rng.normal(0.0, 0.3, 40)[label])
+    y = np.maximum(rng.poisson(amount), 1.0) if law.count_response else rng.gamma(4.0, amount / 4)
+    y, others = np.where((kind == "b") | (rng.random(1000) < 0.25), 0.0, y), kind != "b"
+    for way, curve, rtol in (("fit", sg.Numeric(), 1e-6), ("fit_reml", sg.Spline(k=5), 0.02)):
+        found = []
+        for rows in (slice(None), others):
+            terms = {"mean": [sg.term("row", curve), sg.cat("kind", base="a")]}
+            model = sg.SuperLSS(law, **terms, zero=[sg.cat("kind", base="a")], cluster="label")
+            getattr(model, way)(frame[rows], y[rows])
+            found.append(model.predict_link(frame[others], se_fit=True)[1].to_numpy())
+        np.testing.assert_allclose(*found, rtol=rtol)
 
 
 def test_interactions_and_a_parameter_without_terms():
@@ -336,6 +504,24 @@ def test_a_search_without_a_fit_keeps_the_last_good_one_and_says_so(monkeypatch)
     assert np.max(np.diag(model.covariance_) / np.diag(plain.covariance_)) > 2.0
 
 
+def test_a_closing_fit_whose_steps_go_on_ends_with_its_rounds(monkeypatch):
+    """Pin that fixed-smoothing outer held-column rounds stop at ``_MOST_ROUNDS``.
+
+    Without a round limit, a closing fit whose held columns cycle runs indefinitely.
+    """
+    fit, begun = StackedFit(_fitted()[2]), []
+
+    def goes_on(search):
+        begun.append(search)
+        assert len(begun) <= 5
+        return True
+
+    monkeypatch.setattr(loop, "_MOST_ROUNDS", 5, raising=False)
+    monkeypatch.setattr(loop._SmoothingSearch, "_move_held", goes_on)
+    fit.fit(fit.lambdas, fit.beta)
+    assert len(begun) == 5
+
+
 def test_a_search_that_reml_left_unfinished_gives_its_reason():
     """Pin that an unconverged REML start keeps its convergence reason after cluster search."""
     frame, y = _book()
@@ -394,7 +580,13 @@ def test_the_allowance_for_the_smoothing_starts_at_the_fit(monkeypatch):
     np.testing.assert_allclose((away / size)[1:], 0.0, atol=1e-4)  # Column 0 is empty.
 
 
-def test_a_tail_curve_is_never_smoothed_less_than_reml_smoothed_it(monkeypatch):
+@pytest.mark.parametrize("case", ["a tail", "zeros tied to the mean"])
+def test_a_curve_that_can_run_off_is_never_smoothed_less_than_reml_smoothed_it(case, monkeypatch):
+    """Pin the REML lower bound on smoothing for shape and zero-part curves under ``cluster=``.
+
+    Without placing them in ``Start.limited``, curves on flat-tail parameters (such as a tied
+    ``zero_level``) diverge under cluster noise adjustments.
+    """
     seen = []
     real = cluster_search.settle
     monkeypatch.setattr(
@@ -404,14 +596,19 @@ def test_a_tail_curve_is_never_smoothed_less_than_reml_smoothed_it(monkeypatch):
     )
     frame, _ = _book(rows=20)
     rng = np.random.default_rng(5)
-    y = np.exp(0.5 * np.sin(6 * frame["day"])) * (rng.random(len(frame)) ** -0.2 - 1) / 0.2
-    law = sg.GeneralizedParetoLSS()
-    terms = {"scale": [sg.s("day", k=6)], "shape": [sg.s("day", k=6)]}
+    level = np.exp(0.5 * np.sin(6 * frame["day"]))
+    if case == "a tail":
+        law, first, second = sg.GeneralizedParetoLSS(), "scale", "shape"
+        y = level * (rng.random(len(frame)) ** -0.2 - 1) / 0.2
+    else:
+        law, first, second = sg.ZIP(tied=True), "mean", "zero_level"
+        y = np.where(rng.random(len(frame)) < 0.3, 0.0, rng.poisson(3 * level))
+    terms = {first: [sg.s("day", k=6)], second: [sg.s("day", k=6)]}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         model = sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y)
-    assert seen[0].limited == {"shape:day#wiggle"}
-    name = "shape:day#wiggle"
+    name = f"{second}:day#wiggle"
+    assert seen[0].limited == {name}
     assert model.smoothing_parameters_[name] >= seen[0].lambdas[name] * (1 - 1e-9)
 
 
@@ -917,38 +1114,135 @@ def test_the_arguments_are_checked_as_superglm_checks_them(options, said):
 
 
 def _refused():
-    """Yield ``(name, family, terms, fit_kwargs, match)`` tuples refused under ``cluster=``."""
+    """Yield ``(name, family, terms, match)`` cases refused before solving under ``cluster=``."""
     curve = [sg.s("day", k=5)]
-    rows = np.ones(LABELS * 12, dtype=bool)
-    yield "no expected curvature", sg.ZIP(), {"mean": curve}, {}, "ZIP"
-    yield "a tail family", sg.GB2LSS(), {"mean": curve}, {}, "GB2LSS"
-    yield "terms on the power", sg.TweedieLSS(), {"mean": curve, "power": curve}, {}, "'power'"
-    yield "truncated", sg.GammaLS(), {"mean": curve}, {"truncation": (0.001, None)}, "truncated"
-    yield "censored", sg.GammaLS(), {"mean": curve}, {"censored": rows & False}, None
     inside = {"mean": curve, "scale": [sg.re("label")]}
-    yield "a level inside a label", sg.GammaLS(), inside, {}, "'scale:label'"
+    yield "a level inside a label", sg.GammaLS(), inside, "'scale:label'"
     crossed = sg.interaction(sg.FactorSmooth("row", group="label", basis="sz"))
-    yield "sz curves inside labels", sg.GammaLS(), {"mean": ["row", crossed]}, {}, "merge such"
+    yield "sz curves inside labels", sg.GammaLS(), {"mean": ["row", crossed]}, "merge such"
     rule = [sg.s("day", k=5, constraint=sg.Constraint.fit.increasing)]
-    yield "a rule in the fit", sg.GammaLS(), {"scale": rule}, {}, "scale:day"
+    yield "a rule in the fit", sg.GammaLS(), {"scale": rule}, "scale:day"
     after = [sg.s("day", k=5, constraint=sg.Constraint.postfit.increasing)]
-    yield "a rule after the fit", sg.GammaLS(), {"mean": after}, {}, "mean:day"
+    yield "a rule after the fit", sg.GammaLS(), {"mean": after}, "mean:day"
 
 
-@pytest.mark.parametrize("case", [case for case in _refused() if case[-1]], ids=lambda c: c[0])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("case", ["a timestamp in milliseconds", "a spread on a reciprocal scale"])
+def test_a_change_of_units_takes_no_error_away(case):
+    """Pin that ``fit_reml``-held scale standard errors survive rescaling of covariates or links.
+
+    Equilibrating the held covariance in ``held_errors`` and restricting link-scale limit checks
+    to dimensionless links (and held-error checks to bounded ranges) prevent millisecond
+    timestamps or reciprocal-scale spreads from blanking standard errors.
+    """
+    rng = np.random.default_rng(1)
+    day, risk = rng.uniform(-1.0, 1.0, 1000), rng.normal(size=1000)
+    frame = pd.DataFrame({"label": np.repeat(np.arange(40), 25), "risk": risk})
+    y = rng.normal(size=1000) * np.exp(0.1 * day + 0.12 * risk)
+    family, errors = sg.GaussianLS(scale_floor=0.0), []
+    for unit in (1.0, 1000.0):
+        if case == "a timestamp in milliseconds":
+            frame["stamp"] = (1.65e9 + 3e7 * day) * unit
+            scale, size = family.scale("stamp", "risk"), 1.0
+        else:
+            scale, size = family.scale(link="inverse_squared"), (0.03 * unit) ** 2
+        response = y if size == 1.0 else y * 0.03 * unit
+        model = sg.SuperLSS(family, scale, cluster="label").fit_reml(frame, response)
+        errors.append(model.predict_link(frame, se_fit=True)[1]["scale"].to_numpy() * size)
+    np.testing.assert_allclose(errors[1], errors[0], rtol=1e-4)
+
+
+def test_a_small_chance_on_the_cauchit_link_keeps_its_error():
+    """Pin the link-scale standard error for a 0.004 extra-zero probability on the cauchit link.
+
+    Keeping negative-curvature row scores in ``row_factor`` prevents the error from being
+    understated, and scaling ``held_errors`` by ``tail_rate`` in ``rows_at_walls`` (an SE near 40
+    is half a log unit there) keeps it from being withheld.
+    """
+    y = np.tile([16.0, 24.0], 500)
+    y[[0, 251, 500, 751]] = 0.0
+    law = sg.ZIP(parametrisation="base")
+    model = sg.SuperLSS(law, law.extra_zero(link="cauchit"), cluster="label")
+    frame = pd.DataFrame({"label": np.repeat(np.arange(40), 25)})
+    fitted = model.fit_reml(frame, y)
+    chance = 0.004
+    right = np.pi * np.sqrt(chance * (1.0 - chance) / 1000) / np.sin(np.pi * chance) ** 2
+    for options in ({}, {"covariance": fitted.sandwich_covariance(cluster=frame["label"])}):
+        error = fitted.predict_link(frame[:1], se_fit=True, **options)[1]["extra_zero"]
+        assert error.iloc[0] == pytest.approx(right, rel=0.1)
+
+
+def test_small_case_weights_take_no_error_away():
+    """Small case weights must not blank clustered or sandwich errors on an interior ``power``.
+
+    A case weight of 0.001 on one level inflates the model-based standard error even though the
+    fitted ``TweedieLSS`` power sits near 1.46 (well inside its 1.05 to 1.95 range). If a large
+    error alone counted as a limit, users would get blank clustered and sandwich standard errors
+    under either reference level, even though rescaling those weights does not move them.
+    """
+    rng = np.random.default_rng(557)
+    y = rng.gamma(rng.poisson(2.0 * np.sqrt(2.0) / 0.55, 320), 0.55 * np.sqrt(2.0) / 2.0)
+    light = (np.arange(320) >= 30) & (np.arange(320) < 46)
+    frame = pd.DataFrame({"label": np.arange(320) % 40, "kind": np.where(light, "b", "a")})
+    shown = []
+    for base in "ab":
+        terms = {"power": [sg.cat("kind", base=base)]}
+        model = sg.SuperLSS(sg.TweedieLSS(), **terms, cluster="label", weight_semantics="case")
+        fitted = model.fit_reml(frame, y, sample_weight=np.where(light, 0.001, 1.0))
+        for options in ({}, {"covariance": fitted.sandwich_covariance(cluster=frame["label"])}):
+            errors = fitted.predict_link(frame[light], se_fit=True, **options)[1]["power"]
+            shown.append(errors.iloc[0])
+    np.testing.assert_allclose(shown, [4.626, 2.804] * 2, rtol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("law", "given", "said"),
+    [
+        (sg.ZIT(), {}, "ZIT can have more .* errors of the dispersion and the power"),
+        (
+            sg.TweedieLSS(),
+            {"truncation": (0.0, None)},
+            "TweedieLSS on truncated .* errors of every",
+        ),
+        (sg.TweedieLSS(), {}, None),
+    ],
+)
+def test_a_law_with_two_maxima_is_fitted_with_a_warning(law, given, said):
+    """Pin that ``ZIT`` and truncated ``TweedieLSS`` fit under ``cluster=`` with a warning.
+
+    Without ``second_maximum_note``, users are not warned that leaving out a cluster can shift the
+    fit to another maximum and make the named parameters' standard errors several times too small.
+    """
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame({"label": np.repeat(np.arange(20), 20)})
+    y = rng.gamma(2.0, 1.0, 400)
+    if not given:
+        y[rng.random(400) < 0.3] = 0.0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = sg.SuperLSS(law, mean=[], cluster="label").fit(frame, y, **given)
+    found = [str(w.message) for w in caught if "more than one maximum" in str(w.message)]
+    assert len(found) == (said is not None) and (said is None or re.search(said, found[0]))
+    assert np.isfinite(model.predict_link(frame[:1], se_fit=True)[1].to_numpy()[0, 0])
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("case", list(_refused()), ids=lambda c: c[0])
 def test_what_clusters_cannot_do_yet_is_refused_before_a_solve(case, monkeypatch):
+    """Pin that terms ``cluster=`` cannot take raise ``ValueError`` naming the term, before a solve."""
+
     def solves(*args, **kwargs):
         raise AssertionError("a solve began")
 
     for name in ("fit_distributional_efs", "fit_dense_fixed_lambda"):
         monkeypatch.setattr(model_module, name, solves)
-    _, law, terms, given, said = case
+    _, law, terms, said = case
     frame, y = _book()
-    y = np.floor(np.exp(y)) if said == "ZIP" else np.exp(y)
+    y = np.exp(y)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError, match=said):
-            sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y, **given)
+            sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y)
 
 
 def test_a_class_named_cluster_is_declared_before_the_keywords():

@@ -265,6 +265,24 @@ def test_levels_of_a_spread_read_as_when_carried(where, monkeypatch):
     assert len(mode.data) < len(carried.data)
 
 
+def test_levels_beside_extra_zeros_read_as_when_carried(monkeypatch):
+    """Pin wide-factor elimination in ``ZIP`` against carrying all columns densely.
+
+    Without mapping both ``change`` and ``first`` through ``Mode.bread``, solved-out wide factors
+    in families without expected information disagree with the dense covariance.
+    """
+    frame, y, weight = _book()
+    terms = {"mean": [*_curves(), sg.cat("name", base="n00")], "extra_zero": [sg.s("day", k=5)]}
+
+    def make():
+        return sg.SuperLSS(sg.ZIP(), **terms, cluster="label", weight_semantics="frequency")
+
+    extra = np.random.default_rng(6).random(len(y)) < 0.3
+    counts = np.where(extra, 0.0, np.floor(np.exp(0.5 * y + 1.0)))
+    mode, carried = _same(monkeypatch, make, frame, counts, weight)
+    assert len(mode.data) < len(carried.data)
+
+
 @pytest.mark.parametrize("spread", [False, True])
 def test_a_factor_that_another_repeats_is_carried(spread, monkeypatch):
     """Pin fallback to dense columns when another factor nests the wide factor.

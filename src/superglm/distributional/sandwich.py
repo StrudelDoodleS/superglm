@@ -140,7 +140,7 @@ def compute_superlss_sandwich_covariance(
         n_params=q,
         n_clusters=n_clusters,
         penalized=bool(penalized),
-        full_rank=state.result.rank == q and bool(estimable.all()),
+        full_rank=state.result.rank == q,
     )
 
     cap = budget if max_memory is not None else min(budget // 2, 1 << 30)

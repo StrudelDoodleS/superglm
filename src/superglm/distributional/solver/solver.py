@@ -78,7 +78,6 @@ from superglm.distributional.solver.curvature import (
 from superglm.distributional.solver.derivatives import (
     PredictorLikelihoodEvaluation,
     nearest_semidefinite_curvature,
-    require_cluster_curvature,
     transform_natural_derivatives,
     transform_natural_information,
 )
@@ -469,16 +468,12 @@ class _OptimizationRun:
     observed_geometry: DenseJointGeometry | None = None
 
 
-def require_curvature(family, plan, requested, cluster=None) -> ExpectedInformationFamily | None:
+def require_curvature(family, plan, requested) -> ExpectedInformationFamily | None:
     """Return ``family`` as a Fisher-information provider for ``plan``, or ``None``.
 
-    Validates ``cluster`` curvature when ``cluster`` is set and raises
-    ``ValueError`` if ``requested == "fisher"`` without complete-row expected
-    information, letting ``cross_validate`` check compatibility before the
-    first fold is fitted.
+    Raises ``ValueError`` if ``requested == "fisher"`` without complete-row expected information,
+    letting ``cross_validate`` check compatibility before the first fold is fitted.
     """
-    if cluster is not None:
-        require_cluster_curvature(family, plan)
     provider = expected_information_provider(family, plan)
     if requested == "fisher" and provider is None:
         if isinstance(family, ExpectedInformationFamily):

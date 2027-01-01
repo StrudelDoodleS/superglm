@@ -1557,7 +1557,7 @@ def _fit_once(
 
         clusters = read_clusters(retained_frame, weights, cluster, horizon)
         assert clusters is not None
-        refuse_unsupported(family, likelihood_plan, layout, compiled, templates, clusters)
+        refuse_unsupported(layout, compiled, templates, clusters)
         searched = Searched()
     if isinstance(lambdas, int | float):  # Apply one scalar smoothing strength to every penalty.
         lambdas = dict.fromkeys(layout.penalty_names, float(lambdas))

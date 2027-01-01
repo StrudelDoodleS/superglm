@@ -43,8 +43,11 @@ class StackedFit:
         self.beta = np.array(inner.result.coefficients, dtype=float)
         self.lambdas = {name: float(inner.lambdas[name]) for name in self.layout.penalty_names}
 
-    def rows_at(self, beta):
-        """Return ``(score, packed curvature)`` of every row at ``beta``."""
+    def rows_at(self, beta, observed=False):
+        """Return ``(score, packed curvature)`` per row at ``beta``.
+
+        Returns ``cluster_curvature`` by default, or raw observed curvature when ``observed=True``.
+        """
         eta = np.column_stack(
             [
                 predictor_values(state, beta[state.coefficient_slice]) + state.offset
@@ -54,6 +57,8 @@ class StackedFit:
         theta = np.column_stack([link.inverse(e) for link, e in zip(self.links, eta.T)])
         value = self.family.evaluate_natural(self.y, theta, self.plan, derivative_order=2)
         found = transform_natural_derivatives(value, eta, self.links)
+        if observed:
+            return found.score_eta, found.curvature_packed
         return found.score_eta, cluster_curvature(
             self.family, self.plan, found, theta, eta, self.links
         )
@@ -105,9 +110,9 @@ class StackedFit:
 class Stacked(Dense):
     """Dense multi-predictor cluster reference over uncentred stacked layout coefficients."""
 
-    def __init__(self, fit: StackedFit, beta, lambdas, label, horizon=1):
+    def __init__(self, fit: StackedFit, beta, lambdas, label, horizon=1, observed=False):
         layout = fit.layout
-        score, packed = fit.rows_at(beta)
+        score, packed = fit.rows_at(beta, observed)
         count, width = score.shape
         curvature = np.empty((count, width, width))
         for at, (a, b) in enumerate(packed_pairs(width)):

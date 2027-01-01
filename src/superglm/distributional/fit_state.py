@@ -780,12 +780,10 @@ def rows_at_walls(
     score = solver_result.terminal_score
     step = outward_step(rows, solver_result.solve_terminal(score))
     pressed = step * rows.tail_rate >= PRESSED_STEP
-    if layout.held:
-        # Held coefficients carry no residual score; detect a wall run via large terminal variance.
-        ended, held = np.zeros(len(score)), list(layout.held)
-        variance = solver_result.terminal_pseudo_inverse().diagonal()
-        ended[held] = variance[held] > _HELD_AT_A_WALL**2
-        pressed |= outward_step(rows, ended) != 0.0
+    # On a slow link (such as cauchit) the value nears an end more slowly than by a factor of e
+    # per unit, so the error is scaled into those units; on other links it counts as it is.
+    errors = held_errors(solver_result, layout, rows.state) * np.minimum(rows.tail_rate, 1.0)
+    pressed |= errors > HELD_AT_A_LIMIT
     face = solver_result.coefficient_face
     rank = kept(solver_result, "terminal_rank")
     if face is None:
@@ -835,8 +833,34 @@ def rows_at_walls(
     return rows, pressed & rows.near & ~clipped, clipped, unresolved
 
 
-# Link-scale standard error threshold above which a bounded held coefficient is treated as wall-pressed.
-_HELD_AT_A_WALL = 30.0
+#: Link-scale standard-error threshold above which a ``fit_reml``-held predictor near an end of
+#: its bounded range counts as at that end (scaled down on slower links such as cauchit).
+HELD_AT_A_LIMIT = 30.0
+
+
+def held_errors(
+    result: DenseSolverResult, layout: StackedLayout, state: PredictorState
+) -> NDArray[np.float64]:
+    """Return each row's link-scale standard error for the ``fit_reml``-held part of ``state``.
+
+    Held columns (``layout.held``) have their terminal score cancelled by the LAML tilt, so the
+    last Newton step cannot detect a diverging boundary direction. Callers compare these errors
+    against ``HELD_AT_A_LIMIT`` only where a bounded parameter sits near an end of its range; a
+    large error in the middle of the range (such as under small case weights) means no limit, and
+    parameters without an upper end are judged in ``informed``.
+    """
+    own, spread = state.coefficient_slice, np.zeros(state.design.n)
+    if held := [at for at in layout.held if own.start <= at < own.stop]:
+        unit = np.equal.outer(np.arange(len(result.coefficients)), held).astype(np.float64)
+        covariance = result.solve_terminal(unit)[held]
+        # Equilibrate to a unit diagonal before eigh: columns in large units (e.g. timestamps)
+        # can have variances 1e-20 of the others and otherwise lose their small-scale directions.
+        size = np.sqrt(np.maximum(covariance.diagonal(), np.finfo(np.float64).tiny))
+        values, axes = np.linalg.eigh(covariance / np.outer(size, size))
+        for root in (unit[own] @ (size[:, None] * axes * np.sqrt(np.maximum(values, 0.0)))).T:
+            spread += predictor_values(state, root) ** 2
+    return np.sqrt(spread)
+
 
 #: Thresholds (multiples of ``scale_floor``) for warning about a floor-bound or floor-bent scale.
 #: A constant scale is unaffected unless held at the floor; a varying scale uses

@@ -196,22 +196,25 @@ class LeftOut:
     alone: NDArray[np.float64]
 
 
+# A change per cluster: of the core, and at each level met of its own coefficients (``Mode.every``).
+_Change = tuple[NDArray[np.float64], NDArray[np.intp], NDArray[np.float64]]
+
+
 @dataclass(frozen=True)
 class _Batch:
     """Batch statistics for a set of clusters or label runs (one row per cluster or run).
 
     Per part: ``shown`` is ``|U' s_g|^2``, ``carried`` is ``tr(U' H_g U)``, and ``absorbed`` is
-    ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds core ``change``, level change
-    ``own`` at ``level``, and ``alone`` for directions over ``(centred intercept, slopes)`` settled
-    by one cluster or run.
+    ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds ``change`` (the full
+    leave-out step), ``first`` (its first-order term ``A^+ s_g`` using the full-fit curvature),
+    and ``alone`` (directions over ``(centred intercept, slopes)`` settled by one cluster or run).
     """
 
     shown: NDArray[np.float64]
     carried: NDArray[np.float64]
     absorbed: NDArray[np.float64]
-    change: NDArray[np.float64] | None = None
-    level: NDArray[np.intp] | None = None
-    own: NDArray[np.float64] | None = None
+    change: _Change | None = None
+    first: _Change | None = None
     alone: NDArray[np.float64] | None = None
 
 
@@ -244,11 +247,16 @@ def measure(
     ``(1 - r / G) / (cover * kept)``; if ``leave_out=True`` and any part has fewer than
     ``_FEW_RUNS`` equal runs, repeats with ``every=True`` so no single-run stretch is missed,
     keeping the coarse-step noise factors the smoothing search used.
+
+    When ``mode.bread`` is set, each leave-out step replaces its first-order term ``first`` with
+    ``mode.bread @ first`` so the first-order step uses the fit's terminal curvature while the
+    higher-order leverage adjustment ``change - first`` stays in ``mode``'s curvature.
     """
     directions, count, cover = Directions(mode, parts), len(parts), clusters.cover
     shown, expected, lost = np.zeros(count), np.zeros(count), np.zeros(count)
     before, after = np.zeros(count), np.zeros(count)
     spread, alone = Spread.empty(mode) if leave_out else None, np.zeros((0, len(mode.scale)))
+    whole = np.zeros(0 if mode.bread is None else mode.bread.shape)
     for batch in (_by_run if cover > 1 else _by_cluster)(mode, clusters, directions, leave_out):
         its, gone = batch.carried / cover, batch.absorbed / cover
         shown += np.sum(batch.shown, axis=0)
@@ -257,8 +265,13 @@ def measure(
         before += np.sum(its**2, axis=0)
         after += np.sum(np.maximum(its - gone, 0.0) ** 2, axis=0)
         if spread is not None:
-            assert batch.change is not None and batch.level is not None and batch.own is not None
-            spread.add(batch.change, batch.level, batch.own)
+            assert batch.change is not None and batch.first is not None
+            if mode.bread is None:
+                spread.add(*batch.change)
+            else:
+                change, first = mode.every(*batch.change), mode.every(*batch.first)
+                change += first @ mode.bread.T - first
+                whole += change.T @ change
         if batch.alone is not None:
             alone = _spanned(alone, batch.alone * mode.scale)
     left = np.maximum(expected - lost, 0.0)
@@ -274,7 +287,7 @@ def measure(
         return replace(finer, factor=noise.factor), left_out
     # Without overlap, (1 - 1 / G) matches a t-interval on cluster means of equal clusters.
     size = (1.0 - clusters.run / clusters.count) / (cover * clusters.kept)
-    return noise, LeftOut(size * mode.whole(spread), alone)
+    return noise, LeftOut(size * (mode.whole(spread) if mode.bread is None else whole), alone)
 
 
 def _spanned(known: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -508,10 +521,10 @@ def _from_rows(
         return
     system = np.eye(own.shape[-1]) - own
     sole = _may_settle(system, np.trace(own, axis1=1, axis2=2))
-    kept = np.zeros(r.shape)
-    kept[~sole] = np.linalg.solve(system[~sole], r[~sole, :, None])[..., 0]
-    change = np.einsum("gm,gmp->gp", kept, through)
-    yield _Batch(shown, carried, absorbed, change, level, pull * kept[..., None])
+    system[sole], r[sole] = np.eye(own.shape[-1]), 0.0
+    kept = np.linalg.solve(system, r[..., None])[..., 0]
+    steps = [(np.einsum("gm,gmp->gp", x, through), level, pull * x[..., None]) for x in (kept, r)]
+    yield _Batch(shown, carried, absorbed, *steps)
     if np.any(sole):
         sums = _sum_rows(mode, clusters, order, members[sole])
         found, seen = _from_sums(mode, directions, sums, True), np.zeros((len(sums.score), 1))
@@ -645,4 +658,5 @@ def _from_sums(
         own = pulled(left[at], np.einsum("gmad,gd->gma", met[at], gone))
         alone = np.vstack([alone, mode.every(gone, level[at], own)])
     own = pulled(left, sums.own + np.einsum("gmad,gd->gma", met, change))
-    return _Batch(shown, carried, absorbed, change, level, own, alone)
+    first = score @ inverse, level, pulled(pull, sums.own)
+    return _Batch(shown, carried, absorbed, (change, level, own), first, alone)

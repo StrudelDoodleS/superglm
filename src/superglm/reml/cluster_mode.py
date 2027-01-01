@@ -111,7 +111,9 @@ class Mode:
     ``(centred intercept, all slopes)`` alongside the row scores and smoothing penalty. ``effect``
     marks the widest random effect of a ``SuperGLM``, whether solved out or not: its straight-curve
     bound uses uncentred level curvature, it is never measured as one block, and its smoothing
-    allowance is omitted above ``cluster_allowance._KNOWN`` levels.
+    allowance is omitted above ``cluster_allowance._KNOWN`` levels. When set, ``bread`` maps a
+    first-order change in ``(centred intercept, all slopes)`` from this mode's curvature into the
+    fit's terminal curvature.
     """
 
     design: DesignMatrix
@@ -126,6 +128,7 @@ class Mode:
     levels: Levels
     effect: slice | None = None
     tilt: NDArray[np.float64] | None = None
+    bread: NDArray[np.float64] | None = None
 
     @classmethod
     def solved(cls, design, centre, score, curvature, beta, inverse, data, penalty, phi) -> Mode:

@@ -24,8 +24,6 @@ from superglm.distributional.family import (
     FamilyLikelihoodPlan,
     NaturalLikelihoodEvaluation,
     expected_information_provider,
-    family_label,
-    plan_observation,
 )
 from superglm.distributional.kernels._common import _NumericalEvaluationError
 from superglm.distributional.solver.packing import (
@@ -477,25 +475,6 @@ def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
     return congruent(found, back)
 
 
-def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
-    """Raise ``ValueError`` if ``family`` and ``plan`` lack valid curvature for ``cluster=``.
-
-    Requires complete observations and expected Fisher information, except for ``TweedieLSS``,
-    which uses rescaled observed curvature via ``_with_the_same_total``.
-    """
-    name = family_label(family)
-    if not plan_observation(plan).is_complete:
-        raise ValueError(
-            f"cluster= does not yet support truncated or censored rows in {name}, because it "
-            "requires expected curvature for every row. Fit without cluster=."
-        )
-    if expected_information_provider(family, plan) is None and name != "TweedieLSS":
-        raise ValueError(
-            f"cluster= does not yet support {name}, because this family has no expected curvature. "
-            "Fit without cluster=, or use a family with expected curvature."
-        )
-
-
 def cluster_curvature(
     family: DistributionalFamily,
     plan: FamilyLikelihoodPlan,
@@ -509,14 +488,13 @@ def cluster_curvature(
     Uses expected Fisher information by default. Where every parameter after the first is a spread
     (``is_spread``) and the family's parameters are not classes or shares (``labelled``), averages
     it with the observed curvature in ``evaluation`` (Gilmour, Thompson and Cullis, *Biometrics*
-    51, 1995): the one step that leaves a cluster out then moves a constant log spread right to
-    second order, where either curvature alone is right to first order. Indefinite rows of that
-    average, or of ``TweedieLSS``'s observed curvature, go through ``_with_the_same_total``. Raises
-    as ``require_cluster_curvature``.
+    51, 1995): a single leave-one-cluster-out step then moves a constant log spread accurately to
+    second order, where either curvature alone is accurate to first order. Families without
+    expected information, and truncated or censored plans, use observed curvature alone; indefinite
+    rows in either the observed curvature or the average are projected by ``_with_the_same_total``.
     """
     from superglm.distributional.layout import is_spread, labelled
 
-    require_cluster_curvature(family, plan)
     provider = expected_information_provider(family, plan)
     if provider is None:
         return _with_the_same_total(evaluation.curvature_packed)

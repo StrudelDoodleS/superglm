@@ -188,7 +188,7 @@ class RowBounds(NamedTuple):
         rows = np.union1d(self.read.truncated_rows(), self.read.censored_rows())
         rows = self.plan.weights.input_positions[rows]
         if any(np.isin(rows, train).any() for train, _ in splits):
-            require_curvature(model.family, self.plan, model._coefficient_curvature, model._cluster)
+            require_curvature(model.family, self.plan, model._coefficient_curvature)
 
 
 class LSSFolds:

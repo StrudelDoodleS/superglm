@@ -196,6 +196,17 @@ the 5% level at 7.0% in the mean and 12.5% in the spread with 40 dates, 6.0% and
 dates, 4.5% and 7.0% with 150 dates, and 5.5% and 6.0% with 300 dates (against 92% to 97% without
 `cluster=`).
 
+- **It works in every family, on truncated and censored rows, and with terms on a Tweedie's
+  power.** This covers zero-inflated and hurdle counts and amounts (including `tied=True` and
+  `parametrisation="base"`), mixtures, GB2 and log-logistic families, and `truncation=` or
+  `censored=` wherever a family supports them. Across 28 kinds of rows (50 simulated datasets each,
+  40 groups of 25 rows), 95% confidence bands for a curve of a column with one value per group held
+  the truth in 95.9% on average (90.8% to 99.3%), against 59.9% without `cluster=`, and 93.6% for a
+  column changing by row (87.7% without). A 5% test called a flat curve real in 5.5% of 1,320 tests
+  for a group-level column (80.5% without) and 3.9% for a row-level column (5.2% without). Plan for
+  at least 40 groups where you can: with a dozen uneven groups, doubly bounded log-normal rows or
+  tied zero-inflated fits can occasionally produce overly wide errors, and a tail parameter (such
+  as `GB2LSS`) can diverge when one group leaves.
 - **Unrelated rows lose almost nothing.** Across 200 simulated datasets each for Gaussian, gamma
   and negative binomial fits (40 or 150 groups), every curve's error is 1.00 to 1.01 times that of
   a fit without `cluster=`. Giving each row its own label (`cluster="row_id"`) is also a way to
@@ -203,20 +214,32 @@ dates, 4.5% and 7.0% with 150 dates, and 5.5% and 6.0% with 300 dates (against 9
   rather than what the family assumes.
 - **`select=True` works in every parameter.** Both smoothing parameters of a double-penalised
   curve adjust to the noise measured from the groups.
-- **Size, precision, shape, skew, tail and degrees-of-freedom curves are never smoothed less than
-  in `fit_reml`.** A curve of such a parameter that shared group noise hides from `fit_reml` stays
-  flat.
+- **Size, precision, shape, skew, tail, power, degrees-of-freedom and zero-part curves are never
+  smoothed less than in `fit_reml`.** Their likelihood flattens towards a boundary, so this lower
+  limit keeps curves from diverging there; a curve that shared group noise hides from `fit_reml`
+  stays flat.
 - **Refitting finishes with one full solve at the chosen smoothing.** On 60,000 rows
   (`discrete=True`), a fit takes about twice as long as one without `cluster=` with 300 groups,
   and about 2.5 times as long with 3,000 groups.
 - **`fit()` with smoothing you give adjusts inference only.** Curves keep the smoothing you
   supply, while standard errors, confidence bands and p-values use the groups.
+- **Parameters at a boundary show no standard error.** Where a parameter has no finite estimate on
+  a level (for example, a level with no more zeros than its base counts explain), scores and
+  curvature vanish together; both `cluster=` and `sandwich_covariance()` withhold that standard
+  error rather than reporting a spuriously small one.
+- **Two families warn that standard errors can be too small.** `ZIT` (every form) can explain its
+  zeros in two ways, and a `TweedieLSS` with `truncation=` can trade unobserved zeros against its
+  power, so their likelihood can have more than one maximum. Leaving out one group can shift the
+  fit to another maximum, which the standard errors do not allow for. Across 48 simulated datasets
+  of 40 groups each, the mean of `ZIT` matched leave-one-group-out refits in all 48, while its
+  dispersion or power was 2.4 to 7 times too small in 7; a truncated `TweedieLSS` had such an error
+  in 16 (and for the mean in 11). Ordinary errors without `cluster=` were smaller still on the same
+  datasets (typically half the real error for the mean), so the fit proceeds with a warning naming
+  the affected parameters. To check your data, refit without a large group and compare the
+  estimates.
 
 The following are refused before the fit, each with its own message:
 
-- families without expected curvature (`GB2LSS`, `GammaMixtureLSS`, `LogLogisticLSS`, `ZIP`,
-  `ZINB`, `ZIT`, `Hurdle`), and `TweedieLSS` with terms on `power`,
-- `truncation=` and `censored=`,
 - a random effect or factor smooth with any level inside one group (or, with `horizon=`, inside
   one stretch of twice the horizon), including `sg.re("dealer")` with `cluster="dealer"`,
 - shape rules (held during the fit or applied after it) and estimated change points,

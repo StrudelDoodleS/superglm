@@ -712,11 +712,10 @@ In `SuperGLM` and `SuperLSS`, passing the grouping column as `cluster=` handles 
 smoothing as well as the standard errors, confidence bands and p-values (see
 [Fit models when rows are grouped or related](../how-to/fit-related-rows.md)).
 
-For a family that `cluster=` does not support yet, adding a random effect for
-the group on the mean (`sg.re("group")`) lets a `SuperLSS` absorb the shared
+Where `cluster=` cannot be used — such as beside a shape rule — adding a group
+random effect on the mean (`sg.re("group")`) lets `SuperLSS` absorb the shared
 group noise instead of bending smooth curves to follow it. On simulated data of
-1,000 rows
-in 100 groups with noise correlated 0.5 inside each group, adding
+1,000 rows in 100 groups with noise correlated 0.5 inside each group, adding
 `sg.re("group")` on the mean cut the curve error across all `SuperLSS` fits by
 about 40%. With flat true curves, 28 of 100 fits drew a false curve without the
 random effect, against 4 with it on the mean and 2 with it on both the mean and
@@ -737,7 +736,7 @@ the spread.
 - REML picks the penalty from the data alone, and on this example it lands where held-out deviance is lowest.
 - The optimiser reaches that value in a handful of steps; it is an optimisation the solver drives directly, not a grid search, and the criterion it drives down is the negative REML criterion, so lower is better.
 - `select=True` lets REML remove a term that carries no signal instead of leaving it a straight line.
-- REML takes every row as separate evidence, so rows that share group noise can produce false waves: pass `cluster=`, or add a group random effect (`sg.re(...)`) where a `SuperLSS` family does not support it.
+- REML takes every row as separate evidence, so rows that share group noise can produce false waves: pass `cluster=`, or add a group random effect (`sg.re(...)`) where `cluster=` cannot be used (such as beside a shape rule).
 
 ## Next steps
 

@@ -276,7 +276,7 @@ def _covariances(fit: Finished) -> tuple[NDArray[np.float64], NDArray[np.float64
         mode,
         fit.rows.design,
         fit.clusters,
-        _uncentred(fit.left_out.covariance + prior, mode.middle),
+        _uncentred(fit.left_out.covariance + _through(mode, prior), mode.middle),
         fit.inside,
         _independent(SettledAlone.of(fit.left_out.alone, mode.scale, mode.middle, fit.inside).null),
         _mixed_terms(fit, dispersions),
@@ -285,10 +285,15 @@ def _covariances(fit: Finished) -> tuple[NDArray[np.float64], NDArray[np.float64
         return tests, tests
     told = [chose * curve.told(n) for chose, curve, n in zip(chosen, curves, fit.noise.clusters)]
     parts = [curve.whole for curve in curves]
-    allowance = smoothing_allowance(mode, parts, fit.weights, dispersions, told)
+    allowance = _through(mode, smoothing_allowance(mode, parts, fit.weights, dispersions, told))
     # A level with no rows has the spread between levels as its error, as an unseen one does.
     allowance[mode.empty], allowance[:, mode.empty] = 0.0, 0.0
     return tests, tests + _uncentred(allowance, mode.middle)
+
+
+def _through(mode: Mode, covariance: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Map ``covariance`` through ``mode.bread`` into the fit's terminal curvature, if set."""
+    return covariance if mode.bread is None else mode.bread @ covariance @ mode.bread.T
 
 
 def _independent(null: NDArray[np.float64]) -> NDArray[np.float64]:

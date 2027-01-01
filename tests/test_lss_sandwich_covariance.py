@@ -290,6 +290,20 @@ def test_what_the_fit_does_not_determine_stays_blank():
         model.sandwich_covariance(clinic, correction=True)
 
 
+def test_a_parameter_at_its_limit_keeps_the_small_sample_correction():
+    """``sandwich_covariance(correction=True)`` scales mean and dispersion SEs at a power limit.
+
+    The fit has full rank (power keeps its column); blanking its SE must not raise a rank error.
+    """
+    X = pd.DataFrame({"g": np.arange(40) % 20})
+    y = np.random.default_rng(1).gamma(2.0, 1.0, 40)
+    model = sg.SuperLSS(sg.TweedieLSS(), mean=[], dispersion=[], power=[])
+    said_by(partial(model.fit_reml, X, y))
+    plain, corrected = (model.sandwich_covariance(X.g, correction=on).se for on in (False, True))
+    np.testing.assert_allclose(corrected, np.sqrt(20 / 19 * 39 / 37) * plain, rtol=1e-12)
+    assert np.isnan(corrected).tolist() == [False, False, True]
+
+
 @pytest.mark.pins_behaviour
 def test_a_level_at_a_limit_has_no_robust_error_whatever_the_tolerance():
     """Pins that a zero-free ZIP level at its parameter limit keeps blank robust standard errors across solver tolerances (1e-7 and 1e-9).
