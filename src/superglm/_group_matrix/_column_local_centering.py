@@ -41,10 +41,10 @@ _SUPPORT_CHUNK_BYTES = 8 << 20
 # once (at least one).  A categorical or SCOP support's value copy and the own
 # block's mass-weighted temporary take the transient to about four times it,
 # beside the kept projections (``_MAX_KEPT_PROJECTION_BYTES``) and one more
-# projected support (``ColumnRepair._product``).
+# projection (``ColumnRepair._product``).
 _MAX_CENTRED_COLUMN_BYTES = 64 << 20
-# Only projections made by the repair count towards its retention budget.
-# The rejected raw build already owns any projections it lends to the repair.
+# Retention limit for projections the repair builds itself across chunks or
+# directions (borrowed ones do not count); larger ones are rebuilt per chunk.
 _MAX_KEPT_PROJECTION_BYTES = _MAX_CENTRED_COLUMN_BYTES
 
 
@@ -89,8 +89,8 @@ _DIRECT_GROUPS = (
 def _reads_column_values(group_matrices, supports) -> bool:
     """Whether every group can be multiplied without projecting a rounded sum."""
     binned = (DiscretizedSSPGroupMatrix, DiscretizedSplineCategoricalGroupMatrix)
-    # Beside a wide interaction it pays to project a narrow sparse spline
-    # to avoid expanding the whole interaction in every row chunk.
+    # Beside a factor smooth it pays to project a sparse spline so the repair
+    # does not fall back to expanding the whole factor smooth per row chunk.
     mixed = any(type(gm) is FactorSmoothGroupMatrix for gm in group_matrices)
     for gm in group_matrices:
         if isinstance(gm, _DIRECT_GROUPS):
@@ -163,7 +163,7 @@ class ColumnRepair:
         return summed @ support
 
     def products(self, weighted: NDArray, borrowed: Mapping) -> NDArray:
-        """Return weighted @ X for the subsequent selection of admitted columns."""
+        """Return ``weighted @ X`` across all groups; the caller slices the admitted columns."""
         return np.concatenate(
             [self._product(gm, weighted, borrowed) for gm in self.group_matrices],
             axis=1,
@@ -171,7 +171,7 @@ class ColumnRepair:
 
 
 class _AnchoredColumns(NamedTuple):
-    """The rejected columns on their own support, with their two-part centre and row sums."""
+    """Rejected columns on their support, with two-part centre, support masses and responses."""
 
     values: NDArray
     codes: NDArray
@@ -181,7 +181,7 @@ class _AnchoredColumns(NamedTuple):
 
 
 def _observation_columns(gm, local: NDArray) -> NDArray:
-    """Read only the failing columns, including the reference level of an SZ contrast."""
+    """Return observation rows for ``local`` via ``matvec``, including SZ reference-level rows."""
     values = np.empty((gm.shape[0], len(local)), dtype=np.float64)
     unit = np.zeros(gm.shape[1], dtype=np.float64)
     for i, column in enumerate(local):
@@ -194,11 +194,11 @@ def _observation_columns(gm, local: NDArray) -> NDArray:
 def _anchor_centred_columns(
     gm, local: NDArray, W: NDArray, weighted_z: NDArray, sum_w: float
 ) -> _AnchoredColumns | None:
-    """Centre the selected columns about their heaviest row, then their weighted mean.
+    """Return ``local`` centred about its heaviest row then weighted mean, or ``None``.
 
-    Keep the projected anchor and shift apart to preserve the low part of
-    the centre. Work in chunks of float64 rows to avoid copying a tensor
-    grid at once or subtracting in an integer dtype.
+    Keeps the projected anchor and shift apart to preserve the low part of the
+    centre, and works in float64 chunks to avoid copying a tensor grid at once
+    or subtracting in an integer dtype. Returns ``None`` if ``_reads_as_float64`` declines.
     """
     rows = _compact_support_rows(gm)
     if rows is None:
@@ -264,15 +264,15 @@ def column_local_centering(
     Entries between two admitted columns, their means and right-hand sides are
     bitwise the raw rung's.  The cost is one gather and one transpose product of
     the design per failing column, ``O(n G)`` for ``G`` groups, against the chunked
-    pass's ``O(n p^2)``. A factor smooth or sparse spline in a mixed design
-    uses one support row per observation for its rejected columns and
-    projects only its marginal for the others. ``recentred`` holds each group's
-    recentred columns and centred support (``RecentredColumns``). Callers meet
-    them with other rows through ``recentred_products``. Returns ``None`` when
-    a failing column has no eligible support, when the centred supports
-    exceed ``_MAX_CENTRED_COLUMN_BYTES``, when a group's admitted columns cannot be
-    read as their own values, or when an entry between admitted columns is not
-    finite.
+    pass's ``O(n p^2)``. A factor smooth (and a sparse spline alongside one)
+    uses observation rows for its rejected columns; for admitted products, a
+    factor smooth projects its marginal and such a sparse spline ``B @ R_inv``.
+    ``recentred`` holds each group's recentred columns and centred support
+    (``RecentredColumns``), met with other rows through ``recentred_products``.
+    Returns ``None`` when a failing column has no eligible support, when the
+    centred supports exceed ``_MAX_CENTRED_COLUMN_BYTES``, when a group's
+    admitted columns cannot be read as their own values, or when an entry
+    between admitted columns is not finite.
 
     **Error.**  Each recentred entry is a sum over rows of ``W_r c_j(r) y_k(r)``
     with ``y_k`` the partner's centred (or admitted-minus-raw-mean) values, evaluated
@@ -337,7 +337,7 @@ def column_local_centering(
 def _recentre_columns(
     dm, admitted: NDArray, W: NDArray, weighted_z: NDArray, sum_w: float, supports
 ) -> list[tuple[NDArray, _AnchoredColumns]] | None:
-    """Preflight the whole repair before centring the rejected columns in each group."""
+    """Return anchored centred columns per group with rejected columns, or ``None`` if declined."""
     widths = [gm.shape[1] for gm in dm.group_matrices]
     starts = np.concatenate([np.zeros(1, dtype=np.intp), np.cumsum(widths, dtype=np.intp)])
     failing = np.flatnonzero(~admitted)
@@ -381,7 +381,7 @@ def recentred_gram_rows(
     ``k`` gives ``sum w c_j x_k - mean_x[k] sum w c_j``. Two recentred
     columns meet through their centred supports. Within a group this
     needs only the masses at its support rows, formed here if omitted.
-    Weights may have either sign. The moment assembly lends the repair
+    Row weights may have either sign. The moment assembly lends the repair
     its projections in ``supports``.
     """
     kept, recentred = repair.kept, repair.recentred

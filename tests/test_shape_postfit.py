@@ -2449,7 +2449,7 @@ def test_structured_postfit_shape_repair_uses_compact_penalties(
 
 @pytest.mark.pins_behaviour
 def test_structured_guard_covers_every_importer_of_the_materialiser() -> None:
-    """NEON: pins that the structured-penalty guard sees each module that binds the materialiser by name."""
+    """Pin that the structured-penalty guard sees every module binding the materialiser by name."""
     from superglm.reml import penalty_algebra, w_derivatives
 
     importers = set(_importers(penalty_algebra, "penalty_component_dense_matrix"))

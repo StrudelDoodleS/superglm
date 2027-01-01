@@ -1136,7 +1136,7 @@ def _factor_by_bin(
     n_bins: int,
     cache: _BlockWeightCache | None,
 ) -> NDArray | None:
-    """Sum a factor smooth by partner bin or decline before either allocation."""
+    """Sum a factor smooth by partner bin, or return ``None`` before projecting or aggregating."""
     width = group.n_levels * group.block_size
     if group.factor_basis == "sz":
         width += group.shape[1]  # the free blocks are allocated beside the level sums
@@ -1160,7 +1160,7 @@ def _cross_gram_factor_smooth(
     cache: _BlockWeightCache | None,
     profile: dict[str, Any] | None,
 ) -> NDArray | None:
-    """Return factor' W other for built-in partners, or leave the pair to the column fallback."""
+    """Return ``factor' W other`` for built-in partners, or ``None`` for the column fallback."""
     if type(other) in ONE_HOT_CODE_TYPES:
         sums = _factor_by_bin(factor, other.codes, W, other.n_levels, cache)
         return None if sums is None else sums.T

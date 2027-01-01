@@ -414,7 +414,7 @@ class FactorSmoothGroupMatrix:
         return self._public_blocks(natural).ravel()
 
     def _public_blocks(self, blocks: NDArray, *, axis: int = 0) -> NDArray:
-        """Map one level axis of a transpose product to FS or SZ coefficient order."""
+        """Apply the FS or SZ adjoint level contrast along ``axis`` of a 2D or 3D block array."""
         if self.factor_basis == "fs":
             return blocks
         levels_first = blocks.swapaxes(0, axis)

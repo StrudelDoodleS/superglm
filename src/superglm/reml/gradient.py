@@ -43,11 +43,11 @@ def _dense_derivative_products(
     group_matrices: Sequence,
     dH_extra: Mapping[int, NDArray | CompactSymmetricOperator] | None,
 ) -> list[NDArray]:
-    """Return the products H⁻¹ dHᵢ needed for pairwise traces.
+    """Return ``H^{-1} dH_i`` products for pairwise traces on a dense factor.
 
-    With fixed weights only the diagonal block is needed for penalties on
-    the same slice. The factor handles pairs on different slices. A weight
-    derivative can touch every column, so that route keeps full products.
+    When ``dH_extra`` is ``None`` (fixed working weights), returns only each
+    penalty's diagonal block; the caller delegates cross-slice pairs to ``factor``.
+    Otherwise working-weight derivatives can touch every column, so full products are returned.
     """
     products = []
     for i, pc in enumerate(penalties):
@@ -79,7 +79,7 @@ def _derivative_cross_traces(
     group_matrices: Sequence,
     dH_extra: Mapping[int, NDArray | CompactSymmetricOperator] | None,
 ) -> NDArray:
-    """Return tr(H⁻¹ dHᵢ H⁻¹ dHⱼ) with dHᵢ = λᵢ Ωᵢ plus the weight correction."""
+    """Return (m, m) traces tr(H^{-1} dH_i H^{-1} dH_j) for dH_i = lam_i Omega_i (+ dH_extra)."""
     m = len(penalties)
     extras: list[Any] = [None if dH_extra is None else dH_extra.get(i) for i in range(m)]
     products = None

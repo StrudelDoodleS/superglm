@@ -4,7 +4,7 @@ For row i, only level codes[i] receives the k values of (B @ natural_map)[i].
 Sum in those coordinates, then apply the level contrast on each factor axis.
 Applying the natural map after summation can lose a whole column to cancellation.
 The n by k marginal belongs to one assembly or derivative call. Its products
-depend on the current weights and are never retained here.
+depend on the row weights and are never retained here.
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ from ._group_matrix_kernels import (
     _native,
 )
 
-# NEON: ceiling in bytes on one projection, a float64 row of k spline columns per observation, held while one
-# system or one derivative is formed. 512 MiB is 6.7 million rows of ten columns. At 64 MiB a book of 900,000
-# rows lost the fast route and took 869 s instead of 24 s.
+# Byte limit on one projection (a float64 row of k spline columns per observation),
+# held for one system or derivative call: 512 MiB covers 6.7 million rows of ten
+# columns, whereas 64 MiB sent a 900,000-row book back to the slow route.
 _MAX_PROJECTION_BYTES = 512 << 20
 
 
 def _projection_budget() -> int:
-    """NEON: bytes one projection may take: the ceiling, or a quarter of the user's ``max_memory`` if less."""
+    """Return one projection's byte budget: the lesser of the limit and a quarter of ``max_memory``."""
     return min(_MAX_PROJECTION_BYTES, resolve_max_memory() // 4)
 
 
@@ -50,7 +50,7 @@ def sparse_rows_fit(group: object) -> TypeGuard[SparseSSPGroupMatrix]:
 
 
 def factor_rows_fit(group: object) -> TypeGuard[FactorSmoothGroupMatrix]:
-    """Check storage and peak projection size before allocating any rows."""
+    """Return whether ``group`` is a factor smooth whose projected rows fit the budget."""
     if type(group) is not FactorSmoothGroupMatrix:
         return False
     n = group.shape[0]
@@ -65,7 +65,7 @@ def factor_rows_fit(group: object) -> TypeGuard[FactorSmoothGroupMatrix]:
     ):
         return False
     if group.is_discrete:
-        # The projected support and the gather from it coexist.
+        # The projected discrete support and the gathered observation rows coexist.
         return (
             group.bin_idx is not None
             and group.bin_idx.shape == (n,)
@@ -130,13 +130,13 @@ class FactorRows:
         )
 
     def cross_dense(self, weights: NDArray, partner: NDArray) -> NDArray:
-        """Cross with a narrow matrix already in solver coordinates."""
+        """Return ``X' diag(weights) partner`` for a dense ``partner`` in solver coordinates."""
         group = self.group
         blocks = self._cross(weights, partner, group.codes, group.n_levels)
         return group._public_blocks(blocks).reshape(group.shape[1], partner.shape[1])
 
     def cross_factor(self, weights: NDArray, other: FactorRows) -> NDArray:
-        """Cross two marginals, applying each factor's contrast to its own level axis."""
+        """Return ``X' diag(weights) Y`` for two projected factor smooths in solver coordinates."""
         left, right = self.group, other.group
         pairs = left.codes * right.n_levels + right.codes
         blocks = self._cross(weights, other.marginal, pairs, left.n_levels * right.n_levels)

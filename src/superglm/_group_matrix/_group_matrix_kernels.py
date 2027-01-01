@@ -645,7 +645,7 @@ def _factor_smooth_support_dense_cross(
     dense_small,
     n_levels,
 ):
-    """Accumulate one cross per level, using observation rows directly when bin_idx is None."""
+    """Return per-level weighted cross-products; index ``basis`` by row if ``bin_idx`` is None."""
     width = basis.shape[1]
     small_width = dense_small.shape[1]
     result = np.zeros((n_levels, width, small_width))

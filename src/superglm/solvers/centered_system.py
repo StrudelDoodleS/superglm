@@ -1604,12 +1604,12 @@ def _bounded_transpose_products(
 ) -> NDArray:
     """``X' diag(W) rows`` for an ``(n, k)`` block of rows, one pass of each group.
 
-    A discretized SSP group meets ``W rows`` through its projected support
+    A discretised SSP group meets ``W rows`` through its projected support
     ``B_unique R_inv`` (formed once into ``formed``), so the rows' sums never
     meet a projection that cancels (Higham 2002, eq. 3.13). One-hot groups sum
-    by level, SCOP groups by bin and factor smooths by level on their projected
-    marginal. Sparse groups multiply their basis. Other groups take the
-    ``rmatvec`` of each weighted column.
+    by level, SCOP groups by bin, and fitting factor smooths by level on their
+    projected marginal (also cached in ``formed``). Sparse groups multiply
+    their basis; other groups take ``rmatvec`` of each weighted column.
     """
     W = _native(W)
     rows_ro = _native(rows)

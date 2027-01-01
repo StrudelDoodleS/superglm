@@ -156,7 +156,7 @@ def _side(gm, n: int) -> tuple[float, int, int]:
     if isinstance(gm, categorical):
         return 0.0, int(gm.n_levels), width
     if factor_rows_fit(gm):
-        # NEON: a row of a curve per level touches one level's few columns, not the whole interaction.
+        # Each row touches one level's spline columns, not every level of the interaction.
         return float(max(gm.raw_width, gm.block_size)), int(gm.n_levels), width
     return float(width), n, width
 

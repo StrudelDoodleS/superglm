@@ -1209,7 +1209,7 @@ def penalty_component_right_product(
     scale: float,
     group_matrix: GroupMatrix | None = None,
 ) -> NDArray:
-    """Return matrix @ (scale * Ω) using the component's local solver-space block."""
+    """Return ``matrix @ (scale * Omega)`` without expanding compact penalties."""
     if component.penalty_kind == "identity":
         return scale * matrix
     omega = _penalty_component_omega_ssp(component, group_matrix)

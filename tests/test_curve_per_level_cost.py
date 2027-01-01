@@ -1,4 +1,4 @@
-"""NEON: the work of a fit with a curve per level beside a random effect, counted, not timed."""
+"""Work counts and routing checks for factor-smooth fits, counted rather than timed."""
 
 import numpy as np
 import pandas as pd
@@ -12,7 +12,7 @@ from superglm.group_matrix import FactorSmoothGroupMatrix
 
 @pytest.mark.parametrize("basis", ["fs", "sz"])
 def test_a_curve_per_level_is_not_expanded_beside_a_random_effect(monkeypatch, basis):
-    """NEON: each fit step reads the spline once and sums it by level; on master it read one column at a time."""
+    """Each assembly projects the spline once and sums by level rather than expanding by column."""
     rng = np.random.default_rng(20270101)
     n = 3000
     frame = pd.DataFrame(
@@ -49,12 +49,12 @@ def test_a_curve_per_level_is_not_expanded_beside_a_random_effect(monkeypatch, b
     )
     model.fit_reml(frame, y)
     factor = next(gm for gm in model._dm.group_matrices if isinstance(gm, FactorSmoothGroupMatrix))
-    # NEON: once over the whole fit it takes 40 to 46 columns; master took 720 ("fs") and 1,320 ("sz").
+    # Whole fit expands 40 to 46 columns, against 720 ("fs") and 1,320 ("sz") column by column.
     assert len(expanded) <= 2 * factor.shape[1]
 
 
 def test_two_curves_per_level_beside_a_number_keep_the_dense_split():
-    """NEON: the work estimate charges a row one level's columns, so the number leaves the row pass."""
+    """Charging one level's spline columns per row keeps the numeric column on the dense split."""
     from superglm.reml.w_derivatives import _split_pays
     from superglm.solvers.centered_system import _dense_split
 
@@ -82,7 +82,7 @@ def test_two_curves_per_level_beside_a_number_keep_the_dense_split():
 
 
 def test_a_projection_keeps_to_max_memory():
-    """NEON: a projection larger than a quarter of ``max_memory`` is declined."""
+    """Decline a factor-smooth projection once it exceeds a quarter of ``max_memory``."""
     from superglm._group_matrix._factor_smooth_products import factor_rows_fit
     from superglm._parallel import parallel_config
 

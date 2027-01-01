@@ -155,7 +155,7 @@ def test_column_repair_with_a_factor_smooth_and_signed_derivatives(basis, heavy)
 
 
 def test_cross_products_project_the_factor_before_summing():
-    """NEON: a common part of size 2**30 cancels to a unit column in each row, before any row sum."""
+    """Project before summing so a ``2**30`` common offset cancels to ``+-1`` in each row."""
     rng = np.random.default_rng(42)
     n = 5000
     sign = rng.choice([-1.0, 1.0], size=n)
