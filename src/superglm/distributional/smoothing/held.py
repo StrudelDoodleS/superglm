@@ -372,15 +372,20 @@ def slopes_left(
         assert moves is not None
         # Omit the anchor where the criterion curves materially downwards, avoiding indefinite
         # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
-        # NEON: A likelihood without a peak needs an upward curve: the refit of a Tweedie whose power
-        # ran to its limit had no curvature left where the criterion's was -5e-9.
         # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
         # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
-        if held is not None and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] >= (
-            0.0 if lacks_a_peak(family, layout, fit) else -_NO_INFORMATION
-        ):
+        if held is not None:
+            kept = held.curvature
             own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
-            bend = held.curvature - own, fit.coefficients[at]
+            least = np.linalg.eigvalsh(moves.T @ kept @ moves)[0]
+            if least < 0.0 and lacks_a_peak(family, layout, fit):
+                # NEON: Where a Tweedie's power ran to its limit both curvatures are within 1e-6 of 0,
+                # and a refit needs them above it. The likelihood's own is kept, with its sign turned.
+                curved, along = np.linalg.eigh(moves.T @ own @ moves)
+                back = np.linalg.solve(moves.T, along)
+                kept = (back * np.abs(curved)) @ back.T
+            if least > -_NO_INFORMATION:
+                bend = kept - own, fit.coefficients[at]
         slopes = fit.terminal_score[at] if fit.held is None else fit.held[0]
         layout = replace(layout, held_slopes=tuple(slopes.tolist()), held_bend=bend)
     return informed(family, layout, fit, response, plan)

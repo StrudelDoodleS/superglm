@@ -1241,3 +1241,26 @@ def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case
     found = model.predict_link(frame[:1], se_fit=True)[1]["dispersion"][0]
     cv = gamma.predict_link(frame[:1], se_fit=True)[1]["scale"][0]
     assert found == pytest.approx(2.0 * cv, rel=0.02)
+
+
+def test_two_tweedie_powers_at_their_limit_leave_each_group_its_own_errors():
+    """NEON: Pin that a group's dispersion keeps the error it has when the group is fitted alone.
+
+    Where the powers of both groups ran to their limit, no curvature was left along them, and the
+    errors came from a stand-in for the curvature of every row: they were 10 to 15% too small.
+    """
+    rng, n = np.random.default_rng(808), 300
+    amounts = np.ceil(rng.gamma(4.0, np.exp(1.0 + rng.random(n)) / 4.0))
+    y = np.r_[amounts, rng.gamma(2.0 * np.maximum(rng.poisson(2.5, n), 1))]
+    frame, censored = pd.DataFrame({"group": np.repeat(["A", "B"], n)}), y >= 12.0
+
+    def errors(rows, terms):
+        of, own = {name: terms for name in ("mean", "dispersion", "power")}, frame[rows]
+        model = sg.SuperLSS(sg.TweedieLSS(), **of).fit_reml(
+            own, np.minimum(y[rows], 12.0), censored=censored[rows]
+        )
+        return model.predict_link(own.drop_duplicates(), se_fit=True)[1]["dispersion"].to_numpy()
+
+    alone = np.r_[errors(slice(0, n), []), errors(slice(n, None), [])]
+    together = errors(slice(None), [sg.cat("group", base="A")])
+    np.testing.assert_allclose(together, alone, rtol=0.01)
