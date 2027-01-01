@@ -200,17 +200,29 @@ class FitGeometryGuard:
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
             return False
 
-    def matches_training(self, X, y, sample_weight, offset, *, own_frame: bool = False) -> bool:
-        """Return whether all supplied rows reproduce the fitted training inputs."""
+    def matches_rows(self, X, y, *, own_frame: bool = False) -> bool:
+        """NEON: Return whether ``X`` and ``y`` are the fitted rows in their order, whatever their index."""
         try:
-            n_y, y_digest = _numeric_vector_digest(y)
+            frame = as_eager_frame(X)
             return bool(
-                n_y == self.n_rows
-                and y_digest == self.y_digest
-                and self.matches(X, sample_weight, offset, own_frame=own_frame)
+                _numeric_vector_digest(y) == (self.n_rows, self.y_digest)
+                and frame.backend == self.x_backend
+                and _frame_digest_matches(
+                    frame,
+                    self.x_columns,
+                    self.x_digest,
+                    self.x_digest_scheme,
+                    include_index=False,
+                    own_frame=own_frame,
+                )
             )
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
             return False
+
+    def matches_training(self, X, y, sample_weight, offset, *, own_frame: bool = False) -> bool:
+        """Return whether all supplied rows reproduce the fitted training inputs."""
+        given = self.records_vectors(y, sample_weight, offset)
+        return given and self.matches_rows(X, y, own_frame=own_frame)
 
 
 @dataclass(frozen=True)

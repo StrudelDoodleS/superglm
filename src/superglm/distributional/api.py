@@ -97,7 +97,7 @@ from superglm.distributional.posterior import (
 from superglm.distributional.predictor import Predictor
 from superglm.distributional.rebuild import clone_with_replaced_terms, fit_settings, replay_fit
 from superglm.distributional.residuals import ResidualKind, ResidualSet, compute_residuals
-from superglm.distributional.response import require_scalar_response
+from superglm.distributional.response import require_scalar_response, unvalidated_response
 from superglm.distributional.results.endpoint_evidence import EFSConvergenceReason
 from superglm.distributional.results.fit import DistributionalFitResult
 from superglm.distributional.results.iteration import DistributionalEFSConfig
@@ -2285,9 +2285,12 @@ class SuperLSS:
         """NEON: Warn if ``y`` is the fit's response but the fit's weights are not given."""
         rows = self._require_fitted().fit_state.retained_rows
         if sample_weight is None and rows is not None:
-            weighted = bool(np.any(rows.likelihood_weights.values != 1.0))
-            if weighted and np.array_equal(np.asarray(y), rows.response):
-                warn_left_out("sample_weight")
+            weights, n = rows.likelihood_weights, len(y)
+            used = weights.provenance.dropped_count or np.any(weights.values != 1.0)
+            if used and n == weights.provenance.original_count:
+                given = unvalidated_response(y, family=self.family, n_rows=n)
+                if np.array_equal(given[weights.input_positions], rows.response):
+                    warn_left_out("sample_weight")
 
     def residuals(
         self,

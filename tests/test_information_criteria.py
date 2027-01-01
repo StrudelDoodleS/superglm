@@ -1109,26 +1109,25 @@ def test_the_drop_table_names_a_level_without_a_claim_once():
 
 @pytest.mark.parametrize("vector", ["offset", "sample_weight"])
 def test_the_drop_table_compares_fits_of_the_same_data_only(vector):
-    """``term_drop_diagnostics()`` must blank ``delta_aic`` and ``delta_bic`` with one warning when data vectors do not match the fit."""
+    """NEON: On other rows, weights or columns than the fit's, AIC and BIC compare with the full
+    model fitted on those, as a model fitted on them from the start does."""
     rows, given = _book("six").iloc[:600], np.tile([0.5, 1.0, 2.0], 200)
     X, y = rows[["x"]].assign(z=np.roll(rows["x"], 7)), rows["poisson"]
-    model = SuperGLM(family="poisson", features={"x": Numeric(), "z": Numeric()})
-    model.fit(X, y, **{vector: given})
+    terms = {"x": Numeric(), "z": Numeric()}
+    model = SuperGLM(family="poisson", features=terms).fit(X, y, **{vector: given})
     table = _dropped(model, X, y, **{vector: given})
-    assert table[["delta_aic", "delta_bic"]].notna().all(axis=None)
     again = _dropped(model, X.copy(), y.tolist(), **{vector: given.tolist()})
     pd.testing.assert_frame_equal(again, table)
     pd.testing.assert_frame_equal(_dropped(model, X, y), table)
-    for some, data in (
-        (slice(None), {vector: np.roll(given, 1)}),
-        (slice(300), {vector: given[:300]}),
-    ):
-        with pytest.warns(UserWarning, match="sample_weight and offset") as caught:
-            other = _dropped(model, X[some], y[some], **data)
-        assert len(caught) == 1
-        assert other[["delta_aic", "delta_bic"]].isna().all(axis=None)
-        plain = model.drop1(X[some], y[some], **data).set_index("feature")
-        pd.testing.assert_frame_equal(other[plain.columns], plain)
+    capped = X.assign(x=X["x"].clip(upper=X["x"].median()))
+    other = (X, y, np.roll(given, 1)), (X[:300], y[:300], given[:300]), (capped, y, given)
+    for frame, response, values in other:
+        data = {vector: values}
+        fresh = SuperGLM(family="poisson", features=terms).fit(frame, response, **data)
+        expected = _dropped(fresh, frame, response, **data)
+        assert expected.notna().all(axis=None)
+        found = _dropped(model, frame, response, **data)
+        pd.testing.assert_frame_equal(found, expected, rtol=1e-6)
 
 
 def test_dropping_a_factor_drops_the_shares_of_its_curves(converged):

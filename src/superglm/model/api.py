@@ -3671,10 +3671,9 @@ class SuperGLM:
             term's smoothing share leaves with it. On claim amounts that vary
             more than the family allows (noted by :meth:`summary`),
             ``delta_aic`` favours keeping terms that do nothing; use ``p_value``
-            or ``cross_validate`` instead. Both columns return ``NaN`` with one
-            warning whenever ``y``, ``sample_weight`` or ``offset`` does not
-            match the fit (only those three vectors are compared, so a wrong
-            ``X`` is not noticed). Refuses models with a random effect or a
+            or ``cross_validate`` instead. NEON: On data other than the fit's both
+            compare with the full model fitted on that data, as :meth:`drop1`
+            does. Refuses models with a random effect or a
             curve per level (:class:`NotImplementedError`). After a hand edit
             both columns are populated, except that ``delta_aic`` is ``NaN``
             for models edited in an earlier release.

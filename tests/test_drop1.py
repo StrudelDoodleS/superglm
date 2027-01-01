@@ -739,7 +739,9 @@ def test_weights_and_offset_left_out_are_those_of_the_fit(used):
         pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
 
 
-@pytest.mark.parametrize("case", ["some rows", "another order", "other weights", "released"])
+@pytest.mark.parametrize(
+    "case", ["some rows", "another order", "other weights", "changed column", "released"]
+)
 def test_other_data_are_compared_with_the_full_model_fitted_on_them(case):
     """NEON: Against the full model's deviance on the rows of the fit, a strong term had a p-value of
     1 on some of the rows, and noise one of 0 under other weights."""
@@ -750,6 +752,8 @@ def test_other_data_are_compared_with_the_full_model_fitted_on_them(case):
         X, y, w = X[order], y[order], w[order]
     if case == "other weights":
         w = np.sort(w)
+    if case == "changed column":
+        X = X.assign(strong=X["strong"].clip(upper=0.0))
     given = {} if case == "released" else {"sample_weight": w}
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("always")

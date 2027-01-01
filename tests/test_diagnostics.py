@@ -9,7 +9,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, Numeric, Spline, SuperGLM, dispersion_test, score_test_zi
+from superglm import (
+    Categorical,
+    Numeric,
+    Spline,
+    SuperGLM,
+    dispersion_test,
+    score_test_zi,
+    vuong_test,
+)
 from superglm.distributions import Tweedie, clip_mu
 from superglm.links import stabilize_eta
 
@@ -521,22 +529,23 @@ class TestTermImportanceUnits:
         )
 
 
+@pytest.mark.parametrize("held", [True, False])
 @pytest.mark.parametrize("left_out", ["sample_weight", "offset"])
-def test_the_fits_own_rows_read_without_its_weights_or_offset_say_so(mixed_data, left_out):
+def test_the_fits_own_rows_read_without_its_weights_or_offset_say_so(mixed_data, left_out, held):
     """NEON: Without the exposure of the fit, its own rows read as rows of exposure 1: a negative share of
     deviance explained and a zero-inflation p-value of 0.002 for 0.88, without a word."""
     X, y, _ = mixed_data
     given = {left_out: np.random.default_rng(0).uniform(0.2, 1.0, len(y))}
     terms = {"strong": Spline(n_knots=5)}
-    model = SuperGLM(family="poisson", selection_penalty=0.0, features=terms).fit(X, y, **given)
+    model = SuperGLM(
+        family="poisson", selection_penalty=0.0, features=terms, retain_fit_state=held
+    ).fit(X, y, **given)
     said = f"read without the {left_out} it was fitted with"
     reads = [model.metrics, partial(model.diagnostics_data, "qq"), model.discretization_impact]
-    for read in [*reads, model.refit_unpenalised]:
+    tests = [partial(test, model) for test in (score_test_zi, dispersion_test)]
+    for read in [*reads, model.refit_unpenalised, *tests, partial(vuong_test, model, model)]:
         with pytest.warns(UserWarning, match=said):
             read(X, y)
-    for test in score_test_zi, dispersion_test:
-        with pytest.warns(UserWarning, match=said):
-            test(model, X, y)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=".*read without the")
         for read in reads:

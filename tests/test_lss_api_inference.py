@@ -312,6 +312,22 @@ def test_the_fits_own_rows_read_without_its_weights_say_so(weighted_fits, method
         read(frame[:100], y[:100])  # Other rows may well have weight 1.
 
 
+@pytest.mark.parametrize("case", ["weights of zero", "class labels"])
+def test_a_response_the_fit_holds_in_another_form_is_known_too(weighted_fits, case):
+    """NEON: The fit drops rows of weight 0 and counts class labels, so it does not hold the response
+    as given; without the weights, the log score of a class model summed to 514 for 1563."""
+    _, frame, y, _ = weighted_fits["gaussian"]
+    weights = np.where(np.arange(len(y)) < 3, 0.0, 1.0)
+    model = SuperLSS(GaussianLS(), location=["x"])
+    if case == "class labels":
+        y, weights = np.where(y > np.median(y), "high", "low"), weights + 1.0
+        family = superglm.MultinomialLSS(("low", "high"))
+        model = SuperLSS(family, weight_semantics="frequency", high=["x"])
+    model.fit(frame, y, weights)
+    with pytest.warns(UserWarning, match="read without the sample_weight it was fitted with"):
+        model.scores(frame, y, which=("log",))
+
+
 def test_an_unfitted_model_refuses_every_inference_method():
     model = model_from_templates(
         family=GaussianLS(),

@@ -14,6 +14,7 @@ from superglm._roundoff import gamma
 from superglm._warn import warn_left_out
 from superglm.diagnostics.separation import left_out_notes
 from superglm.model import fit_method
+from superglm.model.fit_data_guard import _same_numeric_vector
 from superglm.solvers.dispersion import model_weight_semantics
 
 if TYPE_CHECKING:
@@ -79,33 +80,57 @@ def without_rows(model) -> tuple[str, str]:
     return "retain_fit_state=False", "refit with retain_fit_state=True"
 
 
+def _left_out(model, X, y, sample_weight, offset) -> tuple[dict[str, Any], bool]:
+    """NEON: Return what the fit was given and this call is not, by name, and whether ``X`` and
+    ``y`` are the rows of the fit, in their order.
+
+    Each comes with the fit's own values, None once the fit has released them.
+    """
+    own = {"sample_weight": given_weights(model), "offset": getattr(model, "_fit_offset", None)}
+    weights, shift = own.values()
+    if weights is None:
+        used = getattr(model, "_fit_used_weights", False), getattr(model, "_fit_used_offset", False)
+    else:
+        used = np.any(np.asarray(weights) != 1.0), shift is not None and np.any(shift)
+    for name, was, given in zip([*own], used, (sample_weight, offset), strict=True):
+        if given is not None or not was:
+            del own[name]
+    return own, bool(own) and _are_its_rows(model, X, y)
+
+
+def _are_its_rows(model, X, y) -> bool:
+    """NEON: Return whether ``X`` and ``y`` are the rows that ``model`` was fitted on, in their order.
+
+    Once the editor has scored it on other rows, those are its rows.
+    """
+    fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
+    if held is not None and not _same_numeric_vector(y, held.y_snapshot):
+        return False
+    at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
+    if fitted is None and held is None:
+        return True  # NEON: A model saved by an early release records no rows to compare with.
+    return (fitted is not None and fitted.matches_rows(X, y, **at)) or (
+        held is not None and held.matches_retained_values(X, y, **at)
+    )
+
+
 def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, str]:
     """NEON: Return the weights and the offset to read ``X`` and ``y`` with, the fit's own where not
     given, and the names of those it was fitted with that are still missing.
 
     The fit lends its own while it holds them, to its own rows in their order.
     """
-    given = {"sample_weight": sample_weight, "offset": offset}
-    own = {"sample_weight": given_weights(model), "offset": getattr(model, "_fit_offset", None)}
-    weights, shift = own.values()
-    if weights is None:  # The rows are released.
-        used = getattr(model, "_fit_used_weights", False), getattr(model, "_fit_used_offset", False)
-    else:
-        used = np.any(np.asarray(weights) != 1.0), shift is not None and np.any(shift)
-    missing = [name for name, was in zip(given, used, strict=True) if was and given[name] is None]
-    if missing and weights is not None:
-        guard, held = getattr(model, "_fit_data_guard", None), X is model._fit_X_ref
-        if guard is None or guard.matches_retained_values(X, y, own_frame=held):
-            given |= {name: own[name] for name in missing}
-            missing = []
-    return given["sample_weight"], given["offset"], " and ".join(missing)
+    left_out, own = _left_out(model, X, y, sample_weight, offset)
+    lent = {name: values for name, values in left_out.items() if own and values is not None}
+    missing = " and ".join(name for name in left_out if name not in lent)
+    return lent.get("sample_weight", sample_weight), lent.get("offset", offset), missing
 
 
 def warn_if_left_out(model, X, y, sample_weight, offset) -> None:
     """NEON: Warn if ``X`` and ``y`` are the rows of the fit, read without its weights or its offset."""
-    weights, shift, _ = vectors_of_the_fit(model, X, y, sample_weight, offset)
-    pairs = ("sample_weight", sample_weight, weights), ("offset", offset, shift)
-    warn_left_out(" and ".join(name for name, given, own in pairs if own is not given))
+    left_out, own = _left_out(model, X, y, sample_weight, offset)
+    if own:
+        warn_left_out(" and ".join(left_out))
 
 
 def fitted_lambda2(model):

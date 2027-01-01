@@ -272,50 +272,12 @@ def term_drop_diagnostics(
 
 
 def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
-    """Compute refit-based drop-term diagnostics via ``drop1()``.
-
-    Populates ``delta_aic`` and ``delta_bic`` only when ``y``, ``sample_weight``
-    and ``offset`` match the fitted data, because AIC and BIC compare fits on
-    the same data only.
-    """
-    from superglm._warn import warn_caller
+    """NEON: Return the ``drop1()`` table with the changes of AIC and BIC."""
     from superglm.diagnostics.separation import disclosure_scope
     from superglm.inference._term_model_ops import drop1
-    from superglm.model.fit_state import vectors_of_the_fit
 
-    sample_weight, offset, _ = vectors_of_the_fit(model, X, y, sample_weight, offset)
     with model._parallel_scope(), disclosure_scope(model):
-        own = on_the_fitted_data(model, y, sample_weight, offset)
-        table = drop1(model, X, y, sample_weight, offset, criteria=own)
-    if not own:
-        warn_caller(
-            "delta_aic and delta_bic are NaN because these rows could not be matched with the "
-            "rows the model was fitted on; AIC and BIC compare fits on the same data only. Pass "
-            "the X, y, sample_weight and offset of the fit, or fit the model again if it was "
-            "saved by release 0.14 or earlier."
-        )
-        table[["delta_aic", "delta_bic"]] = np.nan
-    return table
-
-
-def on_the_fitted_data(model, y, sample_weight, offset) -> bool:
-    """Return whether ``y``, ``sample_weight`` and ``offset`` match ``model``'s fit.
-
-    An omitted vector matches a fit made without one, and rows excluded by the
-    fit receive weight 0. ``X`` is not hashed because identical rows in pandas
-    and Polars produce different frame digests.
-    """
-    from superglm.diagnostics.separation import left_out_notes
-    from superglm.model.fit_data_guard import _same_numeric_vector
-
-    guard, n, fitted = model._fit_geometry_guard, len(y), model._fit_weights
-    weights = np.ones(n) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
-    if left_out_notes(model._interaction_specs) and np.shape(fitted) == weights.shape:
-        weights = np.where(fitted == 0.0, 0.0, weights)
-    # NEON: The editor may have scored the model on other rows than it was fitted on.
-    held = model._fit_data_guard
-    scored = held is None or _same_numeric_vector(y, held.y_snapshot)
-    return scored and guard is not None and guard.records_vectors(y, weights, offset)
+        return drop1(model, X, y, sample_weight, offset, criteria=True)
 
 
 def _drop_term_holdout(

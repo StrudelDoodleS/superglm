@@ -136,9 +136,8 @@ the stored AIC and `log(n)` per level above the stored BIC (section 2 below).
   capped at 100,000), a factor whose 40 levels were dealt out at random reads `delta_aic = +109`
   beside `p = 0.93` and `delta_bic = -210`. `summary()` warns while the drop table does not; read
   `p_value` or use `cross_validate()` there.
-- Both columns return `NaN` with one warning whenever `y`, `sample_weight` or `offset` does not
-  match the fit, while `drop1()` columns stay filled. Only
-  `y`, `sample_weight` and `offset` are compared, so a wrong `X` is not noticed.
+- NEON: On data other than the fit's, both columns and the `drop1()` columns compare with the full
+  model fitted on that data.
 - Dropping the only smoothed term can differ from two separate `fit_reml()` calls by several
   points, sign included, because an unsmoothed fit switches dispersion rule (`n * log(n / (n - r)) - r`
   for Gaussian, `r` the smaller model's `effective_df`). The table uses the full fit's rule for both.

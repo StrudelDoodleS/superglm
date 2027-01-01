@@ -421,6 +421,24 @@ def _criteria_moved(model, reduced) -> dict[str, float]:
     return moved
 
 
+def _fitted_on(model, X, y, sample_weight, offset) -> bool:
+    """NEON: Return whether the deviance of ``model`` is on these rows, weights and offset.
+
+    An omitted vector matches a fit made without one, and rows the fit left out count as weight 0.
+    """
+    from superglm.diagnostics.separation import left_out_notes
+    from superglm.model.fit_data_guard import _same_numeric_vector
+
+    guard, held, fitted = model._fit_geometry_guard, model._fit_data_guard, model._fit_weights
+    # NEON: The editor may have scored the model on other rows than it was fitted on.
+    if guard is None or (held is not None and not _same_numeric_vector(y, held.y_snapshot)):
+        return False
+    weights = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, np.float64)
+    if left_out_notes(model._interaction_specs) and np.shape(fitted) == weights.shape:
+        weights = np.where(fitted == 0.0, 0.0, weights)
+    return guard.matches_training(X, y, weights, offset, own_frame=X is model._fit_X_ref)
+
+
 def drop1(
     model,
     X: FrameLike,
@@ -485,13 +503,12 @@ def drop1(
     n = len(y)
     from superglm._weight_units import solved_weights, solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
-    from superglm.diagnostics.term_diagnostics import on_the_fitted_data
     from superglm.model.fit_state import vectors_of_the_fit
     from superglm.model.input_validation import check_offset_index
 
     check_offset_index(offset, as_eager_frame(X))
     sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
-    if not on_the_fitted_data(model, y, sample_weight, offset):
+    if not _fitted_on(model, X, y, sample_weight, offset):
         # The comparison fits read these rows, so the full model is fitted on them too.
         if missing:
             # NEON: wording of the message.
@@ -500,9 +517,10 @@ def drop1(
                 f"without, so the table compares fits without; pass {missing}"
             )
         full = model._clone_without_features(set(), smoothing_resolved=True)
-        full._discarded_fit = True
         full._config = full._config.with_value(retain_fit_state=True)
-        model = full.fit(X, y, sample_weight=sample_weight, offset=offset)
+        full.fit(X, y, sample_weight=sample_weight, offset=offset)
+        carry_estimates(model, full, y)
+        model = full
     dev_full = model._result.deviance
     edf_full = model._result.effective_df
     if left_out_notes(model._interaction_specs) and model._fit_weights is not None:

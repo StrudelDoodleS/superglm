@@ -668,6 +668,13 @@ def test_the_fit_rows_carry_the_attenuation_note_and_held_out_rows_do_not(poisso
     assert held.notes == ()
 
 
+def test_the_fits_own_rows_read_without_its_weights_say_so(poisson_fit):
+    """NEON: Without the weights of the fit, its own rows give the slope the error of rows of weight 1."""
+    glm, X, y, o, w = poisson_fit
+    with pytest.warns(UserWarning, match="read without the sample_weight it was fitted with"):
+        glm.offset_check(X, y, offset=o)
+
+
 def test_the_payload_is_json_clean_and_says_what_it_read(poisson_fit):
     import json
 
