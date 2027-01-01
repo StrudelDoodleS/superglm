@@ -44,6 +44,7 @@ PUBLIC_API = [
     "DispersionTestResult",
     "DoubleLiftChartResult",
     "ExperimentalWarning",
+    "Explanation",
     "FactorSmooth",
     "FactorSmoothGroupTermWarning",
     "FactorSmoothResult",

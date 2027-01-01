@@ -23,6 +23,7 @@ names the parent rules holding each interaction. `TermInference.points` has a
    superglm.InteractionInference
    superglm.SandwichCovariance
    superglm.RandomEffectResult
+   superglm.Explanation
    superglm.FactorSmoothResult
    superglm.SplineRedundancyReport
 ```

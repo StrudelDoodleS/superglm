@@ -392,9 +392,9 @@ def test_a_projection_the_qp_does_not_certify_is_refused(monkeypatch):
 
 def test_opening_reads_no_reference_and_a_shown_term_edits_without_reading_rows(monkeypatch):
     reads = []
-    original = lss_view._reference_value
+    original = lss_view.centre_row
     monkeypatch.setattr(
-        lss_view, "_reference_value", lambda *a, **k: reads.append(a[-1]) or original(*a, **k)
+        lss_view, "centre_row", lambda *a, **k: reads.append(a[-1]) or original(*a, **k)
     )
     session = open_case(ruled_case())
     # Opening builds no reference row; only a term the page shows builds what its edit reads.
@@ -428,9 +428,9 @@ def test_opening_a_model_with_a_linear_term_reads_no_reference(monkeypatch):
         family.scale(cat("region")),
     ).fit_reml(X, y)
     reads = []
-    original = lss_view._reference_value
+    original = lss_view.centre_row
     monkeypatch.setattr(
-        lss_view, "_reference_value", lambda *a, **k: reads.append(a[-1]) or original(*a, **k)
+        lss_view, "centre_row", lambda *a, **k: reads.append(a[-1]) or original(*a, **k)
     )
     session = open_case(FitCase(model, X, y, None, None))
 

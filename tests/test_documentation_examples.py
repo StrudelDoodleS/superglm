@@ -160,6 +160,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "written for freMTPL2; exercised with real fits on simulated frames "
         "in test_the_quote_guide_runs_as_written"
     ),
+    "docs/how-to/explain-one-prediction.md": (
+        "fits real models and draws them, which the doubles do not hold; executed in "
+        "test_the_explain_guide_runs_as_written"
+    ),
     "docs/how-to/rate-blank-values.md": (
         "fits real models on rows with blank values, which the test doubles do not hold; "
         "exercised on a synthetic book in test_the_blank_values_guide_runs_as_written"
@@ -1097,6 +1101,19 @@ def test_the_extra_zeros_guide_runs_as_written() -> None:
         assert fitted.result_.converged
         assert fitted.predict(rows).mean() == pytest.approx(y.mean(), rel=0.02)
         assert fitted.predict_zero(rows)["zero"].mean() == pytest.approx((y == 0).mean(), rel=0.02)
+
+
+def test_the_explain_guide_runs_as_written() -> None:
+    """The guide's blocks run in order, and its steps lead from the typical row to ``predict``."""
+    page = _ROOT / "docs/how-to/explain-one-prediction.md"
+    shown: dict[str, object] = {}
+    for index, block in enumerate(_python_blocks(page), 1):
+        exec(compile(block, f"{page}#python-{index}", "exec"), shown)
+    model, saturday, typical = (shown[name] for name in ("model", "saturday", "typical"))
+    steps = shown["found"].table()
+    assert steps.before.iloc[0] == pytest.approx(model.predict(typical)[0])
+    assert steps.after.iloc[-1] == pytest.approx(model.predict(saturday)[0])
+    assert f"{steps.before.iloc[0]:.0f} rides" in page.read_text(encoding="utf-8")
 
 
 @pytest.mark.filterwarnings("ignore")

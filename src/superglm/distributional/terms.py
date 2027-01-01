@@ -113,7 +113,7 @@ import scipy.spatial
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._row_arrays import label_values
+from superglm._row_arrays import holds_dates, label_values
 from superglm._warn import quiet_warnings
 from superglm.diagnostics.convergence import lss_nonconvergence_reason
 from superglm.diagnostics.separation import left_out_notes
@@ -133,7 +133,7 @@ from superglm.distributional.prediction_design import (
     build_predictor_design,
     own_predictor,
 )
-from superglm.distributional.predictor import on_fitted_axis
+from superglm.distributional.predictor import designs_of, on_fitted_axis
 from superglm.distributional.shared_noise import JointNoise, shared_of
 from superglm.features._interaction_rules import rules_outcome
 from superglm.features._spline_runtime import circle, closes
@@ -153,7 +153,7 @@ from superglm.features.factor_smooth import (
 )
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
-from superglm.features.missing import BLOCK, LEVEL, numbers_of, reads_average
+from superglm.features.missing import BLOCK, LEVEL, number_readers, numbers_of, reads_average
 from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -881,22 +881,19 @@ def _numeric_range(
 
 
 def _held_as_number(fitted: Any, frame: EagerFrame, name: Hashable) -> bool:
-    """Whether column ``name`` is held, and described, as a number rather than by its levels.
+    """Return whether column ``name`` is held and described as a number rather than by levels.
 
-    True for a column no term reads with levels that is stored as numbers, or that
-    a ``Numeric`` term reads and is not stored as booleans.  A boolean column keeps
-    its levels, so it is held at a value it takes, never at a median such as 0.5.
+    True when no term reads ``name`` with levels and it is stored as numbers, or a built-in
+    numeric term reads it from non-numeric storage (for dates, only ``Numeric``). Booleans
+    keep their levels so they are held at a value they take, not at a median such as 0.5.
     """
     if _fitted_levels(fitted, name) is not None:
         return False
-    kind = frame.column_kind(name)
-    return kind == "numeric" or (
-        kind != "boolean"
-        and any(
-            isinstance(predictor.compiled.specs.get(name), Numeric)
-            for predictor in fitted.compiled_predictors
-        )
-    )
+    kind, designs = frame.column_kind(name), designs_of(fitted.compiled_predictors)
+    if kind in ("numeric", "boolean"):
+        return kind == "numeric"
+    read, dated = number_readers(designs), holds_dates(frame.column_array(name))
+    return any(n == name and (isinstance(spec, Numeric) or not dated) for n, spec in read)
 
 
 def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
@@ -957,6 +954,12 @@ def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
     )
     members = [code for code, read_at in enumerate(read) if read_at == level and readable[code]]
     return labels[max(members, key=lambda code: counts[code])]
+
+
+def centre_row(fitted: Any, frame: EagerFrame, names: Sequence[Hashable]) -> pd.DataFrame:
+    """Return a one-row DataFrame holding each column in ``names`` at its training centre."""
+    row = {name: [_reference_value(fitted, frame, name)] for name in names}
+    return pd.DataFrame(row, index=[0])  # One row, even for a model that reads no column.
 
 
 def _term_grid(

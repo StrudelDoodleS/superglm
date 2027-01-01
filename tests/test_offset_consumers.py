@@ -209,6 +209,15 @@ def _mean_and_errors(side: Side) -> np.ndarray:
     return _errors(side.model, side.V, side.X[:n], offset=side.ov, reference_offset=side.o[:n])
 
 
+def _steps(side: Side) -> np.ndarray:
+    """Explain's start and steps; the smooth shares the offset's step, its user copy has its own."""
+    beside = {"reference": side.X[: len(side.V)], "reference_offset": side.o[: len(side.V)]}
+    part = side.model.explain(side.V, offset=side.ov, **beside).parameters[0]
+    of_offset = [part.moves[key] for key in part.moves if key[0] in (sg.OFFSET, "o")]
+    others = [part.moves[key] for key in part.moves if key[0] not in (sg.OFFSET, "o")]
+    return np.concatenate([part.start, np.sum(of_offset, axis=0), *others])
+
+
 def _wrapped_errors(estimator: Any, side: Side) -> np.ndarray:
     n = len(side.V)
     beside = side.wrapped(side.X[:n], side.o[:n])
@@ -344,6 +353,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         ("SuperGLM.predict_link", "SuperGLM.term_contributions", "SuperGLM.mean_interval"),
         _mean_and_errors,
     ),
+    "explain": (("SuperGLM.explain",), _steps),
     "pickle": ((), lambda s: pickle.loads(pickle.dumps(s.model)).predict(s.V, offset=s.ov)),
     "metrics": (
         ("SuperGLM.metrics",),
@@ -493,6 +503,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
 
 #: Entry points that take rows and are not walked here, each with the reason.
 EXEMPT = {
+    "SuperGLM.typical_row": "reads the columns of X only and takes no offset",
     "SuperGLM.random_effects": "reads only the random effect's own column; means come from predict",
     "EditorSession.reprofile_distribution": (
         "refits a clone through fit: test_offset_input's clone-refit test walks it"

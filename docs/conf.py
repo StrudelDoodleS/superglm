@@ -154,6 +154,9 @@ nitpick_ignore_regex = [
         r"superglm\.inference\._sandwich_core\.(FitBinding|CoefficientBlock"
         r"|UndeterminedDirections|SandwichTelemetry)",
     ),
+    # One parameter's moves inside an ``Explanation``, read through its ``table()``.
+    # Internal by design, so no page.
+    ("py:class", r"superglm\.inference\.explanation\.ParameterMoves"),
     # What ends a rule's stretch: a number, a level or a change point. The alias of
     # ``ConstraintSpec``'s annotations, not exported, so no page.
     ("py:class", r"superglm\.features\.constraint\.End"),

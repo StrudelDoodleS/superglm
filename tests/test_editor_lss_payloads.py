@@ -188,7 +188,9 @@ def test_the_editor_opens_on_a_column_linear_in_one_parameter_and_levels_in_anot
     assert {feature["column"] for feature in reply["features"]} == {"band", "z"}
 
 
+@pytest.mark.pins_behaviour
 def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
+    """Pins how often opening a model and its rating tables read the rows for a linear term's anchor."""
     # Mutation check: building the anchor from a whole sweep and a two-row design, as
     # 9b1ed58eb did, reads every other column again and builds two more designs per
     # linear term: 14 reads, 9 designs and 5 sweeps to open, 16, 10 and 6 for the tables.
@@ -220,7 +222,6 @@ def test_a_linear_term_reads_its_own_column_alone_for_its_anchor(monkeypatch):
             return _original(*args, **kwargs)
 
         monkeypatch.setattr(terms_module, name, counting)
-    monkeypatch.setattr("superglm.editor.lss.view._reference_value", terms_module._reference_value)
 
     def measured(action):
         counts.update(dict.fromkeys(counts, 0))

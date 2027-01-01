@@ -2342,6 +2342,14 @@ class Splice:
             weight_semantics=semantics,
         )
 
+    def explain(self, *args: Any, **kwargs: Any) -> Any:
+        """Raise ``NotImplementedError``: a splice joins separate models; explain each piece."""
+        raise NotImplementedError(
+            "Splice has no explain() because it joins two or three models. Explain one piece "
+            "instead: splice.body_.explain(rows, reference=...), splice.tail_ or, in the split "
+            "method, splice.exceedance_."
+        )
+
     def compare(self, other: Any, X: FrameLike, y: ArrayLike, **kwargs: Any) -> Any:
         """Compare this splice's predictions with another model's on the same rows, paired.
 

@@ -60,6 +60,11 @@ standard errors matching robust rating tables, including models with a
 or earlier is refused beside those terms because it omits the spread between
 levels; call `model.sandwich_covariance(...)` again on the loaded model.
 
+{py:meth}`~superglm.SuperGLM.explain` lists and draws what moves each row's
+prediction from a reference row's, one input at a time, and
+{py:meth}`~superglm.SuperGLM.typical_row` returns a typical reference row from
+your data (see [Explain one prediction](../../how-to/explain-one-prediction.md)).
+
 ```{eval-rst}
 .. autosummary::
    :toctree: ../generated
@@ -69,6 +74,8 @@ levels; call `model.sandwich_covariance(...)` again on the loaded model.
    ~superglm.SuperGLM.mean_interval
    ~superglm.SuperGLM.predict_link
    ~superglm.SuperGLM.term_contributions
+   ~superglm.SuperGLM.explain
+   ~superglm.SuperGLM.typical_row
    ~superglm.SuperGLM.relativities
    ~superglm.SuperGLM.reconstruct_feature
 ```
