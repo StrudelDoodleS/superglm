@@ -30,6 +30,15 @@ _EPS = float(np.finfo(np.float64).eps)
 #: statistical error. On the tables of ``climb`` 0.3 saved a factorisation at most, 0.003 took up to 8
 #: more, and all three took the same kernel calls.
 _ALONE = 0.03
+#: Centring wipes out a random probe of one pair of two-level columns three times in eight, and a fit
+#: whose probes are all wiped out finds no pairs: one time in seven with 2 probes, in 2,500 with 8.
+_LEAST_PROBES = 8
+#: A residual is rounding when its root mean square is below this many units of the raw response's.
+#: Exact fits left 0.2 to 0.9 of one, on bases from an intercept to raw powers up to the fifth.
+_ROUNDING = 16.0
+#: Named terms that leave a larger share of the response than this at their lowest smoothing do not
+#: fit it exactly. An exact fit leaves 1e-8 of it there, more where the penalty outweighs the data.
+_NEAR_EXACT = 1e-3
 
 
 class _Whole:
@@ -132,7 +141,7 @@ def fit_pairs(
     ``kernel.columns``); ``response`` one value a row, ignored where the weight is zero;
     ``weights`` precision weights, default one, noise variance is scale / weight, only rows with
     positive weight count; ``probes`` random regressions behind the effective coefficients on the
-    iterative route, more probes give a smaller ``log_shrinkage_error``; ``seed`` fixes them, the
+    iterative route, 8 or more, more probes give a smaller ``log_shrinkage_error``; ``seed`` fixes them, the
     same seed gives the same fit; ``start`` smoothing values and shrinkage to begin from;
     ``route`` "auto" picks the cheaper by predicted work, "direct" is exact, "krylov" iterative;
     ``tolerance`` share of the fitted values' typical statistical error allowed to the solve and
@@ -157,21 +166,40 @@ def fit_pairs(
     used = weights > 0.0
     if not np.all(np.isfinite(response[used])):
         raise ValueError("NEON: response must be finite on every row with positive weight.")
-    if probes < 2 and route != "direct":
-        raise ValueError(f"NEON: probes must be at least 2; it is {probes}.")
+    if probes < _LEAST_PROBES and route != "direct":
+        raise ValueError(f"NEON: probes must be at least {_LEAST_PROBES}; it is {probes}.")
+    if not tolerance > 0.0:
+        raise ValueError(f"NEON: tolerance must be above zero; it is {tolerance}.")
+    if max_rounds < 0 or (max_rounds == 0 and start is None):
+        raise ValueError(
+            "NEON: max_rounds must be 1 or more, or 0 to keep the smoothing values and shrinkage "
+            f"given as start; it is {max_rounds}, and start is {start}."
+        )
+    if start is not None:
+        start = np.array(start[0], dtype=np.float64, ndmin=1), float(start[1])
+        if len(start[0]) != len(penalties) or not np.all((start[0] > 0.0) & np.isfinite(start[0])):
+            raise ValueError(
+                "NEON: start needs one finite smoothing value above zero for each of the "
+                f"{len(penalties)} penalties; it has {start[0]}."
+            )
+        if not start[1] > 0.0:
+            raise ValueError(
+                f"NEON: start's shrinkage must be above zero, inf for no pairs; it is {start[1]}."
+            )
 
     values, threads = np.where(used, response, 0.0), Threads(kernel.threads)
     with threads.pool():
         data = _prepare(named, penalties, values, weights, threads)
         lambdas, shrinkage = data.smoothing.unit.copy(), None
         if start is not None:
-            lambdas = np.array(start[0], dtype=np.float64, ndmin=1) / data.weight_unit
-            shrinkage = float(start[1]) / data.weight_unit
-            if len(lambdas) != len(penalties) or not np.all(lambdas > 0.0):
-                raise ValueError("NEON: start needs one positive smoothing value for each penalty.")
+            lambdas, shrinkage = (value / data.weight_unit for value in start)
+            lambdas = data.smoothing.clip(lambdas) if max_rounds else lambdas
         alone = _NamedOnly(data)
-        if _fits_exactly(data, alone, data.weights @ (values / data.response_unit) ** 2):
-            return _exact_fit(data)
+        square = float(data.weights @ (values / data.response_unit) ** 2)
+        if _fits_exactly(data, alone, square, held=max_rounds == 0):
+            return _exact_fit(
+                data, lambdas if max_rounds == 0 else data.smoothing.clip(0.0 * lambdas)
+            )
         if start is None and max_rounds:
             lambdas = Climb(alone).top(lambdas, _ALONE)[0].lambdas
         fit = None
@@ -206,21 +234,24 @@ def _prepare(
 ) -> Data:
     """The weighted regression in its own units, with the unpenalised columns' fit taken off.
 
-    A response with a large mean would otherwise lose digits in every sum of squares.
+    A response with a large mean would otherwise lose digits in every sum of squares. The second
+    pass takes off what rounding left of the first, which grows with the columns' collinearity.
     """
     rows = int(np.count_nonzero(weights))
     weight_unit = _power_of_two(float(np.max(weights)))
     response_unit = _power_of_two(float(np.max(np.abs(response))))
     weights, response = weights / weight_unit, response / response_unit
     smoothing = Smoothing(penalties, named.gram(weights), rows)
-    right = named.gather((weights * response)[:, None])[:, 0]
-    shift = smoothing.unpenalised_fit(right)
-    shift_rows = named.multiply(shift[:, None])[:, 0]
+    shift, rest = np.zeros(named.size), response
+    for _ in range(2):
+        shift = shift + smoothing.unpenalised_fit(named.gather((weights * rest)[:, None])[:, 0])
+        shift_rows = named.multiply(shift[:, None])[:, 0]
+        rest = np.where(weights > 0.0, response - shift_rows, 0.0)
     return Data(
         named=named,
         smoothing=smoothing,
-        response=np.where(weights > 0.0, response - shift_rows, 0.0),
-        right=right - smoothing.gram @ shift,
+        response=rest,
+        right=named.gather((weights * rest)[:, None])[:, 0],
         weights=weights,
         root=np.sqrt(weights),
         rows=rows,
@@ -233,29 +264,38 @@ def _prepare(
     )
 
 
-def _fits_exactly(data: Data, alone: _NamedOnly, square: float) -> bool:
-    """Whether the named terms leave nothing but rounding of ``square``, the raw response's sum."""
-    if data.freedom <= 0:
+def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> bool:
+    """Whether the named terms leave nothing but rounding to estimate the noise from.
+
+    ``square`` is the sum of squares of the raw response, whose rounding stays in every residual.
+    With the smoothing ``held`` the penalised loss is zero only when the unpenalised columns fit the
+    response. Otherwise it also falls to zero when all named columns together do, with rows to
+    spare: columns that could fit any response show nothing by it, and REML smooths them as usual.
+    """
+    rounding = (_ROUNDING * _EPS) ** 2 * square
+    if data.freedom <= 0 or alone.square <= rounding:
         return True
-    lowest = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
-    with data.threads.dense(data.smoothing.size):
-        named = data.smoothing.at(lowest).solve(data.right[:, None])
-    left = float(alone.square - np.sum(named[:, 0] * data.right))
-    if left > np.sqrt(_EPS) * square:  # far from exact, by a difference good to eight digits
+    if held:
         return False
-    noise = data.root * (data.response - data.named.multiply(named)[:, 0])
-    return bool(noise @ noise <= data.rows * _EPS * square)
+    with data.threads.dense(data.smoothing.size):
+        fixed = data.smoothing.at(data.smoothing.clip(np.zeros(len(data.smoothing.penalties))))
+    if alone.square - data.right @ fixed.solve(data.right) > _NEAR_EXACT * alone.square:
+        return False
+    rest = data.root * data.response
+    for _ in range(3):  # each pass takes off what the lowest smoothing left of the one before
+        rest = data.eliminate(fixed, rest)
+    spare = data.freedom - np.sum(fixed.rank_terms - fixed.traces)
+    return bool(rest @ rest <= rounding and spare > 0.5)
 
 
-def _exact_fit(data: Data) -> PairsFit:
-    """The named terms' interpolating fit, with a warning that no noise is left to estimate."""
+def _exact_fit(data: Data, lambdas: NDArray) -> PairsFit:
+    """The named terms' fit, with a warning that it leaves no noise to estimate."""
     warnings.warn(
         "NEON: the named terms fit the response exactly, so the noise variance cannot be "
         "estimated: scale is nan, and no pairs were fitted.",
         RuntimeWarning,
         stacklevel=3,
     )
-    lambdas = data.smoothing.clip(np.zeros(len(data.smoothing.penalties)))
     fixed = data.at(lambdas)
     edf = np.append(fixed.rank_terms - fixed.traces, 0.0)
     nothing = np.zeros((len(edf),) * 2)

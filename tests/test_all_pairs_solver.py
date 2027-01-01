@@ -15,8 +15,14 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
-from superglm.all_pairs import direct, iterative, krylov, passes
+from superglm.all_pairs import direct, iterative, krylov, passes, reml
 from superglm.all_pairs.reml import Penalty, fit_pairs
+
+
+@pytest.fixture
+def few_probes(monkeypatch):
+    """Let a test ask for fewer probes than a user may, to force what few of them do."""
+    monkeypatch.setattr(reml, "_LEAST_PROBES", 2)
 
 
 class ExplicitKernel:
@@ -358,7 +364,7 @@ class ChosenSigns(ExplicitKernel):
         return self.Z @ np.tile(self.chosen[:, None], (1, count))
 
 
-def test_residual_counts_dropped_directions():
+def test_residual_counts_dropped_directions(few_probes):
     """The response equals a probe to six digits, so the first block has one direction, not three."""
     codes = (np.arange(1024)[:, None] >> np.arange(3)) & 1
     kernel = ChosenSigns(codes)
@@ -380,7 +386,7 @@ def test_residual_counts_dropped_directions():
 
 @pytest.mark.parametrize("tolerance", [0.3, 0.03, 1e-3])
 @pytest.mark.parametrize("weighted", [False, True])
-def test_solve_error_bounds_the_distance_from_the_converged_fit(tolerance, weighted):
+def test_solve_error_bounds_the_distance_from_the_converged_fit(few_probes, tolerance, weighted):
     data = book(seed=3, n=600, sizes=(4, 6, 5, 7, 3), named="spline")
     weights = data.weights if weighted else None
     kernel = ExplicitKernel(data.codes, weights=weights)
@@ -436,6 +442,84 @@ def test_response_fitted_exactly_finishes(penalised):
         fit = fit_pairs(ExplicitNamed(data.X), penalties, data.kernel, y)
     assert np.isnan(fit.scale) and fit.shrinkage == np.inf and fit.route == "named only"
     np.testing.assert_allclose(fit.fitted, y, atol=1e-5)
+
+
+def test_an_exact_fit_keeps_the_smoothing_it_was_given():
+    data = book(named="spline")
+    with pytest.warns(RuntimeWarning, match="fit the response exactly"):
+        fit = fit_pairs(
+            ExplicitNamed(data.X), data.penalties, data.kernel, np.full(len(data.y), 7.0),
+            start=([2.0, 3.0], 5.0), max_rounds=0,
+        )  # fmt: skip
+    np.testing.assert_allclose(fit.lambdas, [2.0, 3.0], rtol=1e-15)
+    np.testing.assert_allclose(fit.fitted, 7.0, rtol=1e-14)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+@pytest.mark.parametrize("level", [1e7, 1e10])
+def test_a_large_average_changes_the_fitted_values_by_itself_alone(route, level):
+    """Noise of one around 1e10 is no exact fit: what rounding leaves of the response is 1e-6."""
+    data = book(seed=16, named="spline")
+    named, settings = ExplicitNamed(data.X), {"route": route, "tolerance": 1e-3}
+    plain = fit_pairs(named, data.penalties, data.kernel, data.y, **settings)
+    moved = fit_pairs(named, data.penalties, data.kernel, data.y + level, **settings)
+    rounding = 1e-14 * level
+    assert moved.route == route and np.isfinite(moved.shrinkage)
+    assert moved.scale == pytest.approx(plain.scale, rel=max(rounding, 1e-7))
+    np.testing.assert_allclose(moved.fitted - level, plain.fitted, atol=max(rounding, 1e-6))
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_ridge_with_a_coefficient_a_row_is_smoothed_as_usual(held):
+    """It could fit any response. With rows of two sizes REML has a closed form.
+
+    A row of size ``t`` has variance ``scale (1 + t / lambda)``: 2 and 5 for sizes 1 and 4 when
+    both are one, which are the two groups' mean squares here.
+    """
+    sizes = np.repeat([1.0, 4.0], 16)
+    y = np.sqrt(1.0 + sizes) * np.tile([1.0, -1.0], 16)
+    settings = {"start": ([1.0], np.inf), "max_rounds": 0} if held else {"tolerance": 1e-5}
+    fit = fit_pairs(
+        ExplicitNamed(np.diag(np.sqrt(sizes))), [Penalty(slice(0, 32), np.ones(32), 32)],
+        ExplicitKernel(np.zeros((32, 1), int)), y, **settings,
+    )  # fmt: skip
+    assert fit.converged
+    assert fit.lambdas[0] == pytest.approx(1.0, rel=1e-3)
+    assert fit.scale == pytest.approx(1.0, rel=1e-3)
+    assert fit.named_edf[0] == pytest.approx(16 * (1 / 2 + 4 / 5), rel=1e-3)
+    np.testing.assert_allclose(fit.fitted, y * sizes / (1.0 + sizes), atol=1e-3)
+
+
+def test_a_ridge_wider_than_the_table_matches_dense_reml():
+    rng = np.random.default_rng(3)
+    X = np.column_stack([np.ones(150), rng.normal(size=(150, 200))])
+    y = 1.0 + X[:, 1:] @ rng.normal(size=200) * 0.1 + rng.normal(size=150)
+    penalties = [Penalty(slice(1, 201), np.ones(200), 200)]
+    kernel = ExplicitKernel(np.zeros((150, 1), int))
+    fit = fit_pairs(ExplicitNamed(X), penalties, kernel, y, tolerance=1e-4)
+    reference = Reference(X, [Penalty(slice(1, 201), np.eye(200), 200)], np.empty((150, 0)), y)
+    best = minimize(lambda v: reference.criterion(v, np.inf), np.array([4.0]), tol=1e-9).x
+    fitted, scale = reference.fit(best, np.inf)
+    assert fit.converged and 1.0 < np.exp(best[0]) < 1e4
+    assert fit.lambdas[0] == pytest.approx(np.exp(best[0]), rel=1e-2)
+    assert fit.scale == pytest.approx(scale, rel=1e-2)
+    np.testing.assert_allclose(fit.fitted, fitted, atol=1e-2)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_an_identifier_column_keeps_the_smoothing_it_was_given(route):
+    """An own effect for every row beside the pairs, at a fixed smoothing and shrinkage."""
+    data = book(seed=17, n=300)
+    X = np.column_stack([np.ones(300), np.eye(300)])
+    penalties = [Penalty(slice(1, 301), np.ones(300), 300)]
+    reference = Reference(X, [Penalty(slice(1, 301), np.eye(300), 300)], data.kernel.Z, data.y)
+    fitted, scale = reference.fit(np.log([2.0]), np.log(6.0))
+    fit = fit_pairs(
+        ExplicitNamed(X), penalties, data.kernel, data.y, route=route, start=([2.0], 6.0),
+        max_rounds=0, tolerance=1e-7,
+    )  # fmt: skip
+    assert fit.scale == pytest.approx(scale, rel=1e-8)
+    np.testing.assert_allclose(fit.fitted, fitted, atol=1e-6)
 
 
 @pytest.mark.parametrize("route", ["direct", "krylov"])
@@ -515,7 +599,7 @@ def strong_book():
     return book(seed=8, n=800, sizes=(6, 7, 8, 5, 6), pairs=2.0, named="spline")
 
 
-def test_a_full_space_is_compressed_without_losing_the_answer(monkeypatch):
+def test_a_full_space_is_compressed_without_losing_the_answer(few_probes, monkeypatch):
     data = strong_book()
     settings = {"route": "krylov", "probes": 4, "tolerance": 1e-3}
     settings |= {"start": ([1.0, 5.0], 0.3), "max_rounds": 0}
@@ -548,7 +632,7 @@ def test_a_full_space_is_compressed_without_losing_the_answer(monkeypatch):
     assert tight.pairs_edf == pytest.approx(roomy.pairs_edf, rel=0.02)
 
 
-def test_a_solve_stopped_by_its_limit_says_so(monkeypatch):
+def test_a_solve_stopped_by_its_limit_says_so(few_probes, monkeypatch):
     """The bound still holds for the fit it returns."""
     data = strong_book()
     monkeypatch.setattr(iterative, "_MOST_BLOCKS", 2)
@@ -666,8 +750,18 @@ def test_units_of_the_response_and_the_weights_change_no_digit(route):
         ({"weights": np.r_[-1.0, np.ones(399)]}, "weights"),
         ({"weights": np.zeros(400)}, "weights"),
         ({"weights": np.ones(399)}, "one value for each row"),
-        ({"probes": 1, "route": "krylov"}, "probes"),
+        ({"probes": 7, "route": "krylov"}, "probes"),
+        ({"tolerance": 0.0}, "tolerance"),
+        ({"tolerance": np.nan}, "tolerance"),
+        ({"max_rounds": -1, "start": ([1.0], 5.0)}, "max_rounds"),
+        ({"max_rounds": 0}, "max_rounds"),
         ({"start": ([1.0, 1.0], 5.0)}, "start"),
+        ({"start": ([0.0], 5.0)}, "start"),
+        ({"start": ([np.inf], 5.0)}, "start"),
+        ({"start": ([np.nan], 5.0)}, "start"),
+        ({"start": ([1.0], 0.0)}, "start"),
+        ({"start": ([1.0], -5.0)}, "start"),
+        ({"start": ([1.0], np.nan)}, "start"),
     ],
 )
 def test_bad_input_is_named(change, message):
@@ -707,6 +801,63 @@ def test_smoothing_comes_back_from_infinity(route):
     )  # fmt: skip
     assert alone.x[0] > 10.0 and np.isfinite(beside[2])
     np.testing.assert_allclose(np.log(fit.lambdas), beside[1], atol=0.1)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+@pytest.mark.parametrize("far", [1e-30, 1e30])
+def test_a_start_beyond_the_smoothing_range_reaches_the_same_answer(route, far):
+    data = book(seed=18)
+    named, settings = ExplicitNamed(data.X), {"route": route, "tolerance": 1e-3}
+    plain = fit_pairs(named, data.penalties, data.kernel, data.y, **settings)
+    moved = fit_pairs(
+        named, data.penalties, data.kernel, data.y, start=([far], plain.shrinkage), **settings
+    )
+    assert moved.converged and 0.1 < plain.named_edf[0] < 3.0
+    np.testing.assert_allclose(np.log(moved.lambdas), np.log(plain.lambdas), atol=0.02)
+    np.testing.assert_allclose(moved.fitted, plain.fitted, atol=1e-3)
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_a_penalised_column_with_nothing_of_its_own_changes_nothing(value):
+    """A level nobody has, and one that everybody has beside an intercept: no effective coefficient."""
+    data = book(seed=19, n=1024)
+    plain = fit_pairs(ExplicitNamed(data.X), data.penalties, data.kernel, data.y, route="krylov")
+    wide = np.column_stack([data.X, np.full(len(data.y), value)])
+    penalties = [*data.penalties, Penalty(slice(5, 6), np.ones(1), 1)]
+    fit = fit_pairs(ExplicitNamed(wide), penalties, data.kernel, data.y, route="krylov")
+    assert fit.converged and fit.shrinkage == pytest.approx(plain.shrinkage, rel=1e-3)
+    assert fit.named_edf[0] == pytest.approx(plain.named_edf[0], rel=1e-3)
+    assert abs(fit.named_edf[1]) < 1e-9
+    np.testing.assert_allclose(fit.fitted, plain.fitted, atol=1e-4)
+
+
+def test_a_space_with_nothing_left_to_add_stays_as_it_is():
+    data = book(seed=20)
+    regression = reml._prepare(
+        ExplicitNamed(data.X), data.penalties, data.y, np.ones(len(data.y)), passes.Threads(1)
+    )
+    search = iterative._Search(regression, data.kernel, regression.smoothing.unit, 5.0, 8, 0)
+    search.grow(None, np.full(9, np.inf))
+    size, turn = search.space.size, search.choose(0.01, 1)
+    assert search.grow(turn, np.zeros(9)) is None
+    assert search.space.size == size
+
+
+@pytest.mark.parametrize("ridge", [False, True])
+def test_pairs_that_explain_nothing_have_no_uncertainty(ridge):
+    """A balanced two by two table whose response is one column's effect: ``Z'y`` is exactly zero."""
+    codes = np.tile([[0, 0], [0, 1], [1, 0], [1, 1]], (50, 1))
+    y = 1.0 - 2.0 * codes[:, 0]
+    X = np.column_stack([np.ones(200), y]) if ridge else np.ones((200, 1))
+    penalties = [Penalty(slice(1, 2), np.ones(1), 1)] if ridge else []
+    fit = fit_pairs(
+        ExplicitNamed(X), penalties, ExplicitKernel(codes), y, route="krylov",
+        start=([200.0] * ridge, 5.0), max_rounds=0,
+    )  # fmt: skip
+    assert np.isnan(fit.log_shrinkage_error) and fit.converged
+    # Each cell's centred indicator is plus or minus a quarter: one direction of weight 200 / 4.
+    assert fit.pairs_edf == pytest.approx(50.0 / 55.0, rel=0.5)
+    np.testing.assert_allclose(fit.fitted, 0.5 * y if ridge else 0.0, atol=1e-12)
 
 
 @pytest.mark.parametrize("signal", [10.0, 18.0])
@@ -752,7 +903,7 @@ def test_the_space_holds_two_single_precision_copies_allocated_once(monkeypatch)
     assert rest <= len(data.y) * (4 * 16 + 8)  # the targets and the weights' roots
 
 
-def test_probe_noise_takes_no_more_than_a_term_has():
+def test_probe_noise_takes_no_more_than_a_term_has(few_probes):
     """Barely shrunk pairs hold nearly all that is known about a correlated factor.
 
     With two probes the estimate of what they take is often more than the factor has.
