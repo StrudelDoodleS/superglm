@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import superglm as sg
 from superglm import ConvergenceWarning, GaussianLS, SuperLSS, re, s
 from superglm.distributional import Predictor, TweedieLSS
 from superglm.distributional.model import fit_dense_distributional
@@ -1037,14 +1036,6 @@ def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolu
     assert verdicts["early"][1] >= 1
 
 
-def _thin_levels():
-    """NEON: 150 positive rows on a wave, in 30 levels of 5 rows that have no effect."""
-    rng = np.random.default_rng(7)
-    frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
-    noise = np.exp((0.3 + 0.1 * frame["x"]) * rng.logistic(size=150))
-    return frame, (np.exp(np.sin(3.0 * frame["x"])) * noise).to_numpy()
-
-
 def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
     """NEON: Beside a variance close to zero the cheap Newton test never passes, and the rounds ran
     out before the finish was tried: it starts once only its own steps are left, and not at once
@@ -1063,45 +1054,3 @@ def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
     steps = loop._FINISH_ITERATIONS
     assert [handed(100, 100 - steps - 1), handed(100, 100 - steps)] == [False, True]
     assert [handed(steps + 4, 4), handed(steps + 4, steps)] == [False, True]
-
-
-@pytest.mark.parametrize("fails", ["first trial", "start fit", "first trial and stronger search"])
-def test_a_start_with_a_failed_fit_is_left_for_a_stronger_one(monkeypatch, fails):
-    """NEON: A start fit or first trial fit that does not converge sends the search to
-    ``_SECOND_START``; where that search fails too, the family's own start is searched to its end.
-    """
-    frame, y = _thin_levels()
-    fit = lambda **start: (  # noqa: E731
-        SuperLSS(sg.LogLogisticLSS(), scale=[s("x", k=6), sg.cat("g")], shape=[s("x", k=5)])
-        .fit_reml(frame, y, **start)
-        ._require_fitted()
-    )
-    both = fails.endswith("search")
-    expected = fit(**({} if both else {"initial_lambda": 10.0}))
-    search, failed = loop._SmoothingSearch, []
-    trial, first, run = search._trial_fit, search._first_fit, search.run
-
-    def trial_fails_once(self, lambdas, shift):
-        found, tolerance, stationary = trial(self, lambdas, shift)
-        failed.append(stationary)
-        return found, tolerance, stationary and len(failed) > 1
-
-    def start_fails_once(self, *start):
-        failed.append(True)
-        return dataclasses.replace(first(self, *start), converged=len(failed) > 1)
-
-    def ends(self):
-        result = run(self)
-        again = self.outer_config.initial_lambda == 10.0
-        return dataclasses.replace(result, converged=result.converged and not again)
-
-    if fails == "start fit":
-        monkeypatch.setattr(search, "_first_fit", start_fails_once)
-    else:
-        monkeypatch.setattr(search, "_trial_fit", trial_fails_once)
-    if both:
-        monkeypatch.setattr(search, "run", ends)
-    model = fit()
-    assert failed[0]
-    assert model.smoothing.set_aside.coefficient_fits >= 1
-    np.testing.assert_array_equal(model.result.coefficients, expected.result.coefficients)

@@ -98,6 +98,9 @@ class LogLogisticLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
+    # NEON: Without expected information REML would start at 0.1, where the shape runs off on rows
+    # that a level fits by itself: beside 200 levels of 5 rows it reached 2,420. GB2LSS starts here too.
+    starting_lambda: ClassVar[float] = 10.0
 
     def _law_rows(self, y, plan):
         return multiplied_rows("log_logistic", y, self._plan(plan, len(y)))

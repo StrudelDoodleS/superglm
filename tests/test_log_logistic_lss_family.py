@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import SuperLSS
+from superglm import SuperLSS, cat, s
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     DefaultPredictionFamily,
@@ -59,6 +59,18 @@ def test_log_logistic_reuses_adapter_without_false_optional_capabilities(family)
     plan = family.bind_likelihood(np.zeros(1), weights([2]), obs)
     actual = family.evaluate_natural(np.zeros(1), np.ones((1, 2)), plan)
     assert actual.valid.all() and actual.reported_log_likelihood[0] == 0.0
+
+
+def test_log_logistic_starts_its_smoothing_search_at_ten(family):
+    """NEON: From 0.1, the start of other families without expected information, the shape runs off on
+    the rows that a thin level fits by itself and coefficient fits fail.
+    """
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
+    y = np.exp(np.sin(3.0 * frame["x"]) + 0.3 * rng.logistic(size=150)).to_numpy()
+    model = SuperLSS(family, scale=[s("x", k=6), cat("g")], shape=[s("x", k=5)])
+    search = model.fit_reml(frame, y)._require_fitted().smoothing
+    assert search.converged and set(search.initial_lambdas.values()) == {10.0}
 
 
 def test_log_logistic_bounded_carriers_and_all_derivatives(family):

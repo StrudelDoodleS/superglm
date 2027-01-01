@@ -14,7 +14,6 @@ from numpy.typing import NDArray
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
-    expected_information_provider,
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.endpoint_evidence import (
@@ -471,17 +470,6 @@ class _SearchMark:
 # LAML objective margin (one hundredth of a log-likelihood unit) treated as the same
 # answer from two starts; keeping the first stops rounding from choosing between them.
 _SAME_OBJECTIVE = 0.01
-# NEON: The start a family without expected information goes to from one that failed: the one
-# GB2LSS declares. On 20 tables of 200 levels with 5 rows each, LogLogisticLSS starts there with a
-# REML criterion 65 to 527 lower than from 0.1.
-_SECOND_START = 10.0
-
-
-class _FailedStartError(Exception):
-    """NEON: A coefficient fit made before the first accepted round did not converge.
-
-    Its arguments are the coefficient fits of the search that was left.
-    """
 
 
 def fit_distributional_efs(
@@ -509,13 +497,6 @@ def fit_distributional_efs(
     unless the second converges and either lowers the objective by more than
     ``_SAME_OBJECTIVE`` or the first did not converge. The other search's work is
     recorded on the result in ``set_aside``.
-
-    NEON: The fallback start can also leave so little smoothing that a scale or shape runs off on
-    rows a level fits by itself, where coefficient fits fail (Wood, Pya and Säfken 2016, sec.
-    3.1, outer step 1, asks for starts away from a term's largest degrees of freedom). Where a fit
-    of its first round fails, or its start fit and there is no second search, the first search
-    starts again from ``_SECOND_START``; only if that one does not converge is it run from the
-    fallback to its end.
     """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
@@ -526,51 +507,32 @@ def fit_distributional_efs(
 
     only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
 
-    two = has_second_start(family, layout, likelihood_plan, lambdas, outer_config)
-    # NEON: The start is the family's own fallback strength, not one scaled by its information.
-    weak = (
-        not (lambdas or outer_config.initial_lambda is not None or not _estimated(layout))
-        and getattr(family, "starting_lambda", 0.1) < _SECOND_START
-        and expected_information_provider(family, likelihood_plan) is None
-    )
-
-    def searched(bounded_as_complete: bool, start=None, leave=False) -> DistributionalEFSResult:
+    def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
             layout,
             y,
             likelihood_plan,
             inner_config,
-            outer_config if start is None else replace(outer_config, initial_lambda=start),
+            outer_config,
             chunk_size,
             phase_recorder,
         )
-        search.leaves_failed_start = leave
         with np.errstate(all="ignore"):  # A scale on zero-scatter rows can underflow towards zero.
             started = only_scales and search.start_from_the_likelihood(lambdas, initial)
         if not started:
             search.fit_start(lambdas, initial, bounded_as_complete)
-        if leave and not (two or search.state.fit.converged):
-            raise _FailedStartError(*search.coefficient_fits)
         return search.run()
 
-    left: list[SearchWork] = []
-    try:
-        first = searched(False, leave=weak)
-    except _FailedStartError as failed:
-        left.append(SearchWork(0, len(failed.args), sum(fit.iterations for fit in failed.args)))
-        first = searched(False, _SECOND_START)
-        if not first.converged:
-            left.append(SearchWork.of(first))
-            first = searched(False)
-    if two:
-        second = searched(True)
-        if second.converged and not (
-            first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
-        ):
-            first, second = second, first
-        left.append(SearchWork.of(second))
-    return replace(first, set_aside=SearchWork(*map(sum, zip(*left)))) if left else first
+    first = searched(False)
+    if not has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+        return first
+    second = searched(True)
+    if second.converged and not (
+        first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
+    ):
+        first, second = second, first
+    return replace(first, set_aside=SearchWork.of(second))
 
 
 class _SmoothingSearch:
@@ -696,7 +658,6 @@ class _SmoothingSearch:
         # and whether the one-step correction already met the stopping bar.
         self.left: StackedLayout | None = None
         self.settled = False
-        self.leaves_failed_start = False
 
     def start_from_the_likelihood(
         self, lambdas: Mapping[str, float] | None, initial: NDArray | None
@@ -2327,8 +2288,6 @@ class _SmoothingSearch:
         round_.tolerances.append(tolerance)
         round_.any_converged_trial = round_.any_converged_trial or stationary
         if not stationary:
-            if self.leaves_failed_start and not self.history:
-                raise _FailedStartError(*self.coefficient_fits)
             return None
         objective = self._objective_of(fit, lambdas)
         if objective is None:
