@@ -257,6 +257,51 @@ def test_a_binding_rule_reports_the_covariance_of_the_fit_without_it(kind):
     assert np.max(se / np.maximum(face_se, 1e-300)) > 1.05
 
 
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_a_level_only_a_cap_settles_ends_at_its_bound_without_an_error(fit):
+    """NEON: Every amount of level E is 1, so only the cap ends its spread's run to zero. ``fit_reml()``
+    left E at the base level's spread and said it had not converged: its refit still read E's rows as
+    uninformative. ``fit()`` showed an error of 0 for E, as if it were certain: the errors are those of
+    the fit without the cap, and so must be the choice of which to withhold. The other levels keep theirs."""
+    rng = np.random.default_rng(5)
+    g = rng.choice(list("ABCDE"), 2000)
+    y = np.where(g == "E", 1.0, rng.gamma(4.0, np.where(g == "B", 3.0, 1.0) / 4.0))
+    family, effects = GammaLS(), []
+    for rule in None, Constraint.fit.cap(0.5, 2.0):
+        scale = family.scale(cat("g", base="A", constraint=rule))
+        model = SuperLSS(family, family.mean(cat("g", base="A")), scale)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            getattr(model, fit)(pd.DataFrame({"g": g}), y)
+        effects.append(model.term_inference("scale", "g"))
+    free, capped = effects
+    assert model.result_.converged
+    assert capped.effect[4] == pytest.approx(np.log(0.5), abs=1e-9)
+    assert np.isnan(capped.se).tolist() == [False] * 4 + [True]
+    np.testing.assert_allclose(capped.se[:4], free.se[:4], rtol=0.01)
+
+
+def test_a_rule_beside_levels_without_events_converges_to_superglms_fit():
+    """NEON: A level without events ends with no curvature. The refit's quadratic program sent it back
+    to zero, the search walked it down again a step at a time, and the fit said it had not converged."""
+    from superglm import LambdaPolicy, PoissonLS, SuperGLM
+
+    rng = np.random.default_rng(1)
+    g, x = rng.integers(0, 60, 8000), rng.uniform(0.0, 1.0, 8000)
+    y = np.where(g < 12, 0.0, rng.poisson(0.3 * np.exp(0.8 * np.sin(5.0 * x)))).astype(float)
+    X = pd.DataFrame({"g": [f"L{level:02d}" for level in g], "x": x})
+    curve = s("x", k=8, constraint=INCREASING, lambda_policy=LambdaPolicy.fixed(1.0))
+    terms, family = [cat("g", base="L59"), curve], PoissonLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperLSS(family, mean=terms).fit_reml(X, y)
+        other = SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(X, y)
+    assert model.result_.converged
+    assert _state(model).shape_fit.iterations <= 8
+    seen = g >= 12
+    np.testing.assert_allclose(model.predict(X)[seen], other.predict(X)[seen], rtol=1e-6)
+
+
 @pytest.mark.slow
 def test_bands_cover_a_rising_curve_where_the_rule_holds_the_fit_flat():
     """Seeded coverage of the pointwise 95% band at the points an increasing rule holds flat.

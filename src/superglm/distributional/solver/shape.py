@@ -178,7 +178,11 @@ def _qp_step(
     zero.
     """
     diagonal = np.maximum(np.abs(np.diag(curvature)), np.finfo(np.float64).tiny)
-    shifts = [0.0]
+    # NEON: A column without curvature (a level without events, far out) has no step of its own. Damped,
+    # it stays where it is or goes to the nearest point its rows allow; undamped, the QP puts it at zero.
+    idle = np.diag(curvature) == 0.0
+    diagonal[idle] = np.max(diagonal)
+    shifts = [] if idle.any() else [0.0]
     shifts.extend(
         config.initial_levenberg_shift * config.levenberg_growth**attempt
         for attempt in range(config.max_levenberg_attempts)
