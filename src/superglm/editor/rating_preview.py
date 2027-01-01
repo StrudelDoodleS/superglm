@@ -143,15 +143,12 @@ def _unavailable(term: str, reason: str, model_revision: int) -> dict[str, Any]:
 
 def _block_formats(block) -> list[str | None]:
     """The number format the workbook gives each column, in the order it applies them."""
-    from superglm.export.excel import _PIECEWISE_NUMBER_FORMAT, _main_effect_number_format
+    from superglm.export.excel import _main_effect_number_format
 
-    formats = [
+    return [
         _main_effect_number_format(block, str(column), offset)
         for offset, column in enumerate(block.table.columns)
     ]
-    if block.kind == "piecewise":
-        formats[1:3] = [_PIECEWISE_NUMBER_FORMAT] * len(formats[1:3])
-    return formats
 
 
 def _block_note(block) -> str | None:

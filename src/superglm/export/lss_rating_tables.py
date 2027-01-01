@@ -11,7 +11,7 @@ table is the overdispersion ``1 / theta`` so a larger factor always means more v
 
 NEON: On a logit link the tables hold odds ratios (rule ``odds``). On any other link they hold
 amounts that add up: rule ``sum`` on an identity link, ``inverse_of_sum`` where the link's inverse
-turns the sum into the parameter (``_table_rule.table_rule``).
+turns the sum into the parameter (``_link_display.table_rule``).
 
 The blocks reuse the SuperGLM export's generic pieces.  A spline is its exact piecewise
 polynomial, a categorical is one factor per level read against its reference level, a numeric
@@ -29,11 +29,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._link_display import RELATIVITY, DisplayTransform, transform_for_link
+from superglm._link_display import RELATIVITY, link_floor, shown_on, table_rule, transform_for_link
 from superglm.distributional.offsets import prediction_offsets, sources_of
 from superglm.distributional.prediction_design import require_columns
 from superglm.distributional.terms import (
@@ -48,7 +47,6 @@ from superglm.distributional.terms import (
     _term_kind,
     found_change_points,
 )
-from superglm.export._table_rule import link_floor, table_rule
 from superglm.export.rating_tables import (
     InteractionTableBlock,
     RatingTableBlock,
@@ -57,12 +55,12 @@ from superglm.export.rating_tables import (
     _offset_multiplier_block,
     _require_excel_format,
     _require_usable_relativities_export,
-    _row_key_header,
     _weights_array,
     as_cell,
     level_table,
     number_note,
     pair_block,
+    per_unit_block,
     require_no_level_named_any_other,
     separated_block_note,
     with_blank_cells,
@@ -218,6 +216,7 @@ class _SignedCurves:
 
     def __init__(self, fitted, frame, parameter: str, sign: float) -> None:
         self.fitted, self.frame, self.parameter, self.sign = fitted, frame, parameter, sign
+        self._link = fitted.layout.predictor(parameter).link
 
     def term_inference(self, term: str, *, n_points: int, with_se: bool, centering: str):
         prepared = _prepare_term_effect(
@@ -242,11 +241,11 @@ def _link_name(link) -> str:
 
 
 def _categorical_block(
-    prepared, name, frame, column, sample_weight, sign, model, shown: DisplayTransform
+    prepared, name, frame, column, sample_weight, sign, model
 ) -> RatingTableBlock:
     from superglm.model.separated_levels import separated_labels
 
-    spec = model._specs[name]
+    spec, shown = model._specs[name], shown_on(model)
     levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
     spell = as_cell if isinstance(spec, RandomEffect) else str
     factors = shown.to_display(sign * prepared.effect)
@@ -264,7 +263,7 @@ def _categorical_block(
             )
             if flag
         ]
-        note = separated_block_note(model, name, marked, shown, parameter_effects=True)
+        note = separated_block_note(model, name, marked, parameter_effects=True)
         if spec._base_level in separated_labels(spec):
             base_note = f"The reference level {spec._base_level!r} is separated. Choose a healthy base before rating."
             note = f"{note} {base_note}" if note else base_note
@@ -294,6 +293,7 @@ def _parameter_table(
         _specs=compiled.specs,
         _interaction_specs=compiled.interaction_specs,
         _groups=compiled.groups,
+        _link=state.link,
     )
     curves = _SignedCurves(fitted, frame, parameter, sign)
     log_base = 0.0 if state.intercept_index is None else float(beta[state.intercept_index])
@@ -319,7 +319,7 @@ def _parameter_table(
                 @ beta[_coefficient_columns(*blocks)]
             ) + drawn_at_base(spec)
             main_effects.append(
-                _categorical_block(prepared, name, frame, column, sample_weight, sign, read, shown)
+                _categorical_block(prepared, name, frame, column, sample_weight, sign, read)
             )
         elif isinstance(spec, _SplineBase):
             if _build_spline_metadata(spec).extrapolation == "extend":
@@ -330,7 +330,7 @@ def _parameter_table(
             values = on_table(spec, numbers_of(spec, frame.column_array(column)))
             rows = valued(spec, values)
             main_effects.append(
-                _continuous_ppform_block(curves, name, "native", weights[rows], values[rows], shown)
+                _continuous_ppform_block(curves, name, "native", weights[rows], values[rows])
             )
         elif kind == "numeric":
             prepared = _prepare_term_effect(
@@ -344,11 +344,9 @@ def _parameter_table(
                 + prepared.anchor @ beta[_coefficient_columns(*blocks)]
                 - slope * np.asarray(prepared.x, dtype=np.float64)[0]
             )
-            unit = [float(shown.to_display(sign * slope))]
-            header = _row_key_header(name, (shown.column, "Weight"))
-            table = pd.DataFrame({header: ["per_unit"], shown.column: unit, "Weight": [0.0]})
-            note = number_note(read, name, shown, parameter_effects=True)
-            main_effects.append(RatingTableBlock(name=name, kind="numeric", table=table, note=note))
+            unit = float(shown.to_display(sign * slope))
+            note = number_note(read, name, parameter_effects=True)
+            main_effects.append(per_unit_block(name, "numeric", shown, unit, note=note))
         else:
             raise ValueError(
                 f"its term {name!r} is a {type(spec).__name__}, which has no exact rating table "
@@ -357,8 +355,8 @@ def _parameter_table(
         if getattr(spec, "_blank", None) is not None:
             contrast = _blank_contrast(fitted, parameter, name, state, spec)
             value, values = sign * contrast.value(beta), frame.column_array(column)
-            main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights, shown)
-        main_effects[-1] = with_new_level_note(main_effects[-1], spec, shown)
+            main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:

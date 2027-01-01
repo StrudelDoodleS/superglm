@@ -19,13 +19,19 @@ from scipy.special import expit, ndtr
 
 import superglm as sg
 from superglm import links
-from superglm._link_display import transform_for_link
+from superglm._link_display import ADDITIVE, table_rule, transform_for_link
 from superglm.diagnostics import discretize
 from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
 from superglm.distributional.families.tweedie import BoundedPowerLink
 from superglm.editor import EditorSession
-from superglm.export._table_rule import table_rule
-from superglm.export.rating_tables import ANY_OTHER
+from superglm.editor.rating_preview import _block_formats
+from superglm.export.rating_tables import (
+    ANY_OTHER,
+    RatingTableBlock,
+    _base_relativity,
+    _require_usable_relativities_export,
+)
+from superglm.model.base import response_mean
 
 PAIRS = [
     ("gaussian", "identity"),
@@ -425,7 +431,7 @@ def test_the_parameter_sheets_state_their_rules(tmp_path):
     model, X, offset = distributional("bounded")
     book = workbook(model, tmp_path / "t.xlsx", X, offsets={"skew": offset})
     link = model.family.parameters[2].default_link
-    formula = f"Skew = {link.lower!r} + {link.upper - link.lower!r} / (1 + EXP(-sum))."
+    formula = f"Skew = {link.lower!r} + {link.upper - link.lower:.15g} / (1 + EXP(-sum))."
     assert book["Skew"]["A4"].value == f"sum = base + every amount; {formula}"
     assert "Amount" in [cell.value for cell in book["Skew"][7]]
     header, first, *rest = book["Summary"].iter_rows(values_only=True)
@@ -625,3 +631,148 @@ def test_a_flat_curve_of_large_amounts_is_not_split_by_its_rounding(monkeypatch)
     monkeypatch.setattr(discretize, "_curves_on_bands", flat)
     payload = model.rating_table_payload(X, X["dens"], n_bins=50, impact_bins=())
     assert len(payload.main_effects[0].table) == 50 and len(rounds) == 1
+
+
+# ---- what two reviews of the workbook found ------------------------------------------------------
+
+
+@pytest.mark.parametrize("link", ["logit", "probit", "cloglog"])
+def test_a_tail_is_measured_as_predict_reads_it(link):
+    x = np.linspace(-1.0, 1.0, 500)
+    X, offset = pd.DataFrame({"dens": x}), np.where(x > 0.5, 20.0, 0.0)
+    y = (np.random.default_rng(42).random(500) < expit(2.0 * x + offset)).astype(float)
+    model = sg.SuperGLM("binomial", link, selection_penalty=0.0, features={"dens": sg.Spline(k=6)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X, y, offset=offset)
+        settings = {"offset": offset, "n_bins": 3}
+        payload = model.rating_table_payload(X, y, impact_bins=(3,), **settings)
+        result = model.discretization_impact(X, y, **settings)
+        want = model.predict(X, offset=offset)
+        scored = response_mean(model, model._predict_eta_raw_exact(X, offset))
+    # NEON: A likelihood clips a mean at 1 - 1e-7, and predict does not.
+    assert want.max() > 1.0 - 1e-7 > scored.max() - 1e-15
+    given = read(payload, X, offset)
+    np.testing.assert_array_equal(result.original_predictions, want)
+    np.testing.assert_allclose(result.predictions, given, rtol=1e-9)
+    row, moved = payload.discretization_impact.iloc[0], np.abs(given - want)
+    assert row["mean_abs_prediction_change"] == pytest.approx(moved.mean(), rel=1e-9)
+    assert row["max_abs_prediction_change"] == pytest.approx(moved.max(), rel=1e-9)
+    deviance = -2.0 * np.log(np.where(y == 1.0, scored, 1.0 - scored)).sum()
+    assert row["deviance_original"] == pytest.approx(deviance, rel=1e-9)
+    assert np.isfinite(row["deviance_discretized"])
+
+
+@pytest.mark.parametrize(("family", "link"), [("gaussian", "identity"), ("binomial", "logit")])
+def test_a_small_number_can_be_read_off_the_sheet(tmp_path, family, link):
+    X, rng = rows(900, 1), np.random.default_rng(3)
+    both = (X.area == "B") & (X.fuel == "p")
+    if link == "identity":
+        offset, y = np.full(900, 2e-7), 1e-7 * (1.0 + both + X["size"] + rng.normal(size=900))
+    else:
+        offset = np.where(both, 18.0, 0.0) + np.where(X.fuel == "d", 18.0, 0.0)
+        y = (rng.random(900) < 0.4).astype(float)
+    features = {
+        "area": sg.Categorical(base="first"),
+        "fuel": sg.Categorical(base="p"),
+        "year": sg.Numeric(),
+        "size": sg.Piecewise([1.0, 2.0]),
+    }
+    model = sg.SuperGLM(
+        family, link, selection_penalty=0.0, features=features, interactions=[("area", "fuel")]
+    ).fit(X, y, offset=offset)
+    payload = model.rating_table_payload(X, y, offset=offset, offset_kind="per_unit")
+    path = tmp_path / "t.xlsx"
+    sheet = workbook(model, path, X, y, offset=offset, offset_kind="per_unit")["Rating Tables"]
+    title = next(cell.row for cell in sheet["A"] if cell.value == "area:fuel")
+    header = [cell.value for cell in sheet[7]]
+    columns = [i for i, name in enumerate(header, 1) if name in ("Amount", "Odds ratio")]
+    cells = [sheet.cell(row, at) for at in columns for row in range(8, title - 2)]
+    cells += [sheet.cell(row, at) for at in (2, 3) for row in range(title + 3, title + 8)]
+    cells = [cell for cell in cells if cell.value is not None]
+    assert min(abs(cell.value) for cell in cells if cell.value) < 1e-7
+    for cell in cells:
+        digits, scientific = re.fullmatch(r"0\.(0+)(E\+00)?", cell.number_format).groups()
+        said = f"{cell.value:.{len(digits)}{'E' if scientific else 'f'}}"
+        assert float(said) == pytest.approx(cell.value, rel=1e-9, abs=0.0)
+        assert len(said) < sheet.column_dimensions[cell.column_letter].width
+    shown = [_block_formats(block)[1] for block in payload.main_effects]
+    assert shown == [sheet.cell(8, at).number_format for at in columns]
+
+
+def test_an_offset_that_adds_keeps_every_digit_and_may_be_zero():
+    X, rng = rows(900, 1), np.random.default_rng(3)
+    y = 1.5 + (X.fuel == "p") + 0.1 * rng.standard_normal(900)
+    model = sg.SuperGLM(
+        "gaussian", selection_penalty=0.0, features={"fuel": sg.Categorical(base="first")}
+    )
+    offset = np.full(900, 1234567.8901256)
+    payload = model.fit(X, y, offset=offset).rating_table_payload(X, y, offset=offset)
+    assert list(payload.main_effects[-1].table.iloc[0, :2]) == [1234567.8901256] * 2
+    want = model.predict(X, offset=offset)
+    np.testing.assert_allclose(read(payload, X, offset), want, rtol=1e-9)
+    for source in (X["size"], np.zeros(900)):
+        named = {"offset": np.zeros(900), "offset_source": source, "offset_name": "months"}
+        payload = model.fit(X, y, offset=named["offset"]).rating_table_payload(
+            X, y, offset_kind="per_unit", **named
+        )
+        assert payload.main_effects[-1].table["Amount"].tolist() == [0.0]
+
+
+@pytest.mark.parametrize(("family", "link"), [("binomial", "logit"), ("gaussian", "identity")])
+def test_the_sheet_says_how_to_look_up_a_surface_and_an_offset(tmp_path, family, link):
+    model, X, y, offset = fitted(family, link, "a surface and a curve per level")
+    for kind in ("discrete", "per_unit", "binned"):
+        settings = {"offset": offset, "offset_kind": kind, "n_bins": 21, "impact_bins": ()}
+        sheet = workbook(model, tmp_path / "t.xlsx", X, y, **settings)["Rating Tables"]
+        said = [cell.value for cell in sheet[6] if cell.value]
+        assert any("Offset Multiplier = EXP(offset)" in note for note in said) == (link == "logit")
+        title = next(cell.row for cell in sheet["A"] if cell.value == "age:hour")
+        note = sheet.cell(title + 1, 1).value
+        assert "nearest value on its axis" in note and "halfway at the lower one" in note
+
+
+@pytest.mark.parametrize(("family", "link"), PAIRS)
+def test_an_empty_impact_sheet_has_the_headings_of_a_full_one(family, link):
+    model, X, y, offset = fitted(family, link, "banded curves")
+    empty, full = (
+        model.rating_table_payload(X, y, offset=offset, impact_bins=bins).discretization_impact
+        for bins in ((), (10,))
+    )
+    assert empty.empty and set(empty) == set(full)
+
+
+def test_a_relative_limit_on_amounts_is_answered_once_and_nothing_goes_through_exp():
+    X, rng = rows(900, 1), np.random.default_rng(3)
+    wave = np.sin(X["dens"]) * (3000.0 + 4000.0 * np.cos(X["hour"] / 3.0))
+    y = 5000.0 + wave + 10.0 * rng.standard_normal(900)
+    features = {"dens": sg.Spline(k=6), "hour": sg.Spline(k=6)}
+    model = sg.SuperGLM(
+        "gaussian", selection_penalty=0.0, features=features, interactions=[("dens", "hour")]
+    ).fit_reml(X, y)
+    for call in (model.discretization_impact, model.rating_table_payload):
+        for given, times in (({}, 0), ({"band_max_error": 0.01}, 1)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call(X, y, n_bins=20, **given)
+            assert len(caught) == times, [str(each.message) for each in caught]
+            assert all("band_max_error=0.01 is not read" in str(each.message) for each in caught)
+    result = model.discretization_impact(X, y, n_bins=20)
+    for table in (*result.tables.values(), *result.interaction_tables.values()):
+        assert (
+            table["relativity"].equals(table["log_relativity"]) and table["relativity"].max() > 800
+        )
+
+
+def test_an_amount_that_is_not_finite_is_refused():
+    table = pd.DataFrame({"area": ["A", "B"], "Amount": [0.0, np.inf], "Weight": [1.0, 1.0]})
+    block = RatingTableBlock(name="area", kind="categorical", table=table)
+    with pytest.raises(ValueError, match="'area' carries an amount that is not finite"):
+        _require_usable_relativities_export([block], [], ADDITIVE)
+    with pytest.raises(OverflowError):
+        _base_relativity(np.inf, ADDITIVE)
+
+
+def test_the_rule_prints_a_width_without_its_rounding():
+    _, sentence = table_rule(BoundedPowerLink(1.05, 1.95), "Power")
+    assert sentence.endswith("Power = 1.05 + 0.9 / (1 + EXP(-sum)).")

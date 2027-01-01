@@ -1448,7 +1448,13 @@ def test_the_smallest_base_the_export_accepts_is_the_smallest_exact_one():
 
 
 def test_the_log_link_families_this_export_exists_for_are_not_refused():
-    """NEON: Poisson, gamma and Tweedie on a log link export and reproduce their predictions."""
+    """The guard rejects a link, not a family -- otherwise it would be untestable.
+
+    ``"gaussian"`` above is refused for its identity link, so without this the
+    check could have been ``family == "poisson"`` and passed.  Gamma and
+    Tweedie are the other two ratemaking families and both carry a log link
+    here; each must still export and still reproduce its predictions.
+    """
     rng = np.random.default_rng(11)
     n = 400
     X = pd.DataFrame(

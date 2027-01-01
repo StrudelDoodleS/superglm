@@ -14,13 +14,12 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._family_link import FamilyLinkPair, pair_of, working_mean_band
+from superglm._family_link import pair_of, working_mean_band
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
-from superglm._link_display import RELATIVITY, DisplayTransform, shown_on
+from superglm._link_display import RELATIVITY, DisplayTransform, shown_on, table_rule
 from superglm._row_arrays import as_numbers
 from superglm.distributions import mean_domain
 from superglm.export._ppform import extract_ppform
-from superglm.export._table_rule import table_rule
 from superglm.export.summary import SummaryExportPayload, build_summary_export_payload
 from superglm.features._spline_runtime import on_table, period_of
 from superglm.features.categorical import Categorical, _codes_against
@@ -171,12 +170,10 @@ def number_stops(name, spec) -> str:
     return "".join(f"; take {name} as {at} {_fmt(x)}" for at, x in sides if np.isfinite(x))
 
 
-def number_note(model, name, shown: DisplayTransform, *, parameter_effects: bool = False) -> str:
+def number_note(model, name, *, parameter_effects: bool = False) -> str:
     """NEON: The note of a number's row: its formula, where it stops, and separation."""
-    note = per_unit_note(name, shown=shown) + number_stops(name, model._specs[name])
-    separated = separated_block_note(
-        model, name, [name], shown, parameter_effects=parameter_effects
-    )
+    note = per_unit_note(name, shown=shown_on(model)) + number_stops(name, model._specs[name])
+    separated = separated_block_note(model, name, [name], parameter_effects=parameter_effects)
     return f"{note}. {separated}" if separated else note
 
 
@@ -225,12 +222,7 @@ def _banded_note(model, frame: EagerFrame, name: Hashable | None, n_bins: int) -
 
 
 def separated_block_note(
-    model,
-    name: str,
-    marked: list[str],
-    shown: DisplayTransform = RELATIVITY,
-    *,
-    parameter_effects: bool = False,
+    model, name: str, marked: list[str], *, parameter_effects: bool = False
 ) -> str | None:
     """The note a block carries for its factors ``marked``, which a separated level or cell moves.
 
@@ -248,7 +240,7 @@ def separated_block_note(
     return (
         f"Not estimates: {', '.join(marked)}. Every response on the rows of separated "
         f"{', '.join(sources)} is 0, or every one is 1, so the data give these "
-        f"{'amounts' if shown.adds else 'factors'} no "
+        f"{'amounts' if shown_on(model).adds else 'factors'} no "
         "finite estimate; each is where the fit stopped. "
         + remedies(kinds, caps=not parameter_effects)
     )
@@ -264,7 +256,7 @@ class RatingTablePayload:
     interactions: list[InteractionTableBlock]
     discretization_impact: pd.DataFrame
     summary: SummaryExportPayload
-    # NEON: how the prediction follows from the base and the blocks (``_table_rule.table_rule``):
+    # NEON: how the prediction follows from the base and the blocks (``_link_display.table_rule``):
     # the name of the rule and its sentence. ``base_relativity`` is the base of that rule: a
     # factor on a log link, odds on a logit link, an amount on any other.
     rule: str = "identity"
@@ -408,14 +400,13 @@ def _continuous_block(
     # arrive as that refusal rather than as a ``RuntimeWarning`` from here.
     with np.errstate(over="ignore", under="ignore"):
         factor = float(np.exp(-centering_shift))
+    values = table["relativity"].astype(float).to_numpy()
     out = pd.DataFrame(
         {
             _row_key_header(name, (shown.column, "Weight")): _interval_keys(
                 table["bin_from"], table["bin_to"], closed=closed
             ),
-            shown.column: table["log_relativity"].to_numpy(float) - centering_shift
-            if shown.adds
-            else table["relativity"].astype(float).to_numpy() * factor,
+            shown.column: values - centering_shift if shown.adds else values * factor,
             "Weight": table["sample_weight"].astype(float).to_numpy(),
         }
     )
@@ -464,7 +455,6 @@ def _continuous_ppform_block(
     centering: str,
     weights: NDArray,
     values: NDArray,
-    shown: DisplayTransform,
 ) -> RatingTableBlock:
     """A continuous term as its exact polynomial pieces, plus a lookup fallback.
 
@@ -533,7 +523,7 @@ def _continuous_ppform_block(
     an absolute comparison against ``predict`` can see.  Sourcing it from the
     curve's own call is what makes that mismatch unexpressible.
     """
-    segments = extract_ppform(model, name, centering=centering)
+    shown, segments = shown_on(model), extract_ppform(model, name, centering=centering)
 
     if segments.period is not None:
         lo = segments.breaks
@@ -666,12 +656,13 @@ def _require_exact_banding_settings(
         _positive_finite,
         refuse_exact_factor_smooths,
         require_bin_strategy,
+        say_max_error_unread,
     )
 
     require_bin_strategy(bin_strategy)
     refuse_exact_factor_smooths(model, model._interaction_order, bin_strategy)
     _positive_finite("band_se", band_se)
-    _positive_finite("band_max_error", band_max_error)
+    say_max_error_unread(model, _positive_finite("band_max_error", band_max_error))
     if bin_strategy == "exact" and offset_kind == "binned" and _fit_used_offset(model):
         raise ValueError(
             "bin_strategy='exact' places bands on a fitted curve and its standard errors, "
@@ -855,9 +846,8 @@ def _categorical_block(
     sample_weight: NDArray | None,
     centering: str,
     spec: Categorical | OrderedCategorical | RandomEffect,
-    shown: DisplayTransform,
 ) -> RatingTableBlock:
-    ti = _main_effect_inference(model, name, centering)
+    ti, shown = _main_effect_inference(model, name, centering), shown_on(model)
     levels = list(ti.levels or [])
     grouping = getattr(spec, "_grouping", None)
 
@@ -873,10 +863,10 @@ def _categorical_block(
 
     flags = [False] * len(levels) if ti.separated is None else list(ti.separated)
     marked = [str(lv) for lv, flag in zip(levels, flags, strict=True) if flag and not fixed(lv)]
-    note = separated_block_note(model, name, marked, shown)
+    note = separated_block_note(model, name, marked)
     relativity, shift = _table_values(ti, shown), float(ti.centering_shift)
     keys = levels if grouping is None else [grouping.original_to_group.get(lv, lv) for lv in levels]
-    added, where = _at_average_numbers(model, name, keys, X, sample_weight, shown)
+    added, where = _at_average_numbers(model, name, keys, X, sample_weight)
     if where:
         log_relativity = np.asarray(ti.log_relativity, dtype=np.float64) + shift + added
         note, shift = f"{where} {note or ''}".strip(), 0.0
@@ -914,19 +904,14 @@ def _scale_of(
 
 
 def _at_average_numbers(
-    model,
-    name: str,
-    keys,
-    frame: EagerFrame,
-    sample_weight: NDArray | None,
-    shown: DisplayTransform,
+    model, name: str, keys, frame: EagerFrame, sample_weight: NDArray | None
 ) -> tuple[NDArray, str | None]:
     """Return log offsets added to factor ``name`` at the averages of its numeric partners.
 
     Also returns the note stating those averages, or ``None`` when no
     ``NumericCategorical`` pairs with ``name``.
     """
-    added, at = np.zeros(len(keys)), []
+    added, at, shown = np.zeros(len(keys)), [], shown_on(model)
     received = average_numbers(name, model._interaction_specs)
     for pair, ispec in model._interaction_specs.items():
         if isinstance(ispec, NumericCategorical) and ispec.cat_name == name:
@@ -940,9 +925,7 @@ def _at_average_numbers(
     return added, f"{'Amounts' if shown.adds else 'Factors'} at {'; '.join(at)}." if at else None
 
 
-def _piecewise_block(
-    model: SuperGLM, name: str, centering: str, shown: DisplayTransform = RELATIVITY
-) -> RatingTableBlock:
+def _piecewise_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlock:
     """Build an exact knot table for a ``Piecewise`` term.
 
     Emits three columns (knot value, ``Relativity``, and ``Log relativity``; NEON: of
@@ -952,44 +935,47 @@ def _piecewise_block(
     approximate). Records ``centering_shift`` on the block so
     ``base_relativity`` absorbs the shift under ``centering="mean"``.
     """
-    ti = _main_effect_inference(model, name, centering)
+    ti, shown = _main_effect_inference(model, name, centering), shown_on(model)
     marked = [] if ti.separated is None else [_fmt(x) for x in np.asarray(ti.x)[ti.separated]]
-    key = _row_key_header(name, (shown.column, shown.log_column))
+    logs = f"Log {shown.column.lower()}"
+    key = _row_key_header(name, (shown.column, logs))
     columns = {key: np.asarray(ti.x, dtype=np.float64), shown.column: _table_values(ti, shown)}
     if not shown.adds:
-        columns[shown.log_column] = np.asarray(ti.log_relativity, dtype=np.float64)
+        columns[logs] = np.asarray(ti.log_relativity, dtype=np.float64)
     return RatingTableBlock(
         name=name,
         kind="piecewise",
         table=pd.DataFrame(columns),
         extrapolation=model._specs[name].extrapolation,
         centering_shift=float(ti.centering_shift),
-        note=separated_block_note(model, name, marked, shown),
+        note=separated_block_note(model, name, marked),
     )
 
 
-def _numeric_block(
-    model: SuperGLM, name: str, centering: str, shown: DisplayTransform
-) -> RatingTableBlock:
-    ti = _main_effect_inference(model, name, centering)
-    return RatingTableBlock(
-        name=name,
-        kind="numeric",
-        table=pd.DataFrame(
-            {
-                _row_key_header(name, (shown.column, "Weight")): ["per_unit"],
-                shown.column: _table_values(ti, shown),
-                "Weight": [0.0],
-            }
-        ),
+def _numeric_block(model: SuperGLM, name: str, centering: str) -> RatingTableBlock:
+    ti, shown = _main_effect_inference(model, name, centering), shown_on(model)
+    return per_unit_block(
+        name,
+        "numeric",
+        shown,
+        _table_values(ti, shown)[0],
         # Always 0.0 today -- a single-valued term has no mean to center on,
         # so ``_recenter_term`` returns it untouched.  Read from the term
         # anyway rather than hard-coded: this is the one number that must
         # agree with what the block's values actually carry, and a lie here
         # moves every prediction in the workbook.
         centering_shift=float(ti.centering_shift),
-        note=number_note(model, name, shown),
+        note=number_note(model, name),
     )
+
+
+def per_unit_block(
+    name: str, kind: str, shown: DisplayTransform, value: float, weight: float = 0.0, **options
+) -> RatingTableBlock:
+    """NEON: A block of one row, which holds the value of one unit of ``name``."""
+    key = _row_key_header(name, (shown.column, "Weight"))
+    table = pd.DataFrame({key: ["per_unit"], shown.column: [value], "Weight": [weight]})
+    return RatingTableBlock(name=name, kind=kind, table=table, **options)
 
 
 def _joined(*notes: str | None) -> str | None:
@@ -999,27 +985,24 @@ def _joined(*notes: str | None) -> str | None:
 
 
 def with_blanks(
-    block: RatingTableBlock,
-    spec: Any,
-    value: float,
-    column: NDArray,
-    weights: NDArray,
-    shown: DisplayTransform,
+    block: RatingTableBlock, spec: Any, value: float, column: NDArray, weights: NDArray
 ) -> RatingTableBlock:
     """Attach a ``"(missing)"`` row (on numeric terms) and any holder note to ``block``."""
     held = blank_note(spec) if spec._blank.held_by is not None else None
     if spec._term_kind not in NUMBER_KINDS:
         return replace(block, note=_joined(block.note, held))
-    key, *factors = block.table.columns
+    key, heading, *_ = block.table.columns
     with np.errstate(over="ignore", under="ignore"):
-        known = {shown.column: float(shown.to_display(value)), shown.log_column: value}
+        shown = value if heading == "Amount" else np.exp(value)
+    known = {heading: shown, f"Log {heading.lower()}": value}
     known["Weight"] = np.sum(weights[np.isnan(as_numbers(column))])
     known |= dict(zip(_PPFORM_COLUMNS, (value, *_PPFORM_TAIL_COEFFICIENTS), strict=True))
-    row = pd.DataFrame([[LEVEL, *(known[name] for name in factors)]], columns=block.table.columns)
+    cells = [known[name] for name in block.table.columns[1:]]
+    row = pd.DataFrame([[LEVEL, *cells]], columns=block.table.columns)
     return replace(
         block,
         table=pd.concat([block.table.astype({key: object}), row], ignore_index=True),
-        note=_joined(block.note, held, f"{LEVEL}: for blank values, read {shown.column} directly"),
+        note=_joined(block.note, held, f"{LEVEL}: for blank values, read {heading} directly"),
     )
 
 
@@ -1046,14 +1029,12 @@ def require_no_level_named_any_other(specs: Mapping[Any, Any]) -> None:
             )
 
 
-def with_new_level_note(
-    block: RatingTableBlock, spec: Any, shown: DisplayTransform
-) -> RatingTableBlock:
+def with_new_level_note(block: RatingTableBlock, spec: Any) -> RatingTableBlock:
     """Return ``block`` with a note stating how unlisted levels are predicted."""
     if isinstance(spec, RandomEffect):
-        middle = f"{shown.no_effect:g}"
+        numbers, middle = ("amounts", 0) if block.table.columns[1] == "Amount" else ("factors", 1)
         read = (
-            f"Fitted-level {'amounts' if shown.adds else 'factors'} (already pulled towards "
+            f"Fitted-level {numbers} (already pulled towards "
             f"{middle} by credibility); {middle} is the middle of the levels, not a base level."
         )
         return replace(block, note=_joined(block.note, read, _unlisted_note(spec)))
@@ -1241,11 +1222,6 @@ def _require_unclamped_response_export(model: SuperGLM) -> None:
         )
 
 
-def _pair_of(model) -> FamilyLinkPair:
-    """NEON: The model's family and link together, which say where ``predict`` stops a mean."""
-    return pair_of(model._distribution, model._link)
-
-
 def _require_unsaturated_predictor_export(
     model: SuperGLM,
     frame: EagerFrame,
@@ -1280,7 +1256,7 @@ def _require_unsaturated_predictor_export(
     from superglm.model.base import predict_eta_raw_exact
 
     raw = predict_eta_raw_exact(model, frame, offset)
-    if _pair_of(model).tail_rows:
+    if pair_of(model._distribution, model._link).tail_rows:
         return raw  # NEON: predict clips nothing in a yes/no model on these links.
     stabilized = stabilize_eta(raw, model._link)
     off = raw != stabilized
@@ -1399,7 +1375,7 @@ def _require_usable_relativities_export(
 ) -> None:
     """Refuse any main-effect or interaction block carrying an unusable factor.
 
-    NEON: An amount is added and may be zero, negative or large, so a table of amounts passes.
+    NEON: An amount is added and may be zero, negative or large: it must only be finite.
 
     Raises ``ValueError`` if any block value is non-finite or outside the open
     interval ``(exp(-_MAX_LOG_REL), exp(_MAX_LOG_REL))``. This catches both
@@ -1411,12 +1387,17 @@ def _require_usable_relativities_export(
     """
     from superglm.inference._term_types import _MAX_LOG_REL
 
-    if shown.adds:
-        return
     ceiling = float(np.exp(_MAX_LOG_REL))
     floor = float(np.exp(-_MAX_LOG_REL))
     blocks: list[RatingTableBlock | InteractionTableBlock] = [*main_effects, *interactions]
     for block in blocks:
+        if shown.adds:
+            if not np.isfinite(block.table.iloc[:, 1:].to_numpy(dtype=np.float64)).all():
+                raise ValueError(
+                    f"NEON: Rating-table block {block.name!r} carries an amount that is not finite, "
+                    "which a consumer cannot add. The fit is mis-scaled: refit or rescale."
+                )
+            continue
         values = _emitted_relativities(block, shown.column)
         # ``<= floor`` and not ``< floor``: the floor IS a clip endpoint, so a
         # value sitting exactly on it is the stand-in this refuses.  It also
@@ -1592,7 +1573,7 @@ def _offset_name(shown: DisplayTransform) -> str:
 
 
 def _offset_per_unit_block_from_multiplier(
-    multiplier: NDArray, sample_weight: NDArray | None, shown: DisplayTransform
+    multiplier: NDArray, weights: NDArray, shown: DisplayTransform
 ) -> RatingTableBlock:
     """The undeclared offset as one per-unit row, keyed on the multiplier itself.
 
@@ -1614,18 +1595,7 @@ def _offset_per_unit_block_from_multiplier(
     """
     if not shown.adds:
         _require_usable_offset_multipliers(multiplier)
-    weights = _weights_array(len(multiplier), sample_weight)
-    return RatingTableBlock(
-        name=_offset_name(shown),
-        kind="offset_per_unit",
-        table=pd.DataFrame(
-            {
-                _offset_name(shown): ["per_unit"],
-                shown.column: [1.0],
-                "Weight": [float(weights.sum())],
-            }
-        ),
-    )
+    return per_unit_block(_offset_name(shown), "offset_per_unit", shown, 1.0, float(weights.sum()))
 
 
 def _offset_multiplier_block(
@@ -1664,22 +1634,21 @@ def _offset_multiplier_block(
     # one tariff level into thousands, which would push a genuine lookup onto
     # the per-unit row.  It is relative rather than absolute, so it stays
     # proportionate at any magnitude of multiplier.
-    exact_multiplier = _significant_digits(multiplier, 12)
-    levels, inverse = np.unique(exact_multiplier, return_inverse=True)
+    # NEON: an amount went through no exp and is added to others that may cancel it: all its digits.
+    exact = multiplier if shown.adds else _significant_digits(multiplier, 12)
+    levels, inverse = np.unique(exact, return_inverse=True)
 
-    if offset_kind != "binned":
-        if offset_kind != "per_unit" and len(levels) <= offset_max_exact_levels:
-            exposure = np.bincount(inverse, weights=weights, minlength=len(levels))
-            table = pd.DataFrame(
-                {
-                    _offset_name(shown): levels.astype(float),
-                    shown.column: levels.astype(float),
-                    "Weight": exposure.astype(float),
-                }
-            )
-            return RatingTableBlock(name=_offset_name(shown), kind="offset", table=table)
-        return _offset_per_unit_block_from_multiplier(multiplier, sample_weight, shown)
-    return _binned_offset_block(multiplier, weights, n_bins, bin_strategy, shown)[0]
+    if offset_kind == "binned":
+        block = _binned_offset_block(multiplier, weights, n_bins, bin_strategy, shown)[0]
+    elif offset_kind == "per_unit" or len(levels) > offset_max_exact_levels:
+        block = _offset_per_unit_block_from_multiplier(multiplier, weights, shown)
+    else:
+        name, exposure = _offset_name(shown), np.bincount(inverse, weights, len(levels))
+        table = pd.DataFrame({name: levels, shown.column: levels, "Weight": exposure})
+        block = RatingTableBlock(name=name, kind="offset", table=table)
+    if shown.column == "Odds ratio":
+        return replace(block, note=f"NEON: {block.name} = EXP(offset).")
+    return block
 
 
 def _binned_offset_block(
@@ -1814,9 +1783,9 @@ def _offset_per_unit_block(
     # tolerance survives anywhere in the offset checks.
     if shown.adds:
         # NEON: an amount may be 0, so a row's miss is read against the largest offset.
-        with np.errstate(invalid="ignore"):
-            scale = float(column @ offset_arr / (column @ column))
-            worst = float(np.max(np.abs(offset_arr - scale * column)) / np.max(np.abs(offset_arr)))
+        largest = float(np.max(np.abs(offset_arr))) or 1.0
+        scale = float(column @ offset_arr / (column @ column or 1.0))
+        worst = float(np.max(np.abs(offset_arr - scale * column))) / largest
     else:
         log_ratio = offset_arr - np.log(column)
         scale = float(
@@ -1833,12 +1802,7 @@ def _offset_per_unit_block(
             "offset calculation outside the rating table."
         )
 
-    key = _row_key_header(source_name, (shown.column, "Weight"))
-    return RatingTableBlock(
-        name=source_name,
-        kind="offset_per_unit",
-        table=pd.DataFrame({key: ["per_unit"], shown.column: [scale], "Weight": [total]}),
-    )
+    return per_unit_block(source_name, "offset_per_unit", shown, scale, total)
 
 
 def _offset_source_block(
@@ -1975,8 +1939,7 @@ def _continuous_interaction_block(
     parent1: str,
     parent2: str,
     kind: str,
-    note: str | None,
-    shown: DisplayTransform,
+    note: str | None = None,
 ) -> InteractionTableBlock:
     from superglm.diagnostics.discretize import (
         _ascending_grid,
@@ -1987,7 +1950,7 @@ def _continuous_interaction_block(
     x1 = np.asarray(raw["x1"], dtype=np.float64)
     x2 = np.asarray(raw["x2"], dtype=np.float64)
     relativity = orient_grid_surface(name, x1, x2, raw["relativity"])
-    if shown.adds:
+    if shown_on(model).adds:
         relativity = _grid_log_surface(name, x1, x2, raw, relativity, amounts=True)
     # Sorted with the same helper the sweep uses, so the block a reader looks
     # up and the surface the sheet measures are in one order.  The set of cells
@@ -2006,10 +1969,11 @@ def _continuous_interaction_block(
 
 
 def _per_step_block(
-    model, name, parent, keys, effect: NDArray, number, scale, kind: str, shown: DisplayTransform
+    model, name, parent, keys, effect: NDArray, number, scale, kind: str
 ) -> InteractionTableBlock:
     """NEON: A single-column interaction block, one value per step of a number, with its formula."""
-    header, centre, per = _row_key_header(parent, [shown.column]), scale.centre, scale.step
+    shown, centre, per = shown_on(model), scale.centre, scale.step
+    header = _row_key_header(parent, [shown.column])
     return InteractionTableBlock(
         name=name,
         table=pd.DataFrame({header: keys, shown.column: shown.to_display(effect)}),
@@ -2027,7 +1991,6 @@ def _number_by_factor_block(
     raw,
     frame: EagerFrame | None,
     sample_weight: NDArray | None,
-    shown: DisplayTransform,
 ) -> InteractionTableBlock:
     """NEON: The per-step block of a number by a factor; the base level has no effect in it."""
     ispec = model._interaction_specs[name]
@@ -2036,9 +1999,7 @@ def _number_by_factor_block(
     scale = _scale_of(model, ispec, frame, sample_weight)
     levels, slopes = list(ispec._cat_levels), raw["log_relativities_per_unit"]
     log_relativity = scale.step * np.array([slopes.get(level, 0.0) for level in levels])
-    block = _per_step_block(
-        model, name, parent, levels, log_relativity, number, scale, "cells", shown
-    )
+    block = _per_step_block(model, name, parent, levels, log_relativity, number, scale, "cells")
     # Base-level rows read the numeric main block; this interaction block is 1.0 there.
     held = {at: ends for at, ends in raw["held_ranges"].items() if at != ispec._base_level}
     if held:
@@ -2053,7 +2014,7 @@ def _number_by_factor_block(
             block,
             note=(
                 f"{block.note}. That row takes the value as given. "
-                f"In this block's {'formula' if shown.adds else 'power'} alone, limit "
+                f"In this block's {'formula' if shown_on(model).adds else 'power'} alone, limit "
                 f"{number!r} to {ranges}."
             ),
         )
@@ -2069,8 +2030,7 @@ def _spline_categorical_block(
     n_bins: int,
     bin_strategy: str,
     band_max_error: float,
-    banded: pd.DataFrame | None,
-    shown: DisplayTransform,
+    banded: pd.DataFrame | None = None,
 ) -> InteractionTableBlock:
     """A per-level spline deviation as one relativity per row key and level.
 
@@ -2135,9 +2095,10 @@ def _spline_categorical_block(
     if isinstance(ispec, SplineNumeric):  # One column: factor for one display step of the number.
         slopes = ispec.per_step(log_deviation)
         block = _per_step_block(
-            model, name, parent1, keys, slopes, ispec.feat2_name, ispec._number, kind, shown
+            model, name, parent1, keys, slopes, ispec.feat2_name, ispec._number, kind
         )
         return block if note is None else replace(block, note=f"{block.note}. {note}")
+    shown = shown_on(model)
     curves, ones = shown.to_display(log_deviation).T, np.full(len(keys), shown.no_effect)
     # Key columns by raw level value, matching the factor's own main-effect rows.
     factor = dict(zip(ispec.banded_levels, curves, strict=True))
@@ -2187,7 +2148,6 @@ def _interaction_blocks(
                     bin_strategy,
                     band_max_error,
                     banded,
-                    shown,
                 )
             )
             continue
@@ -2223,13 +2183,18 @@ def _interaction_blocks(
             note = one_turn_note({p: model._specs[p] for p in (parent1, parent2)})
             # Two ordered parents cover every level pair unbinned, so skip the impact sweep.
             kind = "cells" if nodes and not any(nodes["n_points"]) else "grid"
+            if kind == "grid" and shown.column != RELATIVITY.column:
+                note = _joined(
+                    "NEON: Read each number at the nearest value on its axis, halfway at the lower one",
+                    note,
+                )
             blocks.append(
-                _continuous_interaction_block(model, name, raw, parent1, parent2, kind, note, shown)
+                _continuous_interaction_block(model, name, raw, parent1, parent2, kind, note)
             )
             continue
 
         if "log_relativities_per_unit" in raw:
-            blocks.append(_number_by_factor_block(model, name, raw, frame, sample_weight, shown))
+            blocks.append(_number_by_factor_block(model, name, raw, frame, sample_weight))
             continue
 
         if "pairs" not in raw:
@@ -2239,7 +2204,7 @@ def _interaction_blocks(
 
         from superglm.model.separated_levels import marked_cells
 
-        note = separated_block_note(model, name, marked_cells(model, name), shown)
+        note = separated_block_note(model, name, marked_cells(model, name))
         blocks.append(replace(pair_block(name, raw, parent1, shown), note=note))
     return [
         with_blank_cells(block, model._interaction_specs[block.name], model._specs, shown=shown)
@@ -2284,7 +2249,7 @@ def _base_relativity(log_base: float, shown: DisplayTransform = RELATIVITY) -> f
     result outside ``[_SMALLEST_EXACT_BASE, inf)`` raises
     :class:`RatingTableBaseNotRepresentableError`.
     """
-    if shown.adds:
+    if shown.adds and np.isfinite(log_base):
         return float(log_base)
     # The overflow is the condition being tested for, so it is detected from
     # the result rather than announced as a warning on the way to the raise.
@@ -2303,7 +2268,13 @@ def _base_relativity(log_base: float, shown: DisplayTransform = RELATIVITY) -> f
     return base
 
 
-def _empty_impact_frame() -> pd.DataFrame:
+def _change(model) -> str:
+    """NEON: How the impact sheet measures a change: a percentage on a log link, else the prediction's unit."""
+    log = shown_on(model).column == RELATIVITY.column
+    return f"abs_prediction_change{'_pct' if log else ''}"
+
+
+def _empty_impact_frame(model) -> pd.DataFrame:
     return pd.DataFrame(
         columns=[
             "n_bins",
@@ -2314,8 +2285,8 @@ def _empty_impact_frame() -> pd.DataFrame:
             "deviance_discretized",
             "deviance_change",
             "deviance_change_pct",
-            "mean_abs_prediction_change_pct",
-            "max_abs_prediction_change_pct",
+            f"mean_{_change(model)}",
+            f"max_{_change(model)}",
             "prediction_correlation",
         ]
     )
@@ -2383,14 +2354,10 @@ def _impact_sweep(
     ``binned_offset`` is binned at each resolution as its block is, and the
     change in its log factor joins the terms' changes under its own row.
     """
-    shown = shown_on(model)
-    # NEON: a log link's change is read as a percentage, any other in the prediction's unit.
-    unit, other = "abs_prediction_change", "abs_prediction_change_pct"
-    if shown.column == RELATIVITY.column:
-        unit, other = other, unit
+    shown, change = shown_on(model), _change(model)
     rows: list[dict[str, float | int | str]] = []
     if not features and not binned_offset:
-        return _empty_impact_frame()
+        return _empty_impact_frame(model)
 
     for n_bins in sorted(dict.fromkeys((*impact_bins, exported_n_bins))):
         blocks: dict[str, pd.DataFrame] = {}
@@ -2426,15 +2393,19 @@ def _impact_sweep(
             unbounded = {
                 "n_bins": int(n_bins),
                 "exported": False,
-                f"mean_{unit}": np.inf,
-                f"max_{unit}": np.inf,
+                f"mean_{change}": np.inf,
+                f"max_{change}": np.inf,
                 "note": str(error),
             }
             rows.extend({**unbounded, "feature": name} for name in [*features, *blocks])
             continue
         if not impact_bins:
-            return _empty_impact_frame()
-        metrics = {key: at for key, at in result.metrics.items() if not key.endswith(other)}
+            return _empty_impact_frame(model)
+        metrics = {
+            key: at
+            for key, at in result.metrics.items()
+            if "abs_prediction_change" not in key or key.endswith(change)
+        }
         for feature, table in {**result.tables, **blocks}.items():
             row: dict[str, float | int | str] = {
                 "n_bins": int(n_bins),
@@ -2472,7 +2443,7 @@ def _impact_sweep(
                 )
             rows.append(row)
     if not rows:
-        return _empty_impact_frame()
+        return _empty_impact_frame(model)
     return pd.DataFrame(rows)
 
 
@@ -2846,6 +2817,7 @@ def build_rating_table_payload(
     # interaction on their own, from the covariate alone.
     from superglm.diagnostics.discretize import banding_companions
 
+    shown = shown_on(model)
     exact_companions = banding_companions(model) if bin_strategy == "exact" else {}
     companion_names = [name for names in exact_companions.values() for name in names]
     selected = (
@@ -2869,10 +2841,9 @@ def build_rating_table_payload(
             selected.band_diagnostics,
             n_bins,
             {name: covariate for covariate, names in exact_companions.items() for name in names},
-            shown_on(model),
+            shown,
         )
 
-    shown = shown_on(model)
     main_effects: list[RatingTableBlock] = []
     for name in model._feature_order:
         spec = model._specs[name]
@@ -2887,7 +2858,7 @@ def build_rating_table_payload(
         # discretisation error to measure, which is the same reason a ppform
         # block contributes none.
         if isinstance(spec, Piecewise):
-            main_effects.append(_piecewise_block(model, name, centering, shown))
+            main_effects.append(_piecewise_block(model, name, centering))
         elif continuous_kind == "ppform" and isinstance(spec, _SplineBase):
             # Routed on the SPEC, not on ``name in selected.tables``.  The exact
             # block needs no bin average, so the term is no longer in that dict
@@ -2905,9 +2876,7 @@ def build_rating_table_payload(
             values = on_table(spec, numbers_of(spec, frame.column_array(name)))
             rows = valued(spec, values)
             main_effects.append(
-                _continuous_ppform_block(
-                    model, name, centering, export_weights[rows], values[rows], shown
-                )
+                _continuous_ppform_block(model, name, centering, export_weights[rows], values[rows])
             )
         elif selected is not None and name in selected.tables:
             # Through the same term the exact blocks read their shift from,
@@ -2929,18 +2898,18 @@ def build_rating_table_payload(
             )
         elif isinstance(spec, Categorical | OrderedCategorical | RandomEffect):
             main_effects.append(
-                _categorical_block(model, frame, name, sample_weight, centering, spec, shown)
+                _categorical_block(model, frame, name, sample_weight, centering, spec)
             )
         elif isinstance(spec, Numeric):
-            main_effects.append(_numeric_block(model, name, centering, shown))
+            main_effects.append(_numeric_block(model, name, centering))
         if getattr(spec, "_blank", None) is not None:
             block, missing = main_effects[-1], _main_effect_inference(model, name, "native").missing
             assert missing is not None
             value = missing.log_relativity - block.centering_shift
             main_effects[-1] = with_blanks(
-                block, spec, value, frame.column_array(name), export_weights, shown
+                block, spec, value, frame.column_array(name), export_weights
             )
-        main_effects[-1] = with_new_level_note(main_effects[-1], spec, shown)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
 
     if export_offset is not None:
         if offset_source is None:
@@ -3003,7 +2972,7 @@ def build_rating_table_payload(
         and not binned_offset
         and set(swept) == set(binned_continuous + companion_names)
     ):
-        impact = _empty_impact_frame()
+        impact = _empty_impact_frame(model)
     else:
         impact = _impact_sweep(
             model,
@@ -3020,7 +2989,7 @@ def build_rating_table_payload(
             features=swept,
             scores=scores,
         )
-    pair = _pair_of(model)
+    pair = pair_of(model._distribution, model._link)
     held = None if pair.tail_rows else working_mean_band(pair.distribution, pair.link)
     rule, note = table_rule(pair.link, "Prediction", held)
     return RatingTablePayload(

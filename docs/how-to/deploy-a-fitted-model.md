@@ -219,8 +219,19 @@ NEON: What else changes where amounts add up:
   blank in an interaction.
 - NEON: An offset adds. With no `offset_source` the block is called `Offset` and not
   `Offset Multiplier`. The offset must be a multiple of a declared source, or one amount a level.
-- NEON: `band_max_error` is not read, because an amount has a unit: `band_se` alone limits
-  `bin_strategy="exact"`.
+- NEON: `band_max_error` is not read, because an amount has a unit, and a value you give is answered
+  with a warning. `band_se` alone limits `bin_strategy="exact"`; `n_bins` and the curve's own movement
+  limit the other strategies.
+
+NEON: On a logit link an undeclared offset is looked up by its `Offset Multiplier`, which is
+`EXP(offset)`; the note above the block says so.
+
+NEON: The table of a surface (two numbers) is read at the nearest value on each axis, and halfway
+between two values at the lower one. That is so on every link; on a log link the workbook does not
+say it.
+
+NEON: Odds ratios and amounts are shown with eleven significant digits, as the base is
+(`1.0000000000E-08`), because they can be of any size.
 
 NEON: On every link but the log the impact sheet gives the change in the prediction in the
 prediction's own unit (`mean_abs_prediction_change`, `max_abs_prediction_change`), not as a

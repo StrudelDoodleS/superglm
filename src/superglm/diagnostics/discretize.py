@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from superglm._family_link import pair_of
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._link_display import shown_on
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
@@ -48,7 +49,8 @@ class DiscretizationResult:
         mass under the prior one -- and is reported for display rather than
         reinterpreted as a count under either reading. A bin with no row of
         positive weight, which ``bin_strategy="uniform"`` can leave, has the
-        fitted curve's relativity inside it.
+        fitted curve's relativity inside it. NEON: On a link where terms add up
+        ``relativity`` is the amount itself, as ``log_relativity`` is.
     interaction_tables : dict[str, DataFrame]
         Per-INTERACTION grids, one row per grid cell, with two axis-value
         columns named for the parents -- suffixed ``(axis 1)``/``(axis 2)``
@@ -380,6 +382,18 @@ def _positive_finite(name: str, value) -> float:
     if not np.isfinite(value) or value <= 0.0:
         raise ValueError(f"{name} must be a positive finite number, got {value!r}")
     return value
+
+
+def say_max_error_unread(model, band_max_error: float) -> None:
+    """NEON: Warn that a ``band_max_error`` other than the default is not read where terms add up."""
+    from superglm._warn import warn_caller
+
+    if shown_on(model).adds and band_max_error != 0.10:
+        warn_caller(
+            f"NEON: band_max_error={band_max_error:g} is not read on this link: terms add up, and a "
+            "share of an amount has no meaning. band_se limits the bands of bin_strategy='exact'; "
+            "n_bins and the curve's own movement limit the others."
+        )
 
 
 def _term_se_at(model: SuperGLM, name: str, x: NDArray) -> NDArray:
@@ -1589,8 +1603,8 @@ def discretization_impact(
         band above which the band is split, provided it also exceeds four times
         an even share of the curve's total variation over ``n_bins``.
         NEON: It is a relative error of a factor or an odds ratio. On any other link terms add
-        up and have a unit, so it is not read: ``band_se`` alone limits ``"exact"``, and the
-        even share alone splits a band.
+        up and have a unit, so it is not read, and a value other than the default warns:
+        ``band_se`` alone limits ``"exact"``, and the even share alone splits a band.
 
     Returns
     -------
@@ -1625,10 +1639,12 @@ def discretization_impact(
     beta = result.beta
     from superglm._utils import weighted_row_sum
     from superglm._warn import warn_caller
-    from superglm.links import is_multiplicative, outside_eta_domain, stabilize_eta
+    from superglm.links import is_multiplicative, stabilize_eta
     from superglm.model import base
 
-    adds = shown_on(model).adds
+    shown, tail_rows = shown_on(model), pair_of(model._distribution, model._link).tail_rows
+    if _scores is None:  # NEON: the export says it itself, once.
+        say_max_error_unread(model, band_max_error)
     plan = base._prediction_plan(model)
     terms_by_name = {term["name"]: term for term in plan["features"]}
     interaction_terms = {term["name"]: term for term in plan["interactions"]}
@@ -1649,9 +1665,11 @@ def discretization_impact(
     def _grid_for(name: str) -> dict | None:
         if name not in grids:
             ispec = model._interaction_specs[name]
-            grids[name] = _grid_reconstruction(
-                ispec, _interaction_beta(name), n_bins, grid_nodes(model, ispec, n_bins)
-            )
+            # NEON: a surface is rebuilt with the exp of its amounts beside them, which nothing reads.
+            with np.errstate(over="ignore" if shown.adds else np.geterr()["over"]):
+                grids[name] = _grid_reconstruction(
+                    ispec, _interaction_beta(name), n_bins, grid_nodes(model, ispec, n_bins)
+                )
         return grids[name]
 
     # Determine which terms to discretize. Two namespaces, because a
@@ -1742,8 +1760,14 @@ def discretization_impact(
         if not has_ordinal_parent(model, interaction_terms[name]["spec"]):
             scored(interaction_terms[name])
 
-    eta_orig = stabilize_eta(eta_raw, model._link)
-    original_predictions, no_mean = base._response_mean_and_missing(model, eta_raw)
+    def means(eta: NDArray) -> tuple[NDArray, NDArray, NDArray[np.bool_]]:
+        """NEON: ``predict``'s means at ``eta``, those a likelihood is scored on, and the rows with none."""
+        scored_on, missing = base._response_mean_and_missing(model, eta)
+        # NEON: a yes/no model is scored on a clipped mean, and predict clips nothing.
+        read = base.predicted_mean(model, eta, warn=False) if tail_rows else scored_on
+        return read, scored_on, missing
+
+    original_predictions, original_scored_on, no_mean = means(eta_raw)
     # A weighted row the fitted terms give no mean is left out, from the bins too, as at
     # weight zero, and named: the comparison is the same for every term without it.
     left_out = no_mean & (evaluation_weight != 0.0)
@@ -1865,19 +1889,16 @@ def discretization_impact(
             bin_log_rel = np.asarray(exact_factors, dtype=np.float64)
 
         # Build rating table
-        table_rows = []
-        for b in range(actual_n_bins):
-            table_rows.append(
-                {
-                    "bin_from": edges[b],
-                    "bin_to": edges[b + 1],
-                    "relativity": np.exp(bin_log_rel[b]),
-                    "log_relativity": bin_log_rel[b],
-                    "n_obs": bin_n_obs[b],
-                    "sample_weight": bin_weight[b],
-                }
-            )
-        tables[name] = pd.DataFrame(table_rows)
+        tables[name] = pd.DataFrame(
+            {
+                "bin_from": edges[:-1],
+                "bin_to": edges[1:],
+                "relativity": shown.to_display(bin_log_rel),
+                "log_relativity": bin_log_rel,
+                "n_obs": bin_n_obs,
+                "sample_weight": bin_weight,
+            }
+        )
 
         # Per-observation delta: replace smooth with bin mean
         binned_log_rel = bin_log_rel[bin_idx]
@@ -1912,7 +1933,7 @@ def discretization_impact(
         axis1 = np.asarray(grid["x1"], dtype=np.float64)
         axis2 = np.asarray(grid["x2"], dtype=np.float64)
         relativity = orient_grid_surface(name, axis1, axis2, grid["relativity"])
-        surface = _grid_log_surface(name, axis1, axis2, grid, relativity, amounts=adds)
+        surface = _grid_log_surface(name, axis1, axis2, grid, relativity, amounts=shown.adds)
         # Ascending, because the nearest-node search is a binary search and the
         # exporter applies no monotonicity gate to a supplied axis. Sorting the
         # surface with its axes leaves the set of cells -- and so every factor a
@@ -1921,7 +1942,7 @@ def discretization_impact(
         # applied to the log surface, so the exporter and the sweep refuse the
         # same grids rather than the sweep deciding on a logarithm that is
         # coarser than the factor it came from.
-        index1, index2 = _grid_lookup_index(axis1, axis2, surface if adds else relativity)
+        index1, index2 = _grid_lookup_index(axis1, axis2, surface if shown.adds else relativity)
         axis1, axis2 = axis1[index1], axis2[index2]
         surface = surface[np.ix_(index1, index2)]
 
@@ -1961,7 +1982,7 @@ def discretization_impact(
             {
                 label1: np.repeat(axis1, len(axis2)),
                 label2: np.tile(axis2, len(axis1)),
-                "relativity": np.exp(surface).ravel(),
+                "relativity": shown.to_display(surface).ravel(),
                 "log_relativity": surface.ravel(),
                 "n_obs": np.bincount(cell, minlength=n_cells),
                 "sample_weight": np.bincount(
@@ -1988,7 +2009,7 @@ def discretization_impact(
                         np.asarray(ordinal_labels, dtype=object), len(non_base)
                     ),
                     "level": np.tile(non_base, len(ordinal_labels)),
-                    "relativity": np.exp(log_deviation).ravel(),
+                    "relativity": shown.to_display(log_deviation).ravel(),
                     "log_relativity": log_deviation.ravel(),
                 }
             )
@@ -2044,7 +2065,7 @@ def discretization_impact(
                 "bin_from": np.repeat(edges[:-1], n_levels),
                 "bin_to": np.repeat(edges[1:], n_levels),
                 "level": np.tile(levels, len(edges) - 1),
-                "relativity": np.exp(log_deviation).ravel(),
+                "relativity": shown.to_display(log_deviation).ravel(),
                 "log_relativity": log_deviation.ravel(),
             }
         )
@@ -2055,21 +2076,15 @@ def discretization_impact(
     link, dist = model._link, model._distribution
     if is_multiplicative(link):
         with np.errstate(over="ignore", under="ignore"):
-            predictions = np.exp(eta_orig + total_delta)
+            predictions = np.exp(stabilize_eta(eta_raw, link) + total_delta)
         unusable = ~np.isfinite(predictions) | (predictions == 0.0)
-        binned_no_mean = no_mean
-    elif outside_eta_domain(link) is not None:
+        scored_on, binned_no_mean = predictions, no_mean
+    else:
         # The binned predictor's means as predict forms them, its domain read on the raw
         # binned predictor before any clip: binning can move a row across ``eta = 0`` either
-        # way.  On every row with ``1e-12 <= eta <= 1e12`` this is the stabilized sum below.
-        predictions, binned_no_mean = base._response_mean_and_missing(model, eta_raw + total_delta)
+        # way.
+        predictions, scored_on, binned_no_mean = means(eta_raw + total_delta)
         unusable = ~np.isfinite(predictions) & ~binned_no_mean
-    else:
-        from superglm._family_link import working_mean
-
-        predictions = working_mean(dist, link, stabilize_eta(eta_orig + total_delta, link))
-        binned_no_mean = no_mean
-        unusable = ~np.isfinite(predictions)
     if np.any(unusable):
         raise OverflowError(
             f"Discretizing at n_bins={n_bins} gives non-finite or zero predictions on "
@@ -2084,7 +2099,7 @@ def discretization_impact(
 
     # Compute metrics
     deviance_original = weighted_row_sum(
-        evaluation_weight, dist.deviance_unit, y, original_predictions
+        evaluation_weight, dist.deviance_unit, y, original_scored_on
     )
     summary_active = geometry_weight > 0.0
     if np.any(unpriced):
@@ -2103,9 +2118,7 @@ def discretization_impact(
         max_abs_prediction_change = mean_abs_prediction_change = nan
         prediction_correlation = nan
     else:
-        deviance_discretized = weighted_row_sum(
-            evaluation_weight, dist.deviance_unit, y, predictions
-        )
+        deviance_discretized = weighted_row_sum(evaluation_weight, dist.deviance_unit, y, scored_on)
         deviance_change = deviance_discretized - deviance_original
         # When the original model fits the response without error, original deviance is
         # rounding noise: zero change is 0%, and any non-zero change has no percentage.

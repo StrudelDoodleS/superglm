@@ -329,7 +329,7 @@ quasi-separated or mis-scaled — refit or rescale rather than export it. The sa
 **individual relativity**, on a main-effect block and on an interaction cell alike: a factor a
 consumer cannot multiply by — `inf`, `nan`, `0.0`, negative, subnormal, or at or beyond the
 `exp(±500)` range `superglm` clips confidence bounds to — is refused rather than exported.
-NEON: This is a check on factors and odds ratios; an amount may be zero, negative or large. Two
+NEON: This is a check on factors and odds ratios; an amount may be zero, negative or large, and must only be finite. Two
 blocks whose contributions cancel can leave the prediction healthy while neither factor is the
 model's, so this is checked per block rather than on the product. A factor of exactly `0.0` is
 refused for the same reason an infinite base is: it zeroes every premium it touches while every
