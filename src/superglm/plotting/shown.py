@@ -24,22 +24,15 @@ from superglm.plotting.group_display import GroupedTermDisplay, project_grouped_
 class Shown:
     """NEON: A term drawn as the factor ``exp(effect)`` (``multiplies``) or as the effect itself.
 
-    NEON: ``name`` is what axes, legends and tooltips call the drawn number.
+    NEON: ``name`` is what axes, legends and tooltips call the drawn number, and ``no_effect`` the
+    drawn number of a term that changes nothing. ``hover`` is Plotly's format for it in a tooltip:
+    four decimals of a factor, four significant digits of an amount.
     """
 
     name: str = "Relativity"
     multiplies: bool = True
-
-    @property
-    def no_effect(self) -> float:
-        """NEON: The drawn number of a term that changes nothing: 1 for a factor, 0 for an amount."""
-        return 1.0 if self.multiplies else 0.0
-
-    @property
-    def hover(self) -> str:
-        """NEON: Plotly's format for the drawn number in a tooltip: four decimals of a factor, four
-        significant digits of an amount."""
-        return ".4f" if self.multiplies else ".4r"
+    no_effect: float = 1.0
+    hover: str = ".4f"
 
     def write(self, value: Any, factor: str = ".4g", digits: int = 3) -> str:
         """NEON: ``value`` as text: a factor in the format ``factor``, an amount to ``digits``
@@ -50,6 +43,7 @@ class Shown:
 
 
 FACTOR = Shown()
+EFFECT = Shown("η (link scale)", multiplies=False, no_effect=0.0, hover=".4r")
 
 
 def shown_as(link: Link, scale: str | None) -> Shown:
@@ -59,12 +53,12 @@ def shown_as(link: Link, scale: str | None) -> Shown:
     logit link, and the amount it adds on any other.
     """
     if scale == "link":
-        return Shown("η (link scale)", multiplies=False)
+        return EFFECT
     acts = transform_for_link(link)
     if scale == "response" or acts.kind != "additive":
         return FACTOR
     where = "" if acts.link == "identity" else f" ({acts.link} link)"
-    return Shown(f"Added amount{where}", multiplies=False)
+    return replace(EFFECT, name=f"Added amount{where}")
 
 
 def shown_term(ti: TermInference, shown: Shown) -> TermInference:
@@ -79,21 +73,16 @@ def shown_term(ti: TermInference, shown: Shown) -> TermInference:
     effect: Any = ti.log_relativity
     drawn: dict[str, Any] = {"relativity": effect}
     if ti.se_log_relativity is not None:
-        half = critical_value(ti.alpha, ti.interval_df) * ti.se_log_relativity
-        drawn |= {"ci_lower": effect - half, "ci_upper": effect + half}
-        if ti.critical_value_simultaneous is not None:
-            half = ti.critical_value_simultaneous * ti.se_log_relativity
-            drawn |= {
-                "ci_lower_simultaneous": effect - half,
-                "ci_upper_simultaneous": effect + half,
-            }
+        reach = critical_value(ti.alpha, ti.interval_df)
+        for z, band in ((reach, ""), (ti.critical_value_simultaneous, "_simultaneous")):
+            if z is not None:
+                half = z * ti.se_log_relativity
+                drawn |= {f"ci_lower{band}": effect - half, f"ci_upper{band}": effect + half}
     if (curve := ti.smooth_curve) is not None:
         drawn["smooth_curve"] = replace(curve, relativity=curve.log_relativity)
-    if (level := ti.missing) is not None:
-        low, high = link_interval(level, ti.alpha)
-        drawn["missing"] = replace(
-            level, relativity=level.log_relativity, ci_lower=low, ci_upper=high
-        )
+    if (at := ti.missing) is not None:
+        low, high = link_interval(at, ti.alpha)
+        drawn["missing"] = replace(at, relativity=at.log_relativity, ci_lower=low, ci_upper=high)
     return replace(ti, **drawn)
 
 
@@ -118,15 +107,14 @@ def shown_interaction(raw: dict[str, Any], shown: Shown) -> dict[str, Any]:
     NEON: ``raw`` holds each factor beside its logarithm, whose key has ``log_`` in it. For an
     added amount the logarithm takes the factor's key.
     """
-    if shown.multiplies:
-        return {**raw, "shown": shown}
 
     def drawn(values: dict[str, Any]) -> dict[str, Any]:
         return values | {k.replace("log_", ""): v for k, v in values.items() if "log_" in k}
 
-    raw = drawn(raw) | {"shown": shown}
-    if "per_level" in raw:
-        raw["per_level"] = {level: drawn(curve) for level, curve in raw["per_level"].items()}
-    if "relativity_per_unit_unit" in raw:
-        raw["relativity_per_unit_unit"] = raw["coef"]
-    return raw
+    if not shown.multiplies:
+        raw = drawn(raw)
+        if "per_level" in raw:
+            raw["per_level"] = {level: drawn(curve) for level, curve in raw["per_level"].items()}
+        if "relativity_per_unit_unit" in raw:
+            raw["relativity_per_unit_unit"] = raw["coef"]
+    return raw | {"shown": shown}

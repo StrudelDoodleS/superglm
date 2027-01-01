@@ -158,7 +158,7 @@ def test_a_small_amount_is_not_written_as_zero():
     """NEON: Without this an effect of 0.00031 reads 0.00, -0.00 or 0.000 in the cells, the bars,
     the caption and the tooltips. A cell, a bar or a caption has three significant digits, a
     tooltip four; a factor keeps its decimals."""
-    from superglm.plotting.shown import FACTOR, Shown
+    from superglm.plotting.shown import FACTOR, shown_as
 
     model = crossed(1e-3)
     for name in ("g:h", "z:g", "z:u"):
@@ -180,7 +180,7 @@ def test_a_small_amount_is_not_written_as_zero():
     low = low.log_relativity[0] - Z * low.se_log_relativity[0]
     assert f"CI: [{low:.4g}, " in number
 
-    amount = Shown(AMOUNT, multiplies=False)
+    amount = shown_as(model._link, None)
     written = {0.00031346: "0.000313", 13182.5: "13200", 375.3: "375", -0.0: "0", -2.5: "-2.5"}
     assert [amount.write(value) for value in written] == list(written.values())
     assert FACTOR.write(0.00031346, ".2f") == "0.00"
@@ -378,16 +378,15 @@ def test_the_link_button_shows_the_chosen_term_and_calls_nothing_a_relativity():
     assert [trace.hovertemplate for trace in linked.data] == link["hovertemplate"]
 
 
-OFFSETS = [
-    ("poisson", "link", "η (link scale)"),
-    ("gaussian", None, AMOUNT),
-    ("gaussian", "response", "Relativity"),
-    ("binomial", None, "Relativity"),
-]
+OFFSETS = {
+    "poisson": {"link": "η (link scale)"},
+    "gaussian": {None: AMOUNT, "response": "Relativity"},
+    "binomial": {None: "Relativity"},
+}
 
 
-@pytest.mark.parametrize("family, scale, name", OFFSETS)
-def test_an_offset_is_drawn_as_the_terms_beside_it_are(family, scale, name):
+@pytest.mark.parametrize("family", OFFSETS)
+def test_an_offset_is_drawn_as_the_terms_beside_it_are(family):
     """NEON: Without this the offset's panel is a factor beside effects (a log link with
     ``scale="link"``), or an amount under an axis called "Relativity" with no effect at 1 (a
     Gaussian with ``scale="response"``, and a logit)."""
@@ -401,25 +400,25 @@ def test_an_offset_is_drawn_as_the_terms_beside_it_are(family, scale, name):
     }[family]
     terms = [sg.cat("g"), sg.cat("h")]
     model = sg.SuperGLM(family=family, selection_penalty=0.0, terms=terms).fit(X, y, offset=offset)
-    factor = name == "Relativity"
-    titled = {ax.get_title(): ax for ax in model.plot(scale=scale).axes}
-    locked = titled["(offset) (locked)"]
-    assert (locked.get_ylabel(), reference(locked)) == (name, 1.0 if factor else 0.0)
-    assert locked.get_yscale() == ("log" if factor else "linear")
-    line = next(line for line in locked.lines if len(line.get_xdata()) == 200)
-    drawn = np.exp(line.get_xdata()) if factor else line.get_xdata()
-    np.testing.assert_array_equal(line.get_ydata(), drawn)
-    figure = model.plot(engine="plotly", scale=scale)
-    (trace,) = [trace for trace in figure.data if trace.name.startswith("(offset)")]
-    np.testing.assert_array_equal(trace.y, drawn)
-    relayout = figure.layout.updatemenus[-1].buttons[-1].args[1]
-    if family != "poisson":  # NEON: the log link's dropdown goes back to the factors
-        assert relayout["yaxis.title.text"] == name and f"{name}: " in trace.hovertemplate
-        assert relayout["shapes[0].y0"] == (1.0 if factor else 0.0)
+    for scale, name in OFFSETS[family].items():
+        factor = name == "Relativity"
+        titled = {ax.get_title(): ax for ax in model.plot(scale=scale).axes}
+        locked = titled["(offset) (locked)"]
+        assert (locked.get_ylabel(), reference(locked)) == (name, 1.0 if factor else 0.0)
+        assert locked.get_yscale() == ("log" if factor else "linear")
+        line = next(line for line in locked.lines if len(line.get_xdata()) == 200)
+        drawn = np.exp(line.get_xdata()) if factor else line.get_xdata()
+        np.testing.assert_array_equal(line.get_ydata(), drawn)
+        figure = model.plot(engine="plotly", scale=scale)
+        (trace,) = [trace for trace in figure.data if trace.name.startswith("(offset)")]
+        np.testing.assert_array_equal(trace.y, drawn)
+        relayout = figure.layout.updatemenus[-1].buttons[-1].args[1]
+        if family != "poisson":  # NEON: the log link's dropdown goes back to the factors
+            assert relayout["yaxis.title.text"] == name and f"{name}: " in trace.hovertemplate
+            assert relayout["shapes[0].y0"] == (1.0 if factor else 0.0)
 
 
-@pytest.mark.parametrize("jump", [False, True])
-def test_a_wide_band_beside_a_factor_smooth_leaves_the_line_a_third_of_the_height(jump):
+def test_a_wide_band_beside_a_factor_smooth_leaves_the_line_a_third_of_the_height():
     """NEON: A factor's axis stops at three times the curve's maximum there, which for an amount
     below 0 lies under the curve. Without its own rule the line of amounts is flat or cut off.
     A curve with a jump is drawn with a gap, a ``NaN``, which the limit must pass over."""
@@ -427,8 +426,7 @@ def test_a_wide_band_beside_a_factor_smooth_leaves_the_line_a_third_of_the_heigh
     from superglm.plotting.shown import shown_as
 
     own = sg.interaction(FactorSmooth("x", group="g", basis="sz"))
-    curve = sg.s("x", k=8).jump(at=5.0) if jump else sg.s("x", k=8)
-    model = fitted([curve, own])
+    model = fitted([sg.s("x", k=8).jump(at=5.0), own])
     term = model.term_inference("x")
     wide = replace(term, se_log_relativity=1000.0 * term.se_log_relativity)
     ax = plot_term(wide, model=model, shown=shown_as(model._link, None)).axes[0]

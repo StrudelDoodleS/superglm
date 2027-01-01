@@ -60,7 +60,7 @@ def _locked_selection(model, terms, n_points, multiplies=None):
     """
     from superglm.plotting.offset_panel import locked_panels
 
-    panels = locked_panels(model, n_points, multiplies=multiplies)
+    panels = locked_panels(model, n_points, multiplies)
     if not panels:
         return terms, []
     if terms is TERMS_UNSET or (

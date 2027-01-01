@@ -112,9 +112,7 @@ def _mark_blank(ax, ti: TermInference, interval: str | None, place: float, shown
     ax.set_ylim(mark.axis)
 
 
-def _plot_spline_panel(
-    ax, ti: TermInference, interval: str | None, show_knots: bool, model=None, shown: Shown = FACTOR
-):
+def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool, model, shown):
     """Render a spline/polynomial relativity panel."""
     ti = parted_at_jumps(ti)
     x = ti.x

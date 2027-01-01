@@ -162,10 +162,10 @@ def plot_interaction(
             )
 
     shown = shown_as(model._link, scale)
-    weight = None if sample_weight is None else density_weight
     # NEON: the exponential of an amount above 709 overflows, and no panel of amounts draws it
     with np.errstate(over=None if shown.multiplies else "ignore"):
         if isinstance(ispec, SplineNumeric):
+            weight = None if sample_weight is None else density_weight
             raw = slope_panel(model, name, n_points, with_ci, alpha, frame, weight, shown)
             raw = {"slope": raw}
         else:
@@ -659,7 +659,9 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
 
     z = np.zeros((len(levels1), len(levels2)))
     text = np.full_like(z, shown.write(shown.no_effect, ".3f"), dtype=object)
-    amount = f"{shown.name}: %{{z:{shown.hover}}}"
+    bar, cell = shown.name, f"{shown.name}: %{{z:{shown.hover}}}"
+    if shown.multiplies:
+        bar, cell = "Log-Relativity", "Log-relativity: %{z:.4f}<br>Relativity: %{text}"
     for key, log_rel in log_rels.items():
         i = levels1.index(key[0])
         j = levels2.index(key[1])
@@ -678,16 +680,9 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
             xgap=2,
             ygap=2,
             hovertemplate=(
-                f"{parent_names[0]}: %{{y}}<br>"
-                f"{parent_names[1]}: %{{x}}<br>"
-                + (
-                    "Log-relativity: %{z:.4f}<br>Relativity: %{text}"
-                    if shown.multiplies
-                    else amount
-                )
-                + "<extra></extra>"
+                f"{parent_names[0]}: %{{y}}<br>{parent_names[1]}: %{{x}}<br>{cell}<extra></extra>"
             ),
-            colorbar=dict(title="Log-Relativity" if shown.multiplies else shown.name),
+            colorbar=dict(title=bar),
         )
     )
     fig.update_layout(

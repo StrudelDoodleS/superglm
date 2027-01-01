@@ -243,9 +243,7 @@ def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> Locke
     )
 
 
-def locked_panels(
-    model, n_points: int = 200, *, multiplies: bool | None = None
-) -> list[LockedPanel]:
+def locked_panels(model, n_points: int = 200, multiplies: bool | None = None) -> list[LockedPanel]:
     """The model's locked panels in drawing order: held terms, then the offset last.
 
     NEON: A figure says by ``multiplies`` whether they read as factors or as the amounts they
