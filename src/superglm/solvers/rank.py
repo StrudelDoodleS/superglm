@@ -131,7 +131,10 @@ SHARED_RANK_POLICY = RankPolicy(
     # eigenvalue sits within row-sum rounding of its largest to the observation factor. Scalar
     # ``SuperGLM`` centred Grams and Hessians pass ``rows``, so a multiple lifted above the
     # cutoff by row sums is now dropped. Thresholds are unchanged.
-    version=6,
+    # Version 7. A data rank decided on the grey subspace names no representative and builds no
+    # solve basis (``_decisions_only``), and reads weak kept directions from the rows
+    # (``NULL_LEAK_FLOOR``).
+    version=7,
     factor_rcond=float(np.sqrt(_EPS)),
     gram_rcond=float(_EPS),
     certification_band=32.0,
@@ -3293,6 +3296,48 @@ def decompose_gram_if_authoritative(
 _GREY_FLOOR = 4.0
 _GREY_CEILING = 1e-4
 _GREY_GAP = 8.0
+# Eigenvalue-share floor passed to ``decompose_gram_deflated`` so weak kept directions are
+# read from the rows too. Above ``1e-6 * lambda_max``, Gram rounding (``u / 1e-6``) and the
+# corrected residual ``(e / w)^2`` (for Gram error ``e <= 1e-11 * lambda_max``) stay near
+# 1e-10 -- roughly a hundredth of ``factor_rcond``, the cutoff that blanks a standard error.
+NULL_LEAK_FLOOR = 1e-6
+
+
+def _decisions_only(
+    scale: NDArray,
+    active: NDArray,
+    sizes: NDArray,
+    null: NDArray,
+    policy: RankPolicy,
+    grey_subspace: Mapping[str, float],
+) -> RankDecomposition:
+    """Return the rank and estimability decisions; callers must not solve with the result.
+
+    ``sizes`` are the equilibrated factor's singular values off any deflated structural nulls,
+    largest first, and ``null`` spans its null space on the ``active`` columns, equilibrated.
+    No column is chosen to stand for an alias: ``active_columns`` keeps every non-zero column
+    and ``structural_aliases`` marks only the zero ones. ``log_pdet`` is NaN.
+    """
+    null = np.linalg.qr(null)[0]
+    width, cutoff = scale.size, policy.factor_rcond * sizes[0]
+    kept = sizes[sizes > cutoff] ** 2
+    return RankDecomposition(
+        policy_version=policy.version,
+        method="qr_svd",
+        column_scale=_freeze(scale),
+        active_columns=_freeze(active, dtype=int),
+        rank=kept.size,
+        pre_truncation_condition=float(sizes[0] / sizes[-1]) if sizes[-1] > 0.0 else math.inf,
+        cutoff=float(cutoff),
+        rank_truncated=kept.size < width,
+        used_svd_fallback=True,
+        resolution_limited=bool(np.any((sizes > 0.0) & (sizes <= cutoff))),
+        log_pdet=math.nan,
+        parameter_null_basis=_freeze(_null_basis(width, active, scale[active], null)),
+        structural_aliases=_freeze(scale == 0.0, dtype=bool),
+        retained_values=_freeze(kept),
+        grey_subspace=dict(grey_subspace),
+    )
 
 
 def decompose_gram_deflated(
@@ -3304,6 +3349,7 @@ def decompose_gram_deflated(
     policy: RankPolicy = SHARED_RANK_POLICY,
     spectrum: dict | None = None,
     floor: float = 0.0,
+    solves: bool = False,
 ) -> tuple[RankDecomposition | None, dict[str, float]]:
     """The factor-route decision from the formed Gram plus one pass over the rows on its grey subspace.
 
@@ -3335,13 +3381,11 @@ def decompose_gram_deflated(
     shift, the certificate checked here; the directions above the split clear
     it by construction.  ``E`` is bounded with its own rounding, ``gamma_m
     sqrt(n_a) ||B||_F`` (``project`` counts ``m``), scaled up where the
-    projection added a column's centre after its product.  The decomposition is then
-    :func:`decompose_factor` of the surrogate factor ``[Lambda1^(1/2) V1' +
-    Lambda1^(-1/2) E V2'; R2 V2'] D``, so the representatives, the null basis
-    and every other field follow the factor route's own rules.  It is block
-    upper triangular in ``V`` coordinates, ``diag(Lambda1^(1/2), R2) [[I,
-    K], [0, I]]`` with ``K = Lambda1^(-1) E``: its null vectors are ``V2 n -
-    V1 K n`` (``R2 n = 0``), the first-order invariant subspace of the full
+    projection added a column's centre after its product.  The block-upper-triangular
+    surrogate ``[Lambda1^(1/2) V1' + Lambda1^(-1/2) E V2'; R2 V2'] D`` equals
+    ``diag(Lambda1^(1/2), R2) [[I, K], [0, I]]`` in ``V`` coordinates with
+    ``K = Lambda1^(-1) E``: its null vectors are ``V2 n - V1 K n`` (``R2 n = 0``),
+    the first-order invariant subspace of the full
     matrix (Stewart, *SIAM Rev.* 15, 1973; Stewart & Sun, *Matrix
     Perturbation Theory*, 1990, ch. V), not ``V2 n``, which misses the
     exact null by up to ``||E|| / gap`` (Davis & Kahan, *SIAM J. Numer.
@@ -3367,10 +3411,12 @@ def decompose_gram_deflated(
     units in the last place of each entry, inside the formation bound the
     error ``e`` below already carries.
 
-    An eigenvector with eigenvalue ``w`` kept above the split can rotate the
-    null basis by order ``u * lambda_max / w``; setting ``floor`` pulls every
-    direction below ``floor * lambda_max`` into the grey subspace (and assembles
-    the surrogate SVD from the split blocks instead of running a dense SVD).
+    ``floor`` pulls every direction below ``floor * lambda_max`` into the grey
+    subspace, so that it cannot leak Gram rounding into the null basis
+    (``NULL_LEAK_FLOOR``).  The result holds the decisions only
+    (:func:`_decisions_only`) unless ``solves``, which sends the surrogate to
+    :func:`decompose_factor` for a solve basis and representatives and
+    requires ``structural=()``.
     ``project`` may return ``None`` when the caller's route does not apply.
 
     Returns ``(None, info)`` whenever the certificate fails (no split, no gap,
@@ -3537,31 +3583,29 @@ def decompose_gram_deflated(
     )
     if not (nearest > shift and residual * residual < cut_low):
         return None, info
-    # The structural nulls are the surrogate's missing rows: zero there.
+    info["certified"] = 1.0
+    above, turn = vectors[:, split:], coupling / values[split:, None]
+    _, low, right = np.linalg.svd(factor)
+    if not solves:
+        sizes = np.r_[np.sqrt(values[split:][::-1]), low]
+        alias = right[low <= policy.factor_rcond * sizes[0]].T
+        null = np.hstack((structural_null, grey @ alias - above @ (turn @ alias)))
+        return _decisions_only(scale, active, sizes, null, policy, info), info
+    # ``decompose_factor`` reads the surrogate's column norms.
     root = np.sqrt(values[split:])[:, None]
     surrogate = np.zeros((values.size, gram.shape[0]))
     surrogate[:, active] = (
-        np.vstack(
-            (
-                root * vectors[:, split:].T + (coupling / root) @ grey.T,
-                factor @ grey.T,
-            )
-        )
-        * d[None, :]
+        np.vstack((root * above.T + (coupling / root) @ grey.T, factor @ grey.T)) * d[None, :]
     )
-    info["certified"] = 1.0
-    svd = None
-    if floor:
-        # Assemble the surrogate's right singular vectors from the split blocks without a
-        # dense SVD: V1 + V2 K' and V2 - V1 K are orthogonal and unit-norm to O(||K||^2),
-        # with S_eq (V2 - V1 K) = [0; R2], so R2's SVD rotates the grey block (no left vectors).
-        above, turn = vectors[:, split:], coupling / values[split:, None]
-        _, low, right = np.linalg.svd(factor)
-        turned = np.hstack((above + grey @ turn.T, (grey - above @ turn) @ right.T))
-        sizes = np.r_[np.sqrt(values[split:]), low]
-        order = np.argsort(-sizes)
-        svd = None, sizes[order], turned[:, order].T
-    decomposition = decompose_factor(surrogate, policy=policy, svd=svd)
+    # Assemble the surrogate's right singular vectors from the split blocks without a
+    # dense SVD: V1 + V2 K' and V2 - V1 K are orthogonal and unit-norm to O(||K||^2),
+    # with S_eq (V2 - V1 K) = [0; R2], so R2's SVD rotates the grey block (no left vectors).
+    turned = np.hstack((above + grey @ turn.T, (grey - above @ turn) @ right.T))
+    sizes = np.r_[np.sqrt(values[split:]), low]
+    order = np.argsort(-sizes)
+    decomposition = decompose_factor(
+        surrogate, policy=policy, svd=(None, sizes[order], turned[:, order].T)
+    )
     return replace(decomposition, grey_subspace=dict(info)), info
 
 
@@ -3576,7 +3620,7 @@ def decide_data_rank(
     certify: bool = False,
     policy: RankPolicy = SHARED_RANK_POLICY,
 ) -> RankDecomposition:
-    """The published data-subspace rank, at the factor route's resolution, without a full row factor when it can.
+    """Return the published data-subspace rank at factor resolution, avoiding a full row QR.
 
     ``gram`` is a fit's centred data Gram ``X_c'WX_c``, already formed,
     ``factor_decomposition`` returns :func:`decompose_factor` of the
@@ -3584,11 +3628,10 @@ def decide_data_rank(
     p^2)``), and ``project`` the grey-subspace pass that
     :func:`decompose_gram_deflated` reads.  The order is the Gram when it
     certifies itself (:func:`decompose_gram_if_authoritative`), then the
-    grey-subspace certificate, then the full factor, which runs only when that
-    certificate fails.  ``certify`` skips the grey-subspace certificate, so a
-    Gram that cannot certify itself goes straight to the full factor: a caller
-    that already holds it (an unpenalized fit, whose Hessian is this Gram)
-    pays nothing for it.
+    grey-subspace certificate, then the full factor when that certificate
+    fails.  The grey-subspace route returns decisions only, so callers that
+    solve with the result (an unpenalised fit, whose Hessian is this Gram)
+    must set ``certify``, which skips it.
     """
     spectrum: dict = {}
     decomposition = decompose_gram_if_authoritative(
@@ -3608,6 +3651,7 @@ def decide_data_rank(
             structural=structural() if structural else (),
             policy=policy,
             spectrum=spectrum,
+            floor=NULL_LEAK_FLOOR,
         )
         if deflated is not None:
             return deflated

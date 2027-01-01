@@ -1,6 +1,6 @@
 """The published data rank without a TSQR of every row: the Gram, then its grey subspace.
 
-The data rank (``RankInfo.data``: rank, representatives, estimability flags)
+The data rank (``RankInfo.data``: rank, null space, estimability flags)
 is decided at the factor route's resolution.  The Gram decides it when it can
 certify itself; otherwise ``rank.decompose_gram_deflated`` factors only the
 rows projected onto the Gram's grey subspace (``n x k``) and certifies the
@@ -29,11 +29,12 @@ from superglm.features.spline import Spline
 
 
 def _assert_same_decisions(left, right):
-    """Rank, representatives, structural aliases and every estimability flag equal."""
+    """Rank, equilibrated null space and every estimability flag equal."""
     assert left.rank == right.rank
-    np.testing.assert_array_equal(left.active_columns, right.active_columns)
-    np.testing.assert_array_equal(left.structural_aliases, right.structural_aliases)
     np.testing.assert_array_equal(left.coefficient_estimable(), right.coefficient_estimable())
+    one, other = (np.linalg.qr(d.null_basis() * d.column_scale[:, None])[0] for d in (left, right))
+    sines = one - other @ (other.T @ one)
+    assert np.linalg.norm(sines) <= 0.01 * rank.SHARED_RANK_POLICY.factor_rcond
 
 
 def _assert_same_bits(left, right):
@@ -155,6 +156,23 @@ def test_default_decides_the_data_rank_without_a_row_factor(kind, row_factor_pas
     _assert_same_decisions(data, reference)
 
 
+@pytest.mark.parametrize("kind", PENALIZED_NULLS)
+def test_a_penalised_fit_chooses_no_column_for_its_data_rank(kind, monkeypatch):
+    """The data rank says which effects are estimable; no column is picked to stand for an alias.
+
+    The choice updates a whole matrix for each tied direction, and nothing reads it on a
+    penalised fit. Before, the same fit chose once for its data rank.
+    """
+    chosen = []
+    choose = rank._conditioned_representatives
+    monkeypatch.setattr(
+        rank, "_conditioned_representatives", lambda *a, **k: chosen.append(1) or choose(*a, **k)
+    )
+    data = _fit(kind, full_factor=False).result.rank_info.data
+    assert data.grey_subspace["certified"] == 1.0 and data.rank < data.width
+    assert chosen == []
+
+
 @pytest.mark.parametrize("kind", sorted(FIXTURES))
 def test_the_route_moves_no_fitted_value(kind):
     """The data rank is decided after the solve: coefficients, EDF and Hessian are the same bits."""
@@ -262,15 +280,15 @@ def test_a_failed_certificate_keeps_the_full_factor(monkeypatch, row_factor_pass
     _assert_same_bits(data, rank.decompose_factor(row_factor_passes[0]))
 
 
-def _coupled_gram(grey_ratio=None, coupling=3e-12, n=40, seed=0):
+def _coupled_gram(grey_ratio=None, coupling=3e-12, n=40, seed=0, split=1e-6, lift=0.0):
     """Rows ``A`` with one exact alias, columns 4 and 5, and a Gram coupled across the split.
 
-    ``A`` has squared singular values ``1, 0.8, 0.6, 0.5`` and ``1e-6`` (the
-    split, ``w``), or ``1e-6`` and a grey value placed at ``grey_ratio`` of
+    ``A`` has squared singular values ``1, 0.8, 0.6, 0.5`` and ``split`` (its
+    vector ``w``), or ``1e-6`` and a grey value placed at ``grey_ratio`` of
     the largest after Jacobi scaling, and ``0`` on ``y = (e4 - e5) /
-    sqrt(2)``.  The Gram is ``A'A + c (w y' + y w')``: a formation error
-    within its bound (``rows`` below), which turns the Gram's null vector
-    towards ``w`` by about ``c / 1e-6``, on columns 0 to 3.  ``project`` is
+    sqrt(2)``.  The Gram is ``A'A + c (w y' + y w') + lift w w'``: a formation
+    error within its bound (``rows`` below), which turns the Gram's null vector
+    towards ``w`` by about ``c / split``, on columns 0 to 3.  ``project`` is
     the exact rows' product.
     """
     rng = np.random.default_rng(seed)
@@ -279,7 +297,7 @@ def _coupled_gram(grey_ratio=None, coupling=3e-12, n=40, seed=0):
     vectors = np.linalg.qr(np.column_stack((y, rng.normal(size=(6, 5)))))[0]
     vectors[:, 0] = y
     left = np.linalg.qr(rng.normal(size=(n, 6)))[0]
-    squared = np.array([0.0, 1e-6, 0.5, 0.6, 0.8, 1.0])
+    squared = np.array([0.0, split, 0.5, 0.6, 0.8, 1.0])
     if grey_ratio is not None:
         squared = np.array([0.0, grey_ratio, 1e-6, 0.6, 0.8, 1.0])
     for _ in range(4 if grey_ratio is not None else 1):
@@ -289,7 +307,7 @@ def _coupled_gram(grey_ratio=None, coupling=3e-12, n=40, seed=0):
             values = np.linalg.svd(A / np.linalg.norm(A, axis=0), compute_uv=False) ** 2
             squared[1] *= grey_ratio / (values[-2] / values[0])
     w = vectors[:, 2 if grey_ratio is not None else 1]
-    gram = A.T @ A + coupling * (np.outer(w, y) + np.outer(y, w))
+    gram = A.T @ A + coupling * (np.outer(w, y) + np.outer(y, w)) + lift * np.outer(w, w)
 
     def project(basis):
         B = A @ basis
@@ -299,14 +317,13 @@ def _coupled_gram(grey_ratio=None, coupling=3e-12, n=40, seed=0):
 
 
 def test_the_published_null_basis_is_the_rows_not_the_grams():
-    """The surrogate publishes the full factor's estimability flags under a coupled Gram.
+    """The grey-subspace route publishes the full factor's estimability flags under a coupled Gram.
 
     The Gram's null vector carries ``3e-6`` of ``w`` on the estimable
-    columns 0 to 3; a surrogate whose null space is the Gram's grey
-    eigenvectors flags every coefficient not estimable, though
-    its rank certificate passes.  The first-order correction ``V2 n - V1
-    Lambda1^-1 E n`` takes that component out with the coupling ``E`` the
-    projection already formed.
+    columns 0 to 3; taking the null space from the Gram's grey eigenvectors
+    flags every coefficient not estimable, though its rank certificate passes.
+    The first-order correction ``V2 n - V1 Lambda1^-1 E n`` takes that
+    component out with the coupling ``E`` the projection already formed.
     """
     A, gram, project = _coupled_gram()
     deflated, info = rank.decompose_gram_deflated(gram, project, rows=10**6)
@@ -409,6 +426,27 @@ def test_every_uncertain_direction_structural_reads_no_row(bound):
     assert deflated is not None and deflated.grey_subspace["k"] == 0.0
     _assert_same_decisions(deflated, rank.decompose_factor(A))
     assert deflated.rank == 5
+
+
+def test_a_weak_kept_direction_does_not_leak_into_the_null_space():
+    """Read a weak kept direction below ``NULL_LEAK_FLOOR`` from the rows, not the Gram.
+
+    The Gram is out by ``3e-11`` in ``w``'s eigenvalue (``1e-9``) and by ``1e-13`` in its
+    coupling with the alias. Dividing by that perturbed eigenvalue in the first-order
+    correction leaves about ``1e-4 * 0.03`` of ``w`` in the null vector (~200 times
+    ``factor_rcond``): before ``floor=NULL_LEAK_FLOOR``, the certificate passed and flagged
+    every coefficient non-estimable, where the rows determine columns 0 to 3.
+    """
+    A, gram, project = _coupled_gram(coupling=1e-13, split=1e-9, lift=3e-11)
+    decided = rank.decide_data_rank(
+        gram,
+        lambda: pytest.fail("ran the full factor"),
+        project=project,
+        rows=10**5,
+        psd_by_construction=True,
+    )
+    _assert_same_decisions(decided, rank.decompose_factor(A))
+    np.testing.assert_array_equal(decided.coefficient_estimable(), [True] * 4 + [False] * 2)
 
 
 def test_the_grams_eigenpairs_are_read_not_recomputed(monkeypatch):
@@ -552,7 +590,7 @@ def test_a_near_structural_null_stays_with_its_coupling():
     orthonormal columns, unit weights): the rows' one null is ``(-1, 1,
     2e-7, -2e-7, 0)``, so the full factor flags columns 2 and 3 not
     estimable, 9 tolerances clear.  The first block's ``2e-14`` null passed
-    the support's ``n_s eps`` cut; deflated, it left the surrogate's null
+    the support's ``n_s eps`` cut; deflated, it left the published null
     exactly on columns 0 and 1 and flagged 2 and 3 estimable.  Its residual
     is about 18 times its own rounding, so it stays in the Gram and the grey
     block resolves the pair.  Mutation check: deflating every candidate
@@ -665,7 +703,8 @@ def test_unpenalized_fits_keep_the_data_rank_on_the_full_factor(monkeypatch):
     """Unpenalized, ``metrics()`` and the rebuilt state certify the data rank on the full factor.
 
     There the data rank is pseudo-inverted for the published standard errors,
-    so the grey surrogate must not stand in for it.  The near-collinear pair
+    so the grey-subspace route (which builds no solve basis) must not stand
+    in for it.  The near-collinear pair
     alone (``selection_penalty=0``) is the regime: its Gram cannot certify
     itself, yet the grey-subspace certificate would pass, so ``certify=``
     is the only thing that keeps the full factor.
