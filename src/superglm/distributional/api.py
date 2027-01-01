@@ -2285,10 +2285,9 @@ class SuperLSS:
         """NEON: Warn if ``y`` is the fit's response but the fit's weights are not given."""
         rows = self._require_fitted().fit_state.retained_rows
         if sample_weight is None and rows is not None:
-            weights, n = rows.likelihood_weights, len(y)
-            used = weights.provenance.dropped_count or np.any(weights.values != 1.0)
-            if used and n == weights.provenance.original_count:
-                given = unvalidated_response(y, family=self.family, n_rows=n)
+            weights, fit = rows.likelihood_weights, rows.likelihood_weights.provenance
+            if len(y) == fit.original_count and (fit.dropped_count or not fit.all_unit):
+                given = unvalidated_response(y, family=self.family, n_rows=len(y))
                 if np.array_equal(given[weights.input_positions], rows.response):
                     warn_left_out("sample_weight")
 

@@ -80,9 +80,8 @@ def without_rows(model) -> tuple[str, str]:
     return "retain_fit_state=False", "refit with retain_fit_state=True"
 
 
-def _left_out(model, X, y, sample_weight, offset) -> tuple[dict[str, Any], bool]:
-    """NEON: Return what the fit was given and this call is not, by name, and whether ``X`` and
-    ``y`` are the rows of the fit, in their order.
+def _left_out(model, sample_weight, offset) -> dict[str, Any]:
+    """NEON: Return what the fit was given and this call is not, by name.
 
     Each comes with the fit's own values, None once the fit has released them.
     """
@@ -92,10 +91,8 @@ def _left_out(model, X, y, sample_weight, offset) -> tuple[dict[str, Any], bool]
         used = getattr(model, "_fit_used_weights", False), getattr(model, "_fit_used_offset", False)
     else:
         used = np.any(np.asarray(weights) != 1.0), shift is not None and np.any(shift)
-    for name, was, given in zip([*own], used, (sample_weight, offset), strict=True):
-        if given is not None or not was:
-            del own[name]
-    return own, bool(own) and _are_its_rows(model, X, y)
+    asked = zip(own.items(), used, (sample_weight, offset), strict=True)
+    return {name: values for (name, values), was, given in asked if was and given is None}
 
 
 def _are_its_rows(model, X, y) -> bool:
@@ -104,13 +101,13 @@ def _are_its_rows(model, X, y) -> bool:
     Once the editor has scored it on other rows, those are its rows.
     """
     fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
-    if held is not None and not _same_numeric_vector(y, held.y_snapshot):
-        return False
     at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
-    if fitted is None and held is None:
-        return True  # NEON: A model saved by an early release records no rows to compare with.
+    if held is None:  # NEON: A model saved by an early release may record no rows at all.
+        return fitted is None or fitted.matches_rows(X, y, **at)
+    if not _same_numeric_vector(y, held.y_snapshot):
+        return False
     return (fitted is not None and fitted.matches_rows(X, y, **at)) or (
-        held is not None and held.matches_retained_values(X, y, **at)
+        held.matches_retained_values(X, y, **at)
     )
 
 
@@ -120,7 +117,8 @@ def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, st
 
     The fit lends its own while it holds them, to its own rows in their order.
     """
-    left_out, own = _left_out(model, X, y, sample_weight, offset)
+    left_out = _left_out(model, sample_weight, offset)
+    own = left_out and _are_its_rows(model, X, y)
     lent = {name: values for name, values in left_out.items() if own and values is not None}
     missing = " and ".join(name for name in left_out if name not in lent)
     return lent.get("sample_weight", sample_weight), lent.get("offset", offset), missing
@@ -128,8 +126,8 @@ def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, st
 
 def warn_if_left_out(model, X, y, sample_weight, offset) -> None:
     """NEON: Warn if ``X`` and ``y`` are the rows of the fit, read without its weights or its offset."""
-    left_out, own = _left_out(model, X, y, sample_weight, offset)
-    if own:
+    left_out = _left_out(model, sample_weight, offset)
+    if left_out and _are_its_rows(model, X, y):
         warn_left_out(" and ".join(left_out))
 
 
