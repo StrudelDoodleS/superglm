@@ -1001,7 +1001,6 @@ def apply_separation_policy(
     findings: Sequence[SeparatedTerm],
     policy: SeparationPolicy,
     *,
-    stacklevel: int,
     formatter: Callable[[list[SeparatedTerm]], str] = format_separation_message,
 ) -> None:
     """Warn, refuse, or ignore separation findings as on the scalar path.
@@ -1017,7 +1016,7 @@ def apply_separation_policy(
     if policy == "error":
         levels = any(finding.kind in ("levels", "cells") for finding in findings)
         raise SeparationError(message, levels=levels)
-    warnings.warn(message, SeparationWarning, stacklevel=stacklevel)
+    warn_caller(message, SeparationWarning)
 
 
 def name_levels_of_ones(
@@ -1034,14 +1033,14 @@ def name_levels_of_ones(
     found = _scan_design_cells(design, frame, y - 1.0, above, intercept=predictor.intercept)
     named = "; ".join(f"'{predictor.name}:{f.term}' {_format_labels(f.labels)}" for f in found)
     message = (
-        "NEON: No count is above 1 in these levels, cells or values, so the mean of the count law "
-        f"has no finite estimate there and runs towards 0: {named}. A count above zero is then "
-        "always 1, and the chance of a zero is estimated as usual. To get an estimate, group each "
-        "with a similar level or fit the term as a RandomEffect; where one is the reference level, "
-        "choose another reference, or the effects of the other levels have no estimate either. Set "
-        "separation='warn' to fit with a warning, or 'error' to refuse."
+        "NEON: No count is above 1 in these levels, cells or values, so the data give the mean of "
+        f"the count law no finite estimate there: {named}. Unless a fit-time rule holds it, it runs "
+        "towards 0 and a count above zero is then always 1; the chance of a zero is estimated as "
+        "usual. To get an estimate, group each with a similar level or fit the term as a RandomEffect; "
+        "where one is the reference level, choose another, or the effects of the other levels have no "
+        "estimate either. Set separation='warn' to fit with a warning, or 'error' to refuse."
     )
-    apply_separation_policy(found, policy, stacklevel=5, formatter=lambda _: message)
+    apply_separation_policy(found, policy, formatter=lambda _: message)
 
 
 __all__ = [

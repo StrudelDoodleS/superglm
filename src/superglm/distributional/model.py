@@ -1507,7 +1507,7 @@ def _fit_once(
             classes=class_predictors(family),
         )
         if separation_policy == "error":
-            apply_separation_policy(separation_findings, separation_policy, stacklevel=4)
+            apply_separation_policy(separation_findings, separation_policy)
         if 0 in getattr(family, "run_to", ()):  # NEON: A count hurdle's own mean.
             name_levels_of_ones(
                 compiled[0], retained_frame, retained_y, resolved_weights.values, separation_policy
@@ -1522,7 +1522,6 @@ def _fit_once(
                 recession=censored_recession(family, bound_rows, [p.link for p in compiled]),
             ),
             separation_policy,
-            stacklevel=4,
             formatter=format_censored_separation_message,
         )
     given_weights, left_out = resolved_weights.values, rows_left_out(compiled)

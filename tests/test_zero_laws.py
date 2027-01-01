@@ -525,8 +525,9 @@ def test_separation_says_what_a_level_of_ones_does(term):
 
     with pytest.raises(sg.SeparationError, match=f"'mean:{term}'"):
         fitted("error")
-    with pytest.warns(sg.SeparationWarning, match=f"'mean:{term}'"):
+    with pytest.warns(sg.SeparationWarning, match=f"'mean:{term}'") as told:
         assert fitted("warn").result_.converged
+    assert told[0].filename == __file__
     assert not said_by(lambda: fitted("ignore"))[1]
 
 
