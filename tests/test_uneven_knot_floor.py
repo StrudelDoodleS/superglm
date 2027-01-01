@@ -64,6 +64,19 @@ def test_clusters_withhold_errors_of_a_flat_curve_beside_a_money_curve():
 
 
 @pytest.mark.pins_behaviour
+def test_a_third_order_curve_keeps_the_limit_for_the_whole_fit():
+    """Pin the standard floor when a skewed order-2 curve joins an uneven order-3 curve,
+    so its clustered standard errors stay finite."""
+    X, wave, rng = _money()
+    X["z"] = rng.lognormal(0.0, 2.5, len(X))
+    y = wave + np.sin(1.5 * np.log(X["z"] + 1e-3)) + rng.normal(0.0, 0.5, len(X))
+    curves = {**_curve(m=3), "z": Spline(k=12, knot_strategy="quantile")}
+    model = SuperGLM(family="gaussian", features=curves, cluster="label").fit_reml(X, y)
+    assert model._reml_result.lambda_box == LambdaBox()
+    assert np.all(np.isfinite(model.term_inference("x").se_log_relativity))
+
+
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("knots", [{"k": 5, "knot_strategy": "quantile"}, {"knots": [5.0]}])
 def test_a_constant_column_has_no_knot_widths_to_compare(knots):
     """Pin that a B-spline on a constant column fits cleanly with the standard floor."""

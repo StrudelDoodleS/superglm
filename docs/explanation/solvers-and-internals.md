@@ -851,13 +851,14 @@ falls below $10^{10}$, since it acts as the working infinity for a term that
 should be smoothed away. When a smoothing parameter finishes on a bound and
 the gradient presses against it, the fit warns and names the term.
 
-When a `SuperGLM` fit includes an uneven-knot curve with an integrated-derivative
-penalty of order at most two (`cr`, `bs` or `cr_cardinal`), the search box floor
-is divided by the fit's largest knot-stiffness factor
-$(\bar h / h)^{2m - 1}$, rounded to a power of two. That keeps the floor on the
-scale of $\lambda \mathbf{S}$, while default uniform knots, difference-penalty
-splines (`ps` and `ns`) and penalties above order two keep $10^{-6}$ times the
-information unit.
+When a `SuperGLM` fit includes an uneven-knot curve with an
+integrated-derivative penalty of order at most two (`cr`, `bs` or
+`cr_cardinal`), the search box floor is divided by the fit's largest
+knot-stiffness factor $(\bar h / h)^{2m - 1}$, rounded to a power of two. That
+keeps the floor on the scale of $\lambda \mathbf{S}$. Uniform knots and
+difference penalties (`ps`, `ns`) do not lower the floor, and any uneven
+derivative-penalty curve above order two keeps $10^{-6}$ times the information
+unit for the whole fit.
 
 ### 13.1 Direct REML (Newton)
 
