@@ -59,7 +59,6 @@ from superglm.solvers.rank import (
     decompose_gram,
     decompose_gram_if_authoritative,
     diagonal_of_square,
-    influence_diagonals,
     penalized_rank_certified,
     selected_group_name_set,
 )
@@ -294,7 +293,8 @@ def _legacy_active_state(model, solver, W: NDArray):
     Returns the influence as a zero-argument callable (or ``None`` when no column is active)
     because most callers do not read it.
     """
-    from superglm.solvers.centered_system import centered_penalty_factor, grouped_weighted_factor
+    from superglm.solvers.centered_system import grouped_weighted_factor
+    from superglm.solvers.irls_direct import _feature_edf
 
     design, active_groups, centered, coefficient_rank, profile_rank, data_rank = _legacy_rank_state(
         model, solver, W
@@ -332,15 +332,13 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
-        lambda sharp=False: influence_diagonals(
+        partial(
+            _feature_edf,
+            centered,
             profile_rank,
-            centered.data_gram,
-            centered.penalty,
-            design.n,
-            lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
-            partial(centered_penalty_factor, centered),
+            partial(grouped_weighted_factor, design, W, center=centre, center_lo=centre_lo),
             inverse=profile_inverse,
-            sharp=sharp,
+            n=design.n,
         ),
         data_rank,
     )
