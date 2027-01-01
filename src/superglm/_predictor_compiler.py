@@ -502,6 +502,22 @@ class _Build:
         return [live & ~((y == limits[end]) | (y != y)) for end in self.response_ends] or [live]
 
     @cached_property
+    def stops(self) -> list[tuple[str, NDArray[np.bool_]]]:
+        """NEON: Return the rows that keep a level from running off, with the way it runs without them.
+
+        The way is ``"zero"`` for down and ``"one"`` for up, as a level runs whose responses are all
+        0 or all 1. A zero-probability predictor also runs down where no response is 0.
+        """
+        from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
+
+        up = (*UPPER_BOUNDARIES, *(["zero"] if self.parameter in RISE_ON_ZEROS else []))
+        ways = ["one" if end in up else "zero" for end in self.response_ends] or ["zero"]
+        stops = list(zip(ways, self.informative, strict=True))
+        if self.parameter in ("zero", "extra_zero"):
+            stops.append(("zero", (self.sample_weight > 0.0) & ~self.informative[0]))
+        return stops
+
+    @cached_property
     def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
         """Return ``(cover, seen)`` for claimless-stretch detection, or ``None`` when unavailable.
 
@@ -512,10 +528,7 @@ class _Build:
             return None
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
-        seen = [each * at_end for at_end in self.informative]
-        # An all-positive stretch is also uninformative for a zero-probability predictor.
-        if self.parameter in ("zero", "extra_zero"):
-            seen.append(each * ((cover > 0.0) & ~self.informative[0]))
+        seen = [each * rows for _, rows in self.stops]
         if (offset := self.separation_offset) is not None:
             cover = cover * np.exp(offset - np.max(offset))
         return np.where(y == y, cover, 0.0), seen
@@ -800,7 +813,7 @@ def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
         if stretches := claimless_stretches(axis[live], cover[here][live], seen):
             on = off_stretches(axis, stretches)
             left_out = int(np.count_nonzero(~on & live))
-    known = [at_end[here][on] for at_end in build.informative]
+    known = [rows[here][on] for _, rows in build.stops]
     row = _average_row(spec, x[on], None if weight is None else weight[on], known)
     return {"row": row, "claimless": stretches, "left_out": left_out}
 
@@ -950,9 +963,9 @@ def _exact_build(build: _Build, assembly: _Assembly, term: _MainEffect):
     if build_method is _CATEGORICAL_BUILD:
         # The scan reads the build's codes; any other build() leaves the scan
         # to code its column itself.
-        informative = build.informative if takes_blanks(spec) else ()
+        stops = build.stops if takes_blanks(spec) else ()
         result, row_codes = cast(Categorical, spec)._build_with_codes(
-            x_col, sample_weight=weight, feature_name=name, informative=informative
+            x_col, sample_weight=weight, feature_name=name, stops=stops
         )
         # Held until the scan, across every other term's build:
         # one byte a row for the usual few levels, not eight.

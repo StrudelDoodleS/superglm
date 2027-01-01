@@ -197,6 +197,51 @@ def test_a_level_without_a_claim_is_left_out_of_the_average(separation, cap, cou
     assert np.log(fitted.predict(X[X.region.isna()])[0]) == pytest.approx(mean, abs=1e-12)
 
 
+def blank_beside(fitted, X, parameter, levels):
+    """Return a blank region's ``parameter`` on its link, and the mean over rows of ``levels``."""
+    link = warned(lambda: fitted.predict_link(X))[0][parameter].to_numpy()
+    return link[X.region.isna()][0], link[X.region.isin(list(levels))].mean()
+
+
+@pytest.mark.parametrize(
+    "family, part", [(sg.Hurdle(sg.PoissonLS()), "zero"), (sg.ZIP(), "extra_zero")]
+)
+def test_a_level_without_zeros_is_left_out_of_a_blanks_zero_probability(family, part):
+    """NEON: Counts that are all above 0 drive a level's zero part down without end.
+
+    Counting that level lowers the hurdle's probability for a blank from 0.42 to 0.33.
+    """
+    X, _, _ = book()
+    rng = np.random.default_rng(3)
+    zero = (rng.random(len(X)) < 0.4) & (X.region != "D").to_numpy()
+    y = np.where(zero, 0.0, 1.0 + rng.poisson(2.0, len(X)))
+    own = getattr(family, part)(sg.cat("region", base="A", missing="average"))
+    fitted = warned(lambda: sg.SuperLSS(family, family.mean(), own).fit(X, y))[0]
+    blank, others = blank_beside(fitted, X, part, "ABC")
+    assert blank == pytest.approx(others, abs=1e-9)
+
+
+@pytest.mark.parametrize("bounds, counted", [((0.5, None), "ABC"), ((None, 2.0), "ABCD")])
+@pytest.mark.parametrize("parameter", ["dispersion", "mean"])
+def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):
+    """NEON: Zeros drive a Tweedie dispersion up, and rows censored from above drive a mean up.
+
+    A floor does not stop such a level, so a blank's average leaves it out; a ceiling does.
+    """
+    X, _, _ = book()
+    gone, rng = (X.region == "D").to_numpy(), np.random.default_rng(3)
+    y = rng.gamma(2.0, 0.5, len(X))
+    term = sg.cat("region", base="A", missing="average", constraint=sg.Constraint.fit.cap(*bounds))
+    if parameter == "mean":
+        lss, more = sg.SuperLSS(sg.GammaLS(), mean=[term]), {"censored": gone}
+    else:
+        lss, more = sg.SuperLSS(sg.TweedieLSS(), dispersion=[term]), {}
+        y = np.where(gone | (rng.random(len(X)) < 0.4), 0.0, y)
+    fitted = warned(lambda: lss.fit(X, y, **more))[0]
+    blank, others = blank_beside(fitted, X, parameter, counted)
+    assert blank == pytest.approx(others, abs=1e-9)
+
+
 @pytest.mark.parametrize("base", ["A", "D"])
 def test_a_level_without_a_claim_is_held_in_a_search_beside_an_average_too(base):
     """Under ``fit_reml``, a zero-response level beside ``missing="average"`` receives a level hold.

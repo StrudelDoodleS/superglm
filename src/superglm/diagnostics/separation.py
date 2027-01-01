@@ -504,6 +504,8 @@ def _level_codes(
 #: The response on each boundary a curve rises to: a right-censored one is read as infinite
 #: (``distributional.separation.curve_scan``).
 UPPER_BOUNDARIES = {"one": 1.0, "right-censored": np.inf}
+#: NEON: The parameters that responses of 0 drive up; they drive every other one down, or nowhere.
+RISE_ON_ZEROS = ("dispersion", "zero", "extra_zero", "zero_level")
 
 
 def _separated_flags(
