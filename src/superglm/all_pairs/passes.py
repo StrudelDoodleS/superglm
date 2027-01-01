@@ -50,8 +50,6 @@ class Threads:
 
     def each(self, job: Callable, items) -> list:
         """``[job(item), ...]``, the items started in order, inside :meth:`pool`."""
-        if self.count == 1:  # a product has 60 of these sections, each 30 us in the pool's hands
-            return [job(item) for item in items]
         return pooled_for(job, list(items), 0, long_items=True)
 
     def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int | None = None) -> list:
