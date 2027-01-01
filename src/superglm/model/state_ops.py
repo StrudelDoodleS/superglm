@@ -351,8 +351,9 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
     """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
 
     Both ``group_edf`` and ``slope_edf`` read only the free design, omitting any REML level-hold
-    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, or
-    a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
+    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, a
+    block-solved fit exceeds ``_WIDEST_EXPANDED`` columns, or re-formed working weights leave
+    ``effective_df - slope_edf`` further than the two rounding errors from a whole number.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
     if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
@@ -366,6 +367,12 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
         if influence is None:
             return None
         edf, _, total, rounding = influence(sharp=True)
+    # Re-formed working weights can differ from the fit's near a zero mean (as in identity-link
+    # Poisson on zero counts). Beyond these slopes, the fit counts only whole numbers (intercept,
+    # held levels), so reject a remainder above the two rounding errors to keep the fit's count.
+    beyond = model.result.effective_df - total
+    if abs(beyond - np.rint(beyond)) > model.result.edf_rounding + rounding:
+        return None
     return {group.name: float(np.sum(edf[group.sl])) for group in groups}, total, rounding
 
 

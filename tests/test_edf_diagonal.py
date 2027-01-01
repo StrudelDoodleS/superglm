@@ -909,6 +909,44 @@ def test_a_sliver_above_the_rounding_the_count_carries_keeps_its_aicc(ridge):
     assert metrics.aicc == pytest.approx(metrics.aic + 24.0 * 2.0**49, rel=1e-9)
 
 
+def test_a_timestamp_beside_a_random_effect_keeps_its_aicc():
+    """Check that a Unix timestamp beside a block-solved random effect keeps its AICc.
+
+    Across three seeds, a balanced Gaussian ``fit_reml`` pairs a 60-level ``RandomEffect``
+    (three readings per device, fixed smoothing penalty ``3.0``, on the ``structured`` backend)
+    with an integer ``time`` column in seconds, fitted unshifted and shifted by a Unix epoch
+    (1,767,225,600). The reference is the balanced closed form
+    ``2 + (levels - 2) / 2 + share / (1 + share)`` for ``effective_df`` within ``rel=1e-10``
+    (``share`` being the within-device share of ``time``'s variance), together with the
+    unshifted fit's finite ``aicc`` within ``rel=1e-9`` and ``edf_rounding`` within ``rel=1e-3``.
+
+    Mutation: measuring ``edf_rounding`` on raw column sizes in ``_structured.py`` inflates
+    rounding to about 750 on 148 spare rows, making ``aicc`` infinite and failing this test.
+    """
+    levels, each = 60, 3
+    device = np.repeat(np.arange(levels), each)
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        time = rng.integers(0, 60, device.size).astype(float)
+        y = rng.normal(size=levels)[device] + 0.05 * time + rng.normal(size=device.size)
+        within = time - np.repeat(time.reshape(-1, each).mean(axis=1), each)
+        share = (within @ within) / np.sum((time - time.mean()) ** 2)
+        counted = 2.0 + 0.5 * (levels - 2) + share / (1.0 + share)
+        aicc, rounding = [], []
+        for epoch in (0.0, 1_767_225_600.0):
+            X = pd.DataFrame({"device": device.astype(str), "time": time + epoch})
+            effect = RandomEffect(lambda_policy=LambdaPolicy.fixed(float(each)))
+            terms = {"time": Numeric(), "device": effect}
+            model = SuperGLM(family="gaussian", features=terms).fit_reml(X, y)
+            assert model.result.direct_backend == "structured"
+            assert model.result.effective_df == pytest.approx(counted, rel=1e-10)
+            aicc.append(model.metrics(X, y).aicc)
+            rounding.append(model.result.edf_rounding)
+        assert np.isfinite(aicc[0])
+        assert aicc[1] == pytest.approx(aicc[0], rel=1e-9)
+        assert rounding[1] == pytest.approx(rounding[0], rel=1e-3)
+
+
 @pytest.mark.parametrize("tiny", [False, True], ids=["whole count", "a sliver"])
 def test_a_fit_solved_in_blocks_carries_its_rounding(monkeypatch, tiny):
     """Check that block-solved (structured) fits carry EDF rounding and expand small slivers.
@@ -955,11 +993,11 @@ def test_a_fit_solved_in_blocks_measures_its_error_as_a_dense_one_does():
     A 400-row Gaussian ``fit_reml`` pairs two fixed-penalty ``RandomEffect`` terms (60 levels
     at lambda 50 and 6 levels at lambda 200) on the ``structured`` backend, placing level
     penalties on the large block and a border penalty on the small one. The reference is
-    ``solve_rounding`` on ``diag((X_c' X_c + S)^-1)`` paired with ``diag(X' X + S)`` from the
+    ``solve_rounding`` on ``diag((X_c' X_c + S)^-1)`` paired with ``diag(X_c' X_c + S)`` from the
     dense design, matching ``edf_rounding`` within ``rel=1e-6``.
 
-    Mutation: leaving the level penalties or the border penalty out of
-    ``compact_operator_diagonal`` fails this test.
+    Mutation: taking raw column sizes or omitting the smoothing penalty in ``_structured.py``, or
+    leaving the level or border penalties out of ``compact_operator_diagonal``, fails this test.
     """
     from superglm.solvers.rank import solve_rounding
 
@@ -976,7 +1014,7 @@ def test_a_fit_solved_in_blocks_measures_its_error_as_a_dense_one_does():
     penalty = np.concatenate([np.full(g.size, effects[g.feature_name]) for g in model._groups])
     centred = rows - rows.mean(axis=0)
     spread = np.diag(np.linalg.inv(centred.T @ centred + np.diag(penalty)))
-    inflation = float(spread @ (np.sum(rows**2, axis=0) + penalty))
+    inflation = float(spread @ (np.sum(centred**2, axis=0) + penalty))
     expected = solve_rounding(inflation, rows.shape[1], 400)
     assert model.result.edf_rounding == pytest.approx(expected, rel=1e-6, abs=0)
 
@@ -1035,15 +1073,17 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
     ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)``. Checks full-data ``metrics()`` (zero
     row reads), four-row ``metrics()`` (one row read and closed-form AICc within ``rel=1e-6``),
     direct ``counted_parameters`` calls at spare rooms ``1e7 * own``, ``1e5 * own`` and
-    ``-1e5 * own`` (``False``, ``True``, ``True``), a released design (``_dm = None``) falling
-    back to ``effective_df``, and a ``GroupLasso(lambda1=1e9)`` fit with all slopes zero
-    returning ``None`` from ``edf_from_rows``.
+    ``-1e5 * own`` (``False``, ``True``, ``True``), working weights a millionth of the fit's
+    making the second reading refuse so ``fit`` stays ``effective_df``, a released design
+    (``_dm = None``) falling back to ``effective_df``, and a ``GroupLasso(lambda1=1e9)`` fit with
+    all slopes zero returning ``None`` from ``edf_from_rows``.
 
     Mutation: always reading the rows, never reading them, raising ``_AICC_PRECISION`` to
-    ``1e-4``, or omitting the released-design or no-active-slopes guard in ``edf_from_rows``
-    fails this test.
+    ``1e-4``, or omitting the whole-number check, released-design guard or no-active-slopes guard
+    in ``edf_from_rows`` fails this test.
     """
     from superglm.inference import information
+    from superglm.model import state_ops
 
     asked = []
 
@@ -1070,6 +1110,11 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
         asked.clear()
         counted_parameters(model, taken + spare)
         assert bool(asked) == again
+    # working weights a millionth of the fit's make edf_from_rows refuse, keeping effective_df
+    with monkeypatch.context() as patched:
+        rescaled = state_ops._solver_space_working_weights(model) * 1e-6
+        patched.setattr(state_ops, "_solver_space_working_weights", lambda model: rescaled)
+        assert counted_parameters(model, 4).fit == model.result.effective_df
     asked.clear()
     # without its design the model keeps the total the fit read
     model._dm = None
