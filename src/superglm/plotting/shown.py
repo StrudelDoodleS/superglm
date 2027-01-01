@@ -74,6 +74,8 @@ def shown_term(ti: TermInference, shown: Shown) -> TermInference:
     ``se_log_relativity`` so large effects are not distorted by exponentiation
     overflow or clipping.
     """
+    if shown.multiplies and ti.kind == "numeric":
+        return ti  # Its interval is not clipped: a column in small units has a large slope.
     if shown.multiplies:  # Clip factors to [exp(-500), exp(500)], matching CI limits.
         ends = _safe_exp(-np.inf), _safe_exp(np.inf)
         return replace(ti, relativity=np.clip(cast(Any, ti.relativity), *ends))

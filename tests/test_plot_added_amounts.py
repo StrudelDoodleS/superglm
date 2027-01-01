@@ -316,6 +316,24 @@ def test_amounts_in_the_thousands_are_drawn_without_an_overflow():
     np.testing.assert_array_equal(explorer.data[0].y, factors)
 
 
+@pytest.mark.pins_behaviour
+def test_a_number_in_small_units_keeps_its_factor():
+    """Pin a slope above 500 per unit, as a column that runs from 0 to 0.002 has.
+
+    Cut at ``exp(500)`` like the other terms, a mean that triples over the column would be drawn
+    as 2.7 times, outside its own interval.
+    """
+    X = pd.DataFrame({"x": np.tile([0.0, 0.0, 0.002, 0.002], 200), "g": ["a", "b"] * 400})
+    model = sg.SuperGLM(family="poisson", selection_penalty=0, terms=["x", sg.cat("g")])
+    model.fit(X, np.tile([1.0, 3.0, 5.0, 7.0], 200))
+    wanted = np.log(3) / 0.002
+    line = next(one for one in model.plot("x").axes[0].lines if one.get_label() == "Relativity")
+    bar = next(one for one in model.plot(engine="plotly").data if one.legendgroup == "x:line")
+    drawn = np.log([line.get_ydata()[0], bar.y[0]])
+    np.testing.assert_allclose(drawn, wanted, rtol=1e-6)
+    assert bar.error_y.arrayminus[0] > 0
+
+
 @pytest.mark.parametrize("term", ["x", "o"])
 def test_a_blank_level_stands_at_the_amount_it_adds(term):
     """Pin blank-row markers and intervals on an identity link to additive amounts in both engines.
