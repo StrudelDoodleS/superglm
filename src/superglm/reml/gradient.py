@@ -63,18 +63,11 @@ def _dense_derivative_products(
             products.append(block)
             continue
 
+        product = np.zeros(factor.shape)
+        product[:, columns] = block
         extra = dH_extra.get(i)
-        if extra is None:
-            product = np.zeros(factor.shape)
-            product[:, columns] = block
-        else:
-            if not isinstance(extra, np.ndarray):
-                raise TypeError("Dense Hessian correction requires a dense matrix.")
-            product = factor.solve(extra)
-            if type(factor) is not DenseHessianFactor:
-                # A custom solve can return a view or reuse its output buffer.
-                product = product.copy()
-            product[:, columns] += block
+        if extra is not None:
+            product += factor.solve(extra)
         products.append(product)
     return products
 
