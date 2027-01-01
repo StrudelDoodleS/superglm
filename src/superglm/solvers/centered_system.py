@@ -42,7 +42,6 @@ from superglm.group_matrix import (
     DesignMatrix,
     DiscretizedSCOPGroupMatrix,
     DiscretizedSSPGroupMatrix,
-    FactorSmoothGroupMatrix,
     SparseGroupMatrix,
     SparseSSPGroupMatrix,
     SupportCompressedSplineCategoricalGroupMatrix,
@@ -1646,7 +1645,7 @@ def _bounded_transpose_products(
             target[:] = np.asarray(gm.M.T.dot(weighted))
         else:
             assert weighted is not None
-            reader = formed.get(gm, gm) if type(gm) is FactorSmoothGroupMatrix else gm
+            reader = formed.get(gm, gm)
             for column in range(rows.shape[1]):
                 target[:, column] = reader.rmatvec(np.ascontiguousarray(weighted[:, column]))
 
