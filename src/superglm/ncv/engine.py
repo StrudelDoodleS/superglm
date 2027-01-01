@@ -216,8 +216,12 @@ rows ``l''`` and ``l'''`` come from ``fit_reml``'s observed geometry at the fitt
 (:func:`_observed_mode`).  With the expected Hessian the step would not be Newton's, and its
 error would shrink with a neighbourhood's influence and not with the square of it.
 
-- The solver often steps with the expected curvature there, and its error shrinks by a constant
-  share a step.  The inner fits run to a closer aim for that reason (:data:`OBSERVED_AIM`).
+- Where the solver steps with the expected curvature its error shrinks by a constant share a
+  step.  The inner fits run to a closer aim there (:data:`OBSERVED_AIM`).
+- A binomial row under a logit, probit or cloglog link is scored from the likelihood in the
+  unclipped predictor, and the inner fits solve those rows (:func:`solver_arguments`).
+  Solved at the working clip, a row past it has a zero slope in the fit and not in the loss,
+  and the criterion's gradient is wrong.
 - ``l''`` can be negative in a row (a Gaussian with a log link where ``y > 2 mu``).  With ``S``
   the signs of ``W`` the neighbourhood-sized system is ``I - S |W|^(1/2) B |W|^(1/2)``, which is
   not symmetric and has the eigenvalues of ``H^-1 H_a``.  A stack solves it by elimination
@@ -278,6 +282,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve, cholesky, get_lapack_funcs, solve_triangular
 
+from superglm._family_link import pair_of
 from superglm._roundoff import EPS, gamma
 from superglm.distributions import Distribution
 from superglm.group_matrix import DesignMatrix
@@ -305,6 +310,7 @@ from superglm.solvers.centered_system import (
     penalty_factor,
     weighted_mean_pair,
 )
+from superglm.solvers.clip_rows import ClipRows, note_held_against
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start, linear_predictor
 from superglm.solvers.pirls import PIRLSResult
@@ -337,12 +343,13 @@ is an infeasible trial: a limit on cost, not a tolerance.
 """
 
 OBSERVED_AIM = 0.01
-"""NEON: the share of :func:`ncv_mode_aim` that the inner fits of the other families and links run to.
+"""NEON: the share of the aim that an inner fit runs to where the solver steps with the expected curvature.
 
-Their solver often steps with the expected curvature, and then ends just inside its aim where
-Newton's method ends far inside it.  That left the criterion 1e-10 of itself out, as much as a
-search's last gains: 8 of 100 simulated searches of a Gaussian with a log link stopped short at
-the aim itself, and none at a hundredth of it, for a fifth more solver steps.
+Such a solve ends just inside its aim where Newton's method ends far inside it.  That left the
+criterion 1e-10 of itself out, as much as a search's last gains: 8 of 100 simulated searches of
+a Gaussian with a log link stopped short at the aim itself, and none at a hundredth of it, for
+a fifth more solver steps.  Newton's method gains nothing from it, and a level without events
+is pushed so far out that the inverse Hessian no longer resolves its rows.
 """
 
 RESOLVED = 64.0
@@ -599,8 +606,9 @@ def build_problem(
     weights = np.asarray(weights, dtype=np.float64)
     bar = ncv_mode_bar() if mode_bar is None else float(mode_bar)
     aim = min(ncv_mode_aim() if mode_aim is None else float(mode_aim), bar)
-    loss = row_loss(distribution, link)
-    if isinstance(loss, ObservedRowLoss):
+    pair = pair_of(distribution, link)
+    newton = pair.observed_rows_concave and pair.constant_fisher_weight is None
+    if not (pair.fisher_equals_observed or newton):
         aim = max(OBSERVED_AIM * aim, 100.0 * EPS)
     return NCVProblem(
         dm=dm,
@@ -615,7 +623,7 @@ def build_problem(
         names=tuple(component.name for component in estimated),
         blocks=tuple(_penalty_block(dm, groups, penalties, component) for component in estimated),
         fixed_lambdas=held,
-        loss=loss,
+        loss=row_loss(distribution, link),
         active=weights > 0.0,
         mode_aim=aim,
         mode_bar=bar,
@@ -797,15 +805,18 @@ def solve_mode(
     return fit
 
 
-def _solve(
-    problem: NCVProblem,
-    lambdas: dict[str, float],
-    start: dict[str, Any],
-    bar: float,
-    work: WorkCounts,
-) -> ModeFit:
-    cache: dict[str, Any] = {}
-    solved = fit_irls_direct(
+def solver_arguments(
+    problem: NCVProblem, lambdas: dict[str, float], start: dict[str, Any], bar: float
+) -> dict[str, Any]:
+    """NEON: what ``fit_irls_direct`` is given for an inner fit and for the fit that is published.
+
+    A binomial pair with tail rows solves the likelihood's rows from its first iteration, as
+    its loss reads them.
+    """
+    clip = ClipRows()
+    if problem.loss.tails:
+        note_held_against(clip)
+    return dict(
         X=problem.dm,
         y=problem.y,
         weights=problem.weights,
@@ -819,14 +830,28 @@ def _solve(
         tol=problem.pirls_tol,
         convergence="mode_score",
         _mode_bar=bar,
+        _retain_reml_decomposition=True,
+        _clip_rows=clip,
+        weight_semantics=problem.weight_semantics,
+        **start,
+    )
+
+
+def _solve(
+    problem: NCVProblem,
+    lambdas: dict[str, float],
+    start: dict[str, Any],
+    bar: float,
+    work: WorkCounts,
+) -> ModeFit:
+    cache: dict[str, Any] = {}
+    solved = fit_irls_direct(
+        **solver_arguments(problem, lambdas, start, bar),
         return_xtwx=True,
         cache_out=cache,
         compute_rank_info=False,
         _compensate_centred_intercept=False,
-        _retain_reml_decomposition=True,
         separation="record",
-        weight_semantics=problem.weight_semantics,
-        **start,
     )
     work.inner_solves += 1
     work.pirls_iterations += int(solved[0].n_iter)
@@ -838,7 +863,7 @@ class HeldOutPairs:
     """One entry per scored (neighbourhood, row) pair, in neighbourhood order.
 
     A row scored by several neighbourhoods has an entry for each.  ``predictor`` is the held-out
-    linear predictor with its offset, ``mean`` its mean as ``predict`` reports one, ``deviance``
+    linear predictor with its offset, ``mean`` NEON: the mean it was scored at, ``deviance``
     the weighted unit deviance there (zero on a row of zero weight).
     """
 
@@ -1009,9 +1034,9 @@ def _coordinates(fit: ModeFit) -> _Identified | None:
 
 
 def _observed_mode(
-    problem: NCVProblem, fit: ModeFit
-) -> tuple[ModeFit, NDArray[np.float64], NDArray[np.float64]]:
-    """NEON: ``fit`` with the observed Hessian at its mode, and that Hessian's rows ``l''`` and ``l'''``.
+    problem: NCVProblem, fit: ModeFit, eta: NDArray[np.float64]
+) -> tuple[ModeFit, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """NEON: ``fit`` with the observed Hessian at its mode, and the rows ``l'``, ``l''`` and ``l'''`` there.
 
     The solver's own Hessian is the expected one for a link that is not canonical; this one is
     ``fit_reml``'s (``build_observed_reml_geometry``).  A mode where it is indefinite is no
@@ -1049,7 +1074,10 @@ def _observed_mode(
         centre_hi=geometry.centre_pair[0],
         centre_lo=geometry.centre_pair[1],
     )
-    return observed, geometry.weights, geometry.weight_derivative
+    score, on = np.zeros(problem.n), problem.active
+    slope = problem.loss.slope(problem.y[on], eta[on], problem.loss.mean(eta[on]))
+    score[on] = problem.weights[on] * slope
+    return observed, score, geometry.weights, geometry.weight_derivative
 
 
 def _evaluate(
@@ -1144,9 +1172,10 @@ class _Trial:
         rank-deficient fit, in which every row, solve and sum of the trial is taken.
         """
         eta = linear_predictor(problem.dm, fit.result, problem.offset)
-        score, curvature, third = problem.loss.derivatives(problem.y, problem.weights, eta)
         if isinstance(problem.loss, ObservedRowLoss):
-            fit, curvature, third = _observed_mode(problem, fit)
+            fit, score, curvature, third = _observed_mode(problem, fit, eta)
+        else:
+            score, curvature, third = problem.loss.derivatives(problem.y, problem.weights, eta)
         coords = _coordinates(fit)
         scored = np.diff(nb.score_ptr) if nb.score_ptr is not None else nb.sizes()
         pair_ptr = np.concatenate(([0], np.cumsum(scored))).astype(np.intp)
@@ -1922,7 +1951,7 @@ def _lean_stack(
 ) -> list[_Stack]:
     """Stacks of single rows whose leverages the design's tables gave (:meth:`_Trial.lean`).
 
-    A row whose margin ``1 - W h`` clears the level the inverse resolves by ``W`` times
+    A row whose margin ``1 - W h`` clears the level the inverse resolves by ``|W|`` times
     the tables' bound, and by the margin's own rounding, clears it on its dense row too: it
     is solved together, as :func:`_stack` would solve it.  Every other row's leverage is
     read from its dense row, as :func:`_stack` reads it, and decided there: one whose margin
@@ -1934,7 +1963,8 @@ def _lean_stack(
     at = rows[:, 0]
     curvature = trial.curvature[at]
     leverage = held[at]
-    clear = 1.0 - curvature * leverage - (curvature * bound + 2.0 * EPS) > trial.unresolved
+    known = np.abs(curvature) * bound + 2.0 * EPS
+    clear = 1.0 - curvature * leverage - known > trial.unresolved
     stacks = []
     if not clear.all():
         doubt = np.flatnonzero(~clear)

@@ -21,7 +21,8 @@ from the observed Hessian of ``fit_reml`` (``reml.observed_geometry``); see
 
 A row of zero weight is an exact zero in each and its response is never read.  The mean of a
 predictor is the one ``predict`` reports: the inverse link of the stabilised predictor, clipped to
-the family's range (``links.stabilize_eta``, ``distributions.clip_mu``).
+the family's range (``links.stabilize_eta``, ``distributions.clip_mu``).  NEON: for the other
+pairs it is the link's own, unclipped, at which their rows are scored.
 
 **Rows without dense blocks.**  :class:`CentredRows` serves ``Z v``, ``Z' v``, ``Z' W Z``,
 ``z' M z`` and the leverages ``z' H^-1 z`` through the design's stored form, as the solver's own
@@ -41,15 +42,10 @@ from superglm._family_link import pair_of, working_mean
 from superglm._group_matrix._lookup_tables import lookup_plan, table_leverages, table_row_bound
 from superglm._parallel import resolve_max_memory
 from superglm._roundoff import gamma
-from superglm.distributions import (
-    _VARIANCE_FLOOR,
-    Distribution,
-    Gaussian,
-    Poisson,
-    mean_domain,
-)
+from superglm.distributions import _VARIANCE_FLOOR, Binomial, Distribution, Gaussian, Poisson
 from superglm.group_matrix import DesignMatrix
 from superglm.links import IdentityLink, Link, LogLink, stabilize_eta
+from superglm.reml import observed_geometry
 from superglm.solvers.centered_system import build_centered_system
 from superglm.solvers.clip_rows import tail_deviance, tail_rows
 from superglm.solvers.mode_score import centred_matvec, dense_centred_rmatvec, dense_columns
@@ -251,7 +247,8 @@ class RowLoss:
 
     distribution: Distribution
     link: Link
-    log_mean: bool
+    log_mean: bool = False
+    tails: bool = False
 
     @property
     def has_third_derivative(self) -> bool:
@@ -267,19 +264,15 @@ class RowLoss:
         """The mean ``predict`` reports for the predictor ``eta``."""
         return working_mean(self.distribution, self.link, stabilize_eta(eta, self.link))
 
-    def off_scale(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
+    def off_scale(self, eta: NDArray, y: NDArray | None = None) -> NDArray[np.bool_]:
         """Rows whose reported mean is not the inverse link of ``eta``: not finite, or clipped."""
         return ~np.isfinite(eta) | (stabilize_eta(eta, self.link) != eta)
 
-    def _deviance(
-        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+    def _deviance(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         """The unit deviance of each row."""
         return self.distribution.deviance_unit(y, mu)
 
-    def _residual(
-        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+    def slope(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         """NEON: ``l'`` of each row at unit weight."""
         return (mu if self.log_mean else eta) - y
 
@@ -291,7 +284,7 @@ class RowLoss:
         curvature = np.zeros(len(eta), dtype=np.float64)
         on = w > 0.0
         mu = self.mean(eta[on])
-        score[on] = w[on] * self._residual(y[on], eta[on], mu)
+        score[on] = w[on] * self.slope(y[on], eta[on], mu)
         curvature[on] = w[on] * mu if self.log_mean else w[on]
         third = curvature.copy() if self.log_mean else np.zeros(len(eta), dtype=np.float64)
         return score, curvature, third
@@ -309,10 +302,10 @@ class RowLoss:
         deviance = np.zeros(len(eta), dtype=np.float64)
         slope = np.zeros(len(eta), dtype=np.float64)
         on = w > 0.0
-        if bool(np.any(self.off_scale(eta[on]))):
+        if bool(np.any(self.off_scale(eta[on], y[on]))):
             return mean, deviance, slope, False
         deviance[on] = w[on] * self._deviance(y[on], eta[on], mean[on])
-        slope[on] = 2.0 * w[on] * self._residual(y[on], eta[on], mean[on])
+        slope[on] = 2.0 * w[on] * self.slope(y[on], eta[on], mean[on])
         return mean, deviance, slope, True
 
 
@@ -326,68 +319,55 @@ class ObservedRowLoss(RowLoss):
     (``clip_rows.tail_rows``), finite and smooth at every predictor.
     """
 
-    log_mean: bool = False
-    tails: bool = False
+    has_third_derivative = True
+    quadratic = False
 
-    @property
-    def has_third_derivative(self) -> bool:
-        """NEON: always; ``l'''`` is zero for no pair but the Gaussian identity's."""
-        return True
+    def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
+        """NEON: the mean a row is scored at, the link's own; ``predict``'s where a row is off the scale."""
+        with np.errstate(all="ignore"):
+            return np.where(self.off_scale(eta), super().mean(eta), self.link.inverse(eta))
 
-    @property
-    def quadratic(self) -> bool:
-        """NEON: never; the weight is not the same at every fit."""
-        return False
-
-    def off_scale(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
+    def off_scale(self, eta: NDArray, y: NDArray | None = None) -> NDArray[np.bool_]:
         """NEON: rows outside the link's domain, or whose mean or variance the family has not got.
 
         The mean is the link's own, not the clipped one ``predict`` reports: a level whose
         responses are all zero runs past the log link's clip, and its loss is as good there.
-        Below the variance's floor the slope is no longer the loss's derivative.
+        Below the variance's floor the slope is no longer the loss's derivative.  A binomial
+        row clipped against its outcome ``y`` has no loss either: the solver ends a fit that
+        holds one.  One clipped with its outcome keeps it, which is 2e-7 a trial at most.
         """
         if self.tails:
             return ~np.isfinite(eta)
-        domain = mean_domain(self.distribution)
         outside = pair_of(self.distribution, self.link).link_domain_rows
         with np.errstate(all="ignore"):
             mean = self.link.inverse(eta)
-            lowest = 0.0 if domain.positive else -np.inf
-            inside = np.isfinite(mean) & (mean >= lowest) & (mean < domain.upper)
-            off = ~(inside & (self.distribution.variance(mean) >= _VARIANCE_FLOOR))
+            variance = self.distribution.variance(mean)
+            off = ~(np.isfinite(mean) & np.isfinite(variance) & (variance >= _VARIANCE_FLOOR))
+            if y is not None and isinstance(self.distribution, Binomial):
+                held = working_mean(self.distribution, self.link, eta)
+                off |= ((held > mean) & (y > 0.0)) | ((held < mean) & (y < 1.0))
         return off if outside is None else off | outside(eta)
 
-    def _deviance(
-        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+    def _deviance(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         if self.tails:
             return tail_deviance(self.link, y, eta, np.ones(len(y)))
-        with np.errstate(all="ignore"):
-            return self.distribution.deviance_unit(y, self.link.inverse(eta))
+        return super()._deviance(y, eta, mu)
 
-    def _residual(
-        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+    def slope(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         if self.tails:
             return -tail_rows(self.link, y, eta)[1]
         with np.errstate(all="ignore"):
-            mean = self.link.inverse(eta)
-            variance = np.maximum(self.distribution.variance(mean), _VARIANCE_FLOOR)
-            return (mean - y) * self.link.deriv_inverse(eta) / variance
+            variance = np.maximum(self.distribution.variance(mu), _VARIANCE_FLOOR)
+            return (mu - y) * self.link.deriv_inverse(eta) / variance
 
 
 def row_loss(distribution: Distribution, link: Link) -> RowLoss:
     """NEON: the row loss of a pair; refuses one whose observed curvature cannot be formed."""
-    from superglm.reml.observed_geometry import (
-        classify_reml_curvature,
-        validate_observed_derivative_capability,
-    )
-
     pair = (type(distribution), type(link))
     if pair == (Gaussian, IdentityLink):
         return RowLoss(distribution, link, log_mean=False)
     if pair == (Poisson, LogLink):
         return RowLoss(distribution, link, log_mean=True)
-    classify_reml_curvature(distribution, link)
-    validate_observed_derivative_capability(distribution, link, 1)
+    observed_geometry.classify_reml_curvature(distribution, link)
+    observed_geometry.validate_observed_derivative_capability(distribution, link, 1)
     return ObservedRowLoss(distribution, link, tails=pair_of(distribution, link).tail_rows)

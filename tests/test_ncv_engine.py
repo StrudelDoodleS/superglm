@@ -27,7 +27,7 @@ from superglm.distributions import Binomial, Gamma, NegativeBinomial, Tweedie, c
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
-from superglm.links import stabilize_eta
+from superglm.links import resolve_link, stabilize_eta
 from superglm.model.base import model_weight_semantics
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.ncv import engine, from_groups, from_neighbours, from_splitter, single_rows
@@ -40,6 +40,7 @@ from superglm.ncv.engine import (
     evaluate_fit,
     solve_mode,
 )
+from superglm.ncv.rows import row_loss
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start, linear_predictor
@@ -635,6 +636,56 @@ def test_every_pairs_gradient_matches_finite_differences(pair, form):
         alone = evaluate(c.problem, nb, rho, route=route)
         assert alone.value == pytest.approx(base.value, rel=1e-10)
         assert alone.gradient == pytest.approx(base.gradient, rel=1e-8)
+
+
+@pytest.mark.parametrize(("link", "n", "trials"), [("probit", 200, 500), ("cloglog", 500, 1)])
+def test_rows_past_the_working_clip_are_solved_as_they_are_scored(link, n, trials):
+    """NEON: a steep curve takes some rows past the clip, each with its own outcome.
+
+    Their loss is the likelihood's.  A fit that stopped at the clip on them was another fit's
+    mode, and the gradient there was up to 62% wrong, and once of the wrong sign.
+    """
+    rng, weights = np.random.default_rng(42), np.full(n, float(trials))
+    x = rng.uniform(0, 1, n)
+    signal = -2.0 + 8.5 * x if link == "probit" else 3.0 * np.sin(4 * x) + 1.0
+    y = rng.binomial(trials, resolve_link(link, Binomial()).inverse(signal)) / trials
+    frame, splitter = pd.DataFrame({"x": x}), KFold(5, shuffle=True, random_state=0)
+    spec = {"x": Spline(kind="ps", n_knots=8)}
+    model = SuperGLM(features=spec, family="binomial", link=link, selection_penalty=0)
+    model.fit(frame, y, sample_weight=weights)
+    problem = problem_of(model, y, weights, np.zeros(n))
+    nb, rho, h = from_splitter(splitter, frame, y), np.array([-4.0]), 0.03
+    base = evaluate(problem, nb, rho)
+    past = linear_predictor(problem.dm, base.fit.result, problem.offset)
+    mean = problem.link.inverse(past)
+    assert np.any(clip_mu(mean, Binomial()) != mean)
+    values = {
+        s: evaluate(problem, nb, rho + s * h, gradient=False).value for s in (-4, -2, -1, 1, 2, 4)
+    }
+    assert base.gradient[0] == pytest.approx(richardson(values, h)[0], rel=1e-5)
+
+
+@pytest.mark.parametrize("link", ["log", "sqrt", "identity", "inverse", "cauchit"])
+def test_a_trial_clipped_against_its_outcome_has_no_loss_where_a_link_has_no_tail_rows(link):
+    """NEON: a yes predicted at 1e-12 or 1e-16, and a no predicted there.
+
+    The deviance stops at 1e-15, so the yes had a slope of a loss that no longer moved.  The
+    no keeps its loss: it is next to nothing at any such mean, and a level without a yes sits
+    there in an ordinary table.
+    """
+    loss = row_loss(Binomial(), resolve_link(link, Binomial()))
+    for share in (1e-12, 1e-16):
+        eta = loss.link.link(np.array([share]))
+        if abs(eta[0]) < np.inf and loss.link.inverse(eta)[0] > 0.0:
+            assert not loss.scored(np.ones(1), np.ones(1), eta)[3]
+            assert link == "inverse" or loss.scored(np.zeros(1), np.ones(1), eta)[3]
+
+
+def test_a_mean_whose_variance_is_not_finite_has_no_loss():
+    """NEON: a Gamma mean of exp(360), whose square overflows; its slope was not a number."""
+    loss = row_loss(Gamma(), resolve_link("log", Gamma()))
+    assert not loss.scored(np.ones(1), np.ones(1), np.array([360.0]))[3]
+    assert loss.scored(np.ones(1), np.ones(1), np.array([100.0]))[3]
 
 
 @pytest.mark.parametrize("pair", list(PAIRS))

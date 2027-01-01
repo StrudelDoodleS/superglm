@@ -800,6 +800,11 @@ reducing the log-rate error in 4 and raising it in 3 (mean error moving from
   its smoothing parameter). A term at the ceiling is shrunk close to its
   unpenalised shape (a straight line for an ordinary spline; replace with a
   linear term if expected, or check the covariate).
+- NEON: **Negative binomial size on its bound (`NBThetaBoundWarning`)**: with
+  `NegativeBinomial("auto")`, the size `fit_reml` estimated ran to the end of its
+  range, as a rule because the counts vary no more than a Poisson's.
+  `diag["theta_converged"]` is then `False`, whatever `converged` says of the
+  smoothing and the coefficients. Use a Poisson family.
 - **Unknown key in `lambda2_init` (`UserWarning`)**: a name in `lambda2_init`
   matched no smoothing component or term and was ignored. Use the keys from
   `model.ncv_diagnostics()["lambdas"]` or term names.
@@ -835,10 +840,14 @@ to obtain the leave-out predictor on $d(k)$ (Wood, 2024).
   `fit_reml` first and held while the smoothing is searched, because a size that moved
   would change the deviance the smoothing is scored by.
 - NEON: A binomial row that stands for several trials is scored as its trials would be: the same
-  rows written out one trial a row, and held out together, give the same smoothing.
+  rows written out one trial a row, and held out together, give the same smoothing. The
+  criterion is larger by a constant where they are written out, and the search leaves that
+  constant out when it judges whether it has converged.
 - NEON: With an inverse or an identity link a held-out step can give a predictor with no mean.
   That smoothing then has no criterion and the search goes round it;
   `ncv_diagnostics()["infeasible_reasons"]` counts such trials as `clipped_prediction`.
+  A binomial model with a link other than logit, probit or cloglog counts a yes predicted
+  below 1e-7, or a no above 1 - 1e-7, in the same way.
 - The criterion is the summed weighted deviance over all scored pairs, and its
   gradient in $\log \lambda_j$ is computed analytically via one adjoint solve
   per neighbourhood regardless of how many smoothing parameters the model has.

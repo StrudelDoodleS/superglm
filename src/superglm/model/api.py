@@ -1825,6 +1825,10 @@ class SuperGLM:
               reason, or ``"score_stagnated"`` when fits of the search or the
               final fit stopped at the limit of floating-point accuracy for
               the data.
+            - NEON: ``"theta_converged"`` : bool or None. Whether the negative
+              binomial size this fit estimated settled inside its search range;
+              ``None`` where no size was estimated. It is no part of
+              ``"converged"``.
             - ``"heldout_available"`` : bool. Whether :meth:`ncv_heldout` and
               :meth:`ncv_heldout_groups` have results to read.
             - ``"heldout_failure"`` : str or None. Reason held-out results
@@ -1902,7 +1906,9 @@ class SuperGLM:
             - ``"weight"`` : observation weight.
             - ``"actual"`` : observed response ``y``.
             - ``"heldout"`` : mean predicted for the row with its neighbourhood
-              removed (offset included).
+              removed (offset included). NEON: The mean the row was scored at:
+              a share far in a tail is not clipped to the 1e-7 :meth:`predict`
+              stops at.
             - ``"fitted"`` : mean predicted by the full published fit (offset
               included).
             - ``"heldout_deviance"`` : weighted unit deviance evaluated at

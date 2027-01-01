@@ -31,6 +31,7 @@ from superglm.ncv.rows import CentredRows, augmented_rows, serves_compact
 from superglm.ncv.search import search
 from superglm.solvers.mode_score import dense_columns, linear_predictor
 from tests.test_ncv_engine import (
+    PAIRS,
     RHO,
     KeptRows,
     U,
@@ -38,6 +39,7 @@ from tests.test_ncv_engine import (
     case,
     deviance_slope,
     neighbourhoods,
+    pair_case,
     predictor_slack,
     problem_of,
     translated,
@@ -84,6 +86,35 @@ def condition(problem, nb, rho, fit):
 def searching(problem):
     """``problem`` with the inner-fit bars a search runs at, not the tests' tight one."""
     return rebuilt(problem, mode_bar=engine.ncv_mode_bar(), mode_aim=engine.ncv_mode_aim())
+
+
+def test_inner_fits_run_to_the_closer_aim_only_where_the_solver_is_not_newtons():
+    """NEON: Gamma with a log link is one of them: its constant weight keeps it on Fisher's steps.
+
+    A closer aim for the others pushed a level without events so far out that leaving out
+    single rows found no smoothing at all.
+    """
+    aims = {pair: searching(pair_case(pair).problem).mode_aim for pair in PAIRS}
+    closer = {pair for pair, aim in aims.items() if aim < engine.ncv_mode_aim()}
+    assert closer == {"gaussian log", "poisson sqrt", "gamma log", "tweedie sqrt", "nb sqrt"}
+
+
+def test_a_row_of_negative_curvature_in_doubt_is_read_from_its_dense_row():
+    """NEON: the tables' bound on a leverage is doubt whatever the sign of the row's curvature.
+
+    Taken with its sign, a wide bound on a row of negative curvature counted as certainty, and
+    the row was solved on a leverage nobody had checked.
+    """
+    problem = pair_case("nb sqrt").problem
+    nb, rows = single_rows(problem.n), np.arange(problem.n)
+    fit = solve_mode(problem, np.array([0.5]))
+    trial = engine._Trial.start(problem, nb, fit, False, False, engine.WorkCounts())
+    assert np.any(trial.curvature < 0.0)
+    wide = 10.0 / np.min(np.abs(trial.curvature))
+    held = np.zeros(problem.n)
+    stacks = engine._lean_stack(trial, (held, wide), rows, rows[:, None], rows[:, None])
+    assert trial.work.rows_read == problem.n
+    assert sorted(np.concatenate([stack.ks for stack in stacks])) == rows.tolist()
 
 
 def assert_same_evaluation(problem, got, want, kappa):

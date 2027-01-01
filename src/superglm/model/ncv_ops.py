@@ -45,7 +45,7 @@ weights' own units, as ``fit_reml`` does.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from numbers import Integral, Real
 from typing import Any
@@ -105,17 +105,20 @@ from superglm.ncv.engine import (
     DEFAULT_NCV_TOL,
     LeaveOutRankError,
     ModeFit,
+    NCVProblem,
     build_problem,
     evaluate_fit,
     first_bar,
     ncv_mode_aim,
     ncv_mode_bar,
+    solver_arguments,
     two_level,
 )
 from superglm.ncv.neighbourhoods import Neighbourhoods, build_neighbourhoods, unidentified_levels
 from superglm.ncv.result import NCVResult
 from superglm.ncv.rows import row_loss
 from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, search_smoothing
+from superglm.profiling.nb import warn_unsettled
 from superglm.reml.identified import SmoothingIdentificationWarning
 from superglm.reml.penalty_algebra import build_penalty_context
 from superglm.reml.result import _map_beta_between_bases, _map_centred_state_between_bases
@@ -421,7 +424,6 @@ def _fit_ncv_in_workspace(
         _hold_reml_size(model, reml)
     lambdas, estimated = initialize_component_lambdas(penalties, declared)
     fixed = {name: value for name, value in lambdas.items() if name not in estimated}
-    aim, bar = ncv_mode_aim(tol), ncv_mode_bar(tol)
 
     def problem_of(components):
         """The engine's problem on the model's current design: built anew, it holds no cache."""
@@ -436,8 +438,8 @@ def _fit_ncv_in_workspace(
             offset=offset,
             weight_semantics=model_weight_semantics(model),
             fixed_lambdas=fixed,
-            mode_bar=bar,
-            mode_aim=aim,
+            mode_bar=ncv_mode_bar(tol),
+            mode_aim=ncv_mode_aim(tol),
             pirls_tol=pirls_tol,
             max_pirls_iter=max_pirls_iter,
         )
@@ -465,6 +467,7 @@ def _fit_ncv_in_workspace(
     terminal, penalties = _publish(
         model,
         outcome,
+        problem_of,
         reml_groups=reml_groups,
         penalties=penalties,
         y=y,
@@ -474,10 +477,6 @@ def _fit_ncv_in_workspace(
         y_ref=y_ref,
         sample_weight_ref=sample_weight_ref,
         offset_ref=offset_ref,
-        aim=aim,
-        bar=bar,
-        pirls_tol=pirls_tol,
-        max_pirls_iter=max_pirls_iter,
         published=published,
     )
     result = _evaluate_published(model, outcome.result, problem_of(penalties), nb, terminal)
@@ -536,12 +535,16 @@ def _hold_reml_size(model, reml) -> None:
     """NEON: give ``model`` the negative binomial size ``reml`` estimated, held for the whole search.
 
     A size that moved with the smoothing would change the loss the smoothing is scored by.
+    What ``fit_reml`` warned of the size is passed on, and its interval is the likelihood's at
+    the published means.
     """
     size = reml._nb_profile_result
+    warn_unsettled(size)
     model.family = model._distribution = NegativeBinomial(theta=size.theta_hat)
     model._nb_profile_result = replace(
         size,
         _refits=None,
+        _half_leverage=0.0,  # NEON: fit_reml's determinant term, which this criterion has not
         _caution=(
             f"NEON: theta_hat={size.theta_hat:g} is the size fit_reml estimated, which fit_ncv "
             "holds, and not the optimum at the published mean; the theta interval is inverted "
@@ -576,6 +579,7 @@ def _reml_start(model, reml, penalties, start) -> dict[str, float]:
 def _publish(
     model,
     outcome: SearchOutcome,
+    problem_of: Callable[[list], NCVProblem],
     *,
     reml_groups,
     penalties,
@@ -586,22 +590,17 @@ def _publish(
     y_ref,
     sample_weight_ref,
     offset_ref,
-    aim: float,
-    bar: float,
-    pirls_tol: float,
-    max_pirls_iter: int,
     published: bool,
 ) -> tuple[ModeFit, list]:
     """Fit the model at the search's smoothing and publish that fit as ``fit`` publishes one.
 
     The design is rebuilt in the basis the smoothing gives, as a ``fit`` declared with that
-    smoothing builds it, and solved on the model's configured route from the search's last
-    usable coefficients.  The solve follows the inner fit's two-level rule
-    (``engine.two_level``): to ``aim``, or at once to the bar the search's fit ran to; then
-    from where it stopped to ``bar``; then, unless it stagnated at the limit of float64, to
-    ``bar`` from the solver's own start.  A fit certified at either bar is published as
-    converged, and any other as not converged.  Returns the solve as the engine reads one,
-    with the geometry it was made in, and the penalty components in the rebuilt basis.
+    smoothing builds it.  NEON: On it the search's own inner fit (``engine.solver_arguments``)
+    runs on the model's configured route, from the search's last usable coefficients and by
+    the same two-level rule (``engine.two_level``), so what is published is what the criterion
+    scores.  A fit certified at either bar is published as converged, and any other as not
+    converged.  Returns the solve as the engine reads one, with the geometry it was made in,
+    and the penalty components in the rebuilt basis.
     """
     from superglm.model.base import rebuild_dm_with_lambdas
 
@@ -613,35 +612,22 @@ def _publish(
         list(design.group_matrices), reml_groups, _reuse_raw_from=penalties
     )
     separation = "error" if published and refuses_on_publication(model) else "record"
+    problem = problem_of(penalties)
 
     def solve(start: dict[str, Any], to: float) -> ModeFit:
         cache: dict[str, Any] = {}
         solved = fit_irls_direct(
-            X=model._dm,
-            y=y,
-            weights=sample_weight,
-            family=model._distribution,
-            link=model._link,
-            groups=model._groups,
-            lambda2=lambdas,
-            offset=offset,
-            max_iter=max_pirls_iter,
-            tol=pirls_tol,
-            convergence="mode_score",
-            _mode_bar=to,
+            **solver_arguments(problem, lambdas, start, to),
             cache_out=cache,
             direct_solve=model._direct_solve,
-            reml_penalties=penalties,
-            _retain_reml_decomposition=True,
             _published=True,
             separation=separation,
-            weight_semantics=model_weight_semantics(model),
-            **start,
         )
         return ModeFit.from_solve(lambdas, solved[0], solved[1], cache, to)
 
     start = _terminal_start(outcome.fit, searched, model)
-    terminal = two_level(solve, start, first_bar(outcome.fit, aim, bar), bar)
+    first = first_bar(outcome.fit, problem.mode_aim, problem.mode_bar)
+    terminal = two_level(solve, start, first, problem.mode_bar)
 
     # The decomposition serves the held-out evaluation; a published result carries none.
     result = replace(terminal.result, reml_slope_decomposition=None)
@@ -907,6 +893,7 @@ def ncv_diagnostics(model) -> dict[str, Any]:
     # stagnation at the limit of float64 (``engine.ModeFit.usable``).
     stagnated = "score_stagnated" if result.work.get("stagnated_fits", 0) else None
     coefficient_termination = result.terminal_refit_termination or stagnated
+    size = model._nb_profile_result
     # Revised coefficients are not the final fit's, whatever that fit's stop was.
     coefficients_converged = (
         coefficient_termination is None and result.termination_reason != "coefficients_revised"
@@ -925,6 +912,7 @@ def ncv_diagnostics(model) -> dict[str, Any]:
         "search_converged": search_converged,
         "coefficients_converged": coefficients_converged,
         "coefficient_termination": coefficient_termination,
+        "theta_converged": None if size is None else bool(size.converged),
         "heldout_available": result.heldout is not None,
         "heldout_failure": result.heldout_failure,
         "lambdas": dict(result.lambdas),

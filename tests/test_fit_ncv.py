@@ -27,6 +27,9 @@ from functools import cache
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize_scalar
+from scipy.special import expit, ndtr
+from scipy.stats import chi2, nbinom
 from sklearn.model_selection import KFold, RepeatedKFold, ShuffleSplit, TimeSeriesSplit
 
 from superglm import Constraint, FactorSmooth, RandomEffect, SuperGLM
@@ -44,6 +47,7 @@ from superglm.ncv import search as search_module
 from superglm.ncv.engine import LeaveOutRankError
 from superglm.ncv.result import TRIAL_FAILURES
 from superglm.ncv.search import search
+from superglm.profiling.nb import NBThetaBoundWarning
 from superglm.solvers import pirls
 from superglm.solvers.irls_direct import _fit as direct_fit
 from superglm.types import LambdaPolicy
@@ -525,6 +529,106 @@ def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
     np.testing.assert_allclose(shares.predict(at), rows.predict(at), rtol=1e-4)
 
 
+@pytest.mark.parametrize("link", ["logit", "probit"])
+def test_many_trials_a_row_choose_as_their_yes_and_no_rows_do(link):
+    """NEON: 40 shares of 1,000 trials, and each share's yes row and no row held out together.
+
+    The split rows' deviance is larger by a constant, a thousand times the rest.  The search's
+    bar was a share of that sum, so it stopped far too early on the split rows, and the same
+    data chose smoothing 4.5 times apart.
+    """
+    rng, n, trials = np.random.default_rng(1), 40, 1000
+    x = np.linspace(0, 1, n)
+    yes = rng.binomial(trials, 0.5 + 0.015 * np.sin(6 * x))
+    frame, labels = pd.DataFrame({"x": x}), np.arange(n) // 2
+    chosen_by = []
+    for X, y, w, groups in (
+        (frame, yes / trials, np.full(n, trials), labels),
+        (
+            pd.concat([frame, frame], ignore_index=True),
+            np.repeat([1.0, 0.0], n),
+            np.concatenate((yes, trials - yes)),
+            np.concatenate((labels, labels)),
+        ),
+    ):
+        spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 8)[1:-1])}
+        model = model_of("binomial", spec, link=link)
+        model.fit_ncv(X, y, sample_weight=w.astype(float), groups=groups)
+        assert model.result.converged
+        chosen_by.append(model.ncv_diagnostics())
+    shares, split = chosen_by
+    assert split["criterion"] > 100.0 * shares["criterion"]
+    assert split["lambdas"]["x"] == pytest.approx(shares["lambdas"]["x"], rel=1e-5)
+    assert split["criterion_history"][-1] == pytest.approx(split["criterion"], rel=1e-12)
+
+
+def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
+    """NEON: the closer aim of the inner fits took such a level so far out that no row could be left out.
+
+    The inverse Hessian no longer resolved any row's leverage, and every smoothing tried was
+    lost.
+    """
+    rng, n = np.random.default_rng(7), 300
+    x, f = rng.uniform(0, 1, n), rng.choice(list("abcd"), n, p=[0.2, 0.2, 0.2, 0.4])
+    y = np.where(f == "d", 0.0, rng.binomial(1, 1 / (1 + np.exp(-np.sin(6 * x)))))
+    spec = {"x": Spline(kind="ps", n_knots=8), "f": Categorical(base="d")}
+    with pytest.warns(SeparationWarning):
+        model = model_of("binomial", spec).fit_ncv(pd.DataFrame({"x": x, "f": f}), y)
+    assert model.ncv_diagnostics()["converged"]
+
+
+def test_the_published_fit_runs_to_the_searchs_own_aim(monkeypatch):
+    """NEON: a Gaussian with a log link, whose inner fits run to a closer aim than the rest.
+
+    The published fit ran to the looser one, and so was not the fit its criterion was chosen
+    at.
+    """
+    b = curve_book()
+    b = replace(b, y=np.exp(0.5 * b.y))
+    logs: tuple[list, list] = ([], [])
+    for module, log in zip((engine, ncv_ops), logs, strict=True):
+        monkeypatch.setattr(module, "fit_irls_direct", solver_ending(lambda _: None, log))
+    run(curve_model("gaussian", link="log"), b, groups=b.labels)
+    search, (final, *_) = logs
+    assert final.bar == min(solve.bar for solve in search) < AIM
+
+
+def test_probit_rows_past_the_clip_are_published_as_the_search_solved_them():
+    """NEON: a steep curve, some of whose rows end past the clip with their own outcome.
+
+    Fitted at the clip and scored beyond it, the coefficient fits did not converge, and the
+    published fit was not the one the criterion was read at.
+    """
+    rng, n = np.random.default_rng(42), 200
+    frame = pd.DataFrame({"x": rng.uniform(0, 1, n)})
+    y = rng.binomial(500, ndtr(-2.0 + 8.5 * frame.x)) / 500
+    model = model_of("binomial", {"x": Spline(kind="ps", n_knots=8)}, link="probit")
+    splitter = KFold(5, shuffle=True, random_state=0)
+    model.fit_ncv(frame, y, sample_weight=np.full(n, 500.0), cv=splitter)
+    report = model.ncv_diagnostics()
+    assert report["converged"] and model.predict(frame).max() > 1.0 - 1e-7
+    assert report["criterion"] == pytest.approx(report["criterion_history"][-1], rel=1e-9)
+
+
+def test_heldout_means_are_the_ones_the_rows_were_scored_at():
+    """NEON: thirty yeses of a level held out together, whose one other row is a no.
+
+    Their held-out chance of a yes is 1e-12 and their deviance 55.  The table showed the 1e-7
+    that ``predict`` clips to, which gives 32.
+    """
+    rng, n = np.random.default_rng(42), 600
+    frame = pd.DataFrame({"f": np.where(np.arange(n) < 31, "b", "a")})
+    y = rng.binomial(1, 0.5, n).astype(float)
+    y[:30], y[30] = 1.0, 0.0
+    model = model_of("binomial", {"f": Categorical()})
+    model.fit_ncv(frame, y, groups=np.arange(n) // 30)
+    held = model.ncv_heldout()
+    np.testing.assert_allclose(held.heldout[:30], expit(np.log(30.0) - 31.0), rtol=1e-6)
+    np.testing.assert_allclose(held.heldout_deviance[:30], -2.0 * np.log(held.heldout[:30]))
+    expected = model.ncv_heldout_groups().heldout_expected
+    assert expected.iloc[0] == pytest.approx(held.heldout[:30].sum())
+
+
 def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched():
     """NEON: ``NegativeBinomial("auto")`` scores by the size ``fit_reml`` finds, and reports it.
 
@@ -542,13 +646,40 @@ def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched
     assert model._distribution.theta == size
     given = model_of(NegativeBinomial(size), spec).fit_ncv(b.frame, b.y, groups=groups)
     np.testing.assert_array_equal(model.predict(b.frame), given.predict(b.frame))
+    assert model.ncv_diagnostics()["theta_converged"] is True
+    assert given.ncv_diagnostics()["theta_converged"] is None
     with pytest.warns(UserWarning, match="is the size fit_reml estimated, which fit_ncv holds"):
         low, high = model._nb_profile_result.ci(0.05)
     assert low < size < high
 
+    def fall(log_size):
+        """NEON: the log-likelihood at the published means, from SciPy's own law."""
+        at = np.exp(log_size)
+        return nbinom.logpmf(b.y, at, at / (at + model.predict(b.frame))).sum()
+
+    best = minimize_scalar(lambda s: -fall(s), bounds=(-3.0, 6.0), options={"xatol": 1e-9})
+    for end in (low, high):
+        assert 2.0 * (-best.fun - fall(np.log(end))) == pytest.approx(chi2.ppf(0.95, 1), rel=1e-5)
+
+
+def test_a_size_that_ran_to_its_bound_is_said_to_have_not_converged():
+    """NEON: counts no more variable than a Poisson's, whose size grows without limit.
+
+    ``fit_reml`` warns of it.  ``fit_ncv`` kept the warning to itself and reported convergence,
+    which is the smoothing's and the coefficients', not the size's.
+    """
+    b = curve_book("poisson")
+    steady = np.round(np.exp(1.0 + np.sin(6 * b.frame.t))).to_numpy()
+    model = model_of(NegativeBinomial("auto"), {"t": Spline(kind="ps", n_knots=6)})
+    with pytest.warns(NBThetaBoundWarning, match="upper search bound"):
+        model.fit_ncv(b.frame, steady, groups=b.labels)
+    report = model.ncv_diagnostics()
+    assert report["theta_converged"] is False and report["coefficients_converged"]
+
 
 @pytest.mark.parametrize(
-    ("family", "link"), [("binomial", "logit"), ("binomial", "probit"), (Tweedie(1.5), "log")]
+    ("family", "link"),
+    [("binomial", "logit"), ("binomial", "probit"), ("binomial", "log"), (Tweedie(1.5), "log")],
 )
 def test_a_level_without_a_yes_keeps_its_heldout_table(family, link):
     """NEON: a level whose responses are all 0 has no finite effect, and the rest fits as ever.
