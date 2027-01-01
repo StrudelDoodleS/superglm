@@ -454,7 +454,7 @@ def _authoritative_gram_rank(
         return held[1]
     spectrum: dict = {}
     try:
-        decomposition = decompose_gram_if_authoritative(matrix, spectrum=spectrum)
+        decomposition = decompose_gram_if_authoritative(matrix, spectrum=spectrum, rows=dm.n)
     except _IndefiniteGramError:
         if np.any(W < 0.0):
             raise

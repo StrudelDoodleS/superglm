@@ -3223,6 +3223,7 @@ def decompose_gram_if_authoritative(
     fallback_factor: NDArray | None = None,
     psd_by_construction: bool = False,
     spectrum: dict | None = None,
+    rows: int = 0,
 ) -> RankDecomposition | None:
     """The Gram decomposition when it is authoritative, else ``None``.
 
@@ -3258,6 +3259,11 @@ def decompose_gram_if_authoritative(
     OpenBLAS; ``gamma_n`` at its 4000 rows is 4.4e-13.  Without the flag a
     materially negative eigenvalue or either diagonal still raises: signed
     (observed) rows make it real.
+
+    NEON: ``rows`` is the number of data rows summed into ``matrix``. Summing them rounds the
+    Gram by up to ``_growth(rank, rows) * eps`` of its largest eigenvalue, so by Weyl's
+    inequality a smallest eigenvalue under that may be zero (Stewart 1984, *Rank Degeneracy*),
+    and this returns ``None``.
     """
     decomposition = _decompose_gram(
         matrix,
@@ -3269,6 +3275,9 @@ def decompose_gram_if_authoritative(
         spectrum=spectrum,
     )
     if decomposition is None or needs_factor_certification(decomposition, policy=policy):
+        return None
+    formed = _growth(decomposition.rank, rows) * _EPS
+    if rows and formed * decomposition.pre_truncation_condition**2 >= 1.0:
         return None
     return decomposition
 
@@ -3579,7 +3588,11 @@ def decide_data_rank(
     """
     spectrum: dict = {}
     decomposition = decompose_gram_if_authoritative(
-        gram, policy=policy, psd_by_construction=psd_by_construction, spectrum=spectrum
+        gram,
+        policy=policy,
+        psd_by_construction=psd_by_construction,
+        spectrum=spectrum,
+        rows=rows,
     )
     if decomposition is not None:
         return decomposition
