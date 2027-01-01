@@ -69,6 +69,7 @@ def fill_tables(blocks, key_sums, keys, levels, bundle, tables, work):
     clear(tables, 0, len(tables))
     top, base = len(levels.lead), levels.tables[bundle]
     rows, partners, count = keys.rows, keys.partners, keys.partner_count
+    joint_start, joint_levels = keys.joint_start, keys.joint_levels
     for j in range(keys.keys[bundle], keys.keys[bundle + 1]):
         for p in range(keys.level_start[j], keys.level_start[j + 1]):
             for q in range(p + 1, keys.level_start[j + 1]):
@@ -85,8 +86,7 @@ def fill_tables(blocks, key_sums, keys, levels, bundle, tables, work):
             scatter(work, partners, place, place + count[e], blocks, rows[e])
             place += count[e]
         for g in range(keys.joints[bundle + 1], keys.joints[-1]):
-            start, stop = keys.joint_start[g], keys.joint_start[g + 1]
-            scatter(work, keys.joint_levels, start, stop, work, top + g)
+            scatter(work, joint_levels, joint_start[g], joint_start[g + 1], work, top + g)
         _exchange(keys, levels, j, base, tables, work, True)
 
 
@@ -124,6 +124,7 @@ def read_tables(out, onto_rows, margins, first, last, keys, levels, bundle, tabl
     top, base, before = len(levels.lead), levels.tables[bundle], keys.row_start[first]
     own, zero = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
     rows, partners, count = keys.rows, keys.partners, keys.partner_count
+    joint_start, joint_levels = keys.joint_start, keys.joint_levels
     for j in range(first, last):
         clear(own, 0, 1)
         for p in range(keys.level_start[j], keys.level_start[j + 1]):
@@ -138,28 +139,25 @@ def read_tables(out, onto_rows, margins, first, last, keys, levels, bundle, tabl
             _exchange(keys, levels, j, base, tables, work, False)
             clear(work, top + keys.joints[bundle + 1], len(work))
             for g in range(keys.joints[bundle + 1], keys.joints[-1]):
-                start, stop = keys.joint_start[g], keys.joint_start[g + 1]
-                gather(work, keys.joint_levels, start, stop, zero, work, top + g)
+                gather(work, joint_levels, joint_start[g], joint_start[g + 1], zero, work, top + g)
         for e in range(keys.row_start[j], keys.row_start[j + 1]):
-            to = rows[e] if onto_rows else e - before
             if onto_rows:
                 fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
-            else:
-                clear(out, to, to + 1)
-            gather(work, partners, place, place + count[e], own, out, to)
+                gather(work, partners, place, place + count[e], own, out, rows[e])
+            else:  # its own call, so that the compiler sees what it adds to
+                clear(out, e - before, e - before + 1)
+                gather(work, partners, place, place + count[e], own, out, e - before)
             place += count[e]
 
 
 @njit(cache=True, nogil=True)
-def add_values(out, values, keys, first, last, low, high):
-    """Add to rows ``low`` to ``high`` the ``values`` that :func:`read_tables` wrote for keys ``first`` to ``last``."""
-    rows, starts = keys.rows, keys.row_start
+def add_values(out, values, keys, first, last, block):
+    """Add to one block of rows the ``values`` that :func:`read_tables` wrote for keys ``first`` to ``last``."""
+    rows, visit, before = keys.rows, keys.visit, keys.row_start[first]
     for j in range(first, last):
-        own = rows[starts[j] : starts[j + 1]]
-        place = starts[j] - starts[first]
-        for e in range(np.searchsorted(own, low), np.searchsorted(own, high)):
-            fetch(out, own[min(e + _AHEAD, len(own) - 1)])
-            add(out, own[e], values, place + e)
+        for e in range(visit[block, j], visit[block + 1, j]):
+            fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
+            add(out, rows[e], values, e - before)
 
 
 class _Place(NamedTuple):

@@ -47,7 +47,9 @@ class RowKeys(NamedTuple):
     ``partner_start[j]``, lists the later keys of each in turn (``partner_count``). A partner is
     named by its level when it holds one, else by the number of levels plus its joint number:
     ``joints`` splits those by bundle, and joint ``g`` holds ``joint_levels[joint_start[g] : ...]``.
-    Partners of key ``j`` are joints of later bundles and levels from ``reach[j]`` on.
+    Partners of key ``j`` are joints of later bundles and levels from ``reach[j]`` on. The rows come
+    in one block a thread, from ``edges[b]`` to ``edges[b + 1]``, and those of key ``j`` in block
+    ``b`` start at place ``visit[b, j]`` of ``rows``.
     """
 
     keys: NDArray[np.int64]
@@ -62,6 +64,8 @@ class RowKeys(NamedTuple):
     partner_start: NDArray[np.int64]
     partner_count: NDArray[np.int32]
     partners: NDArray
+    edges: NDArray[np.int64]
+    visit: NDArray[np.int64]
 
     def pieces(self, bundles: range, rows: int) -> list[tuple[int, int, int]]:
         """The bundles cut into ``(bundle, first key, last key)`` of about ``rows`` rows."""
@@ -74,7 +78,7 @@ class RowKeys(NamedTuple):
         return pieces
 
 
-def row_keys(codes, table: LevelTable, counted) -> RowKeys:
+def row_keys(codes, table: LevelTable, counted, threads: int) -> RowKeys:
     """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles.
 
     NEON: a bundle's keys are all its levels, then the combinations of them that enough of the rows
@@ -106,7 +110,9 @@ def row_keys(codes, table: LevelTable, counted) -> RowKeys:
         joints.append(joints[b] + len(more))
         keys.append(high + joints[-1])
     code_start, owner, name = _starts(of_code), _joined(key_of), _joined(names)
-    row_start, rows, partner_start, partner_count = _list_rows(joint, code_start, owner, keys[-1])
+    edges = np.linspace(0, len(codes), threads + 1).astype(np.int64)
+    lists = _list_rows(joint, code_start, owner, edges, keys[-1])
+    row_start, rows, partner_start, partner_count, visit = lists
     kind = np.uint16 if table.first[-1] + joints[-1] <= 1 << 16 else np.int32
     partners = np.empty(partner_start[-1], kind)
     _list_partners(joint, code_start, owner, name, partner_start, partners)
@@ -123,6 +129,8 @@ def row_keys(codes, table: LevelTable, counted) -> RowKeys:
         partner_start=partner_start,
         partner_count=partner_count,
         partners=partners,
+        edges=edges,
+        visit=visit,
     )
 
 
@@ -163,8 +171,8 @@ def _numbered(code, size: int) -> tuple[NDArray, NDArray]:
 
 
 @njit(cache=True, nogil=True)
-def _list_rows(joint, code_start, key_of, keys):
-    """Each key's rows, ascending, and how many later keys each of those rows has."""
+def _list_rows(joint, code_start, key_of, edges, keys):
+    """Each key's rows, ascending, how many later keys each has, and where the blocks of rows start."""
     n, bundles = joint.shape
     row_start = np.zeros(keys + 1, np.int64)
     left = np.zeros(n, np.int32)
@@ -179,17 +187,21 @@ def _list_rows(joint, code_start, key_of, keys):
     partner_start = np.zeros(keys + 1, np.int64)
     rows = np.empty(row_start[-1], np.int32)
     partner_count = np.empty(row_start[-1], np.int32)
-    for b in range(bundles):
-        for i in range(n):
-            code = joint[i, b]
-            for p in range(code_start[code], code_start[code + 1]):
-                j = key_of[p]
-                left[i] -= 1
-                rows[place[j]] = i
-                partner_count[place[j]] = left[i]
-                partner_start[j + 1] += left[i]
-                place[j] += 1
-    return row_start, rows, np.cumsum(partner_start), partner_count
+    visit = np.empty((len(edges), keys), np.int64)
+    for block in range(len(edges) - 1):
+        visit[block] = place
+        for b in range(bundles):
+            for i in range(edges[block], edges[block + 1]):
+                code = joint[i, b]
+                for p in range(code_start[code], code_start[code + 1]):
+                    j = key_of[p]
+                    left[i] -= 1
+                    rows[place[j]] = i
+                    partner_count[place[j]] = left[i]
+                    partner_start[j + 1] += left[i]
+                    place[j] += 1
+    visit[-1] = place
+    return row_start, rows, np.cumsum(partner_start), partner_count, visit
 
 
 @njit(cache=True, nogil=True)

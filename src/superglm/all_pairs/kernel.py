@@ -49,7 +49,7 @@ class PairKernel:
     def _listed(self, unseen: NDArray) -> tuple[RowKeys, LevelTable]:
         """The rows' keys, with a place for code -1 in the columns that ``unseen`` flags."""
         levels = level_table(self.columns, self._bundles, unseen)
-        return row_keys(self.columns.codes, levels, self.columns.counted), levels
+        return row_keys(self.columns.codes, levels, self.columns.counted, self.threads), levels
 
     def work(self, counted: NDArray) -> tuple[int, int]:
         """NEON: ``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
@@ -63,7 +63,7 @@ class PairKernel:
         """``Z Z' rows``, for ``rows`` of shape ``(n, vectors)`` or ``(n,)``."""
         rows, shape = self._checked_rows(rows)
         source = self._sums(rows, self._keys, self._levels)
-        return self._add_up(source, rows.shape[1], self.n, self._keys, self._levels).reshape(shape)
+        return self._add_up(source, rows.shape[1], self._keys, self._levels).reshape(shape)
 
     def signs(self, count: int, seed: int) -> NDArray:
         """``Z z`` for ``count`` columns ``z`` of random signs, one sign a coefficient.
@@ -73,7 +73,7 @@ class PairKernel:
         """
 
         source = partial(passes.signs, seed, self.columns.commonest, self._levels)
-        return self._add_up(source, count, self.n, self._keys, self._levels)
+        return self._add_up(source, count, self._keys, self._levels)
 
     def read(self, a: NDArray, codes: NDArray) -> NDArray:
         """``Z_new Z' a``: the pairs' values on rows coded ``codes`` (-1, unseen, adds nothing).
@@ -86,8 +86,8 @@ class PairKernel:
         keys, levels = self._keys, self._levels
         if (unseen != self._unseen).any():
             keys, levels = self._listed(unseen)
-        new = row_keys(codes, levels, np.ones(len(codes), bool))
-        out = self._add_up(self._sums(a, keys, levels), a.shape[1], len(codes), new, levels)
+        new = row_keys(codes, levels, np.ones(len(codes), bool), self.threads)
+        out = self._add_up(self._sums(a, keys, levels), a.shape[1], new, levels)
         return out.reshape(len(codes), *shape[1:])
 
     def tables(self, a: NDArray) -> Iterator[tuple[int, int, NDArray]]:
@@ -153,14 +153,14 @@ class PairKernel:
     def _sums(self, rows: NDArray, keys: RowKeys, levels: LevelTable) -> Callable[[int], RowSums]:
         return lambda first: RowSums(rows, first, keys, levels, self._threads)
 
-    def _add_up(self, source: Callable, width: int, n: int, keys, levels) -> NDArray:
-        """The pairs' values for the ``n`` rows of ``keys``, 16 vectors at a time from ``source(first)``."""
+    def _add_up(self, source: Callable, width: int, keys: RowKeys, levels: LevelTable) -> NDArray:
+        """The pairs' values for the rows of ``keys``, 16 vectors at a time from ``source(first)``."""
         with self._threads.pool():
             if width == BLOCK:
-                return passes.add_up(source(0), n, keys, levels, self._threads)
-            out = np.empty((n, width))
+                return passes.add_up(source(0), keys, levels, self._threads)
+            out = np.empty((keys.edges[-1], width))
             for first in range(0, width, BLOCK):
-                part = passes.add_up(source(first), n, keys, levels, self._threads)
+                part = passes.add_up(source(first), keys, levels, self._threads)
                 out[:, first : first + BLOCK] = part[:, : width - first]
             return out
 

@@ -32,10 +32,10 @@ from superglm.all_pairs.passes import Threads, aligned_blocks
 @njit(cache=True, nogil=True)
 def add_levels(table, start, held, first_row, last_row, out, first, width):
     """Add to ``out[:, first : first + width]`` each row's ``table[s]`` for its slots, and the last block."""
-    block = np.empty((1, BLOCK))
+    block, every = np.empty((1, BLOCK)), table[-1:]
     for i in range(first_row, last_row):
         clear(block, 0, 1)
-        gather(table, held, start[i], start[i + 1], table[-1:], block, 0)
+        gather(table, held, start[i], start[i + 1], every, block, 0)
         for k in range(width):
             out[i, first + k] += block[0, k]
 
@@ -92,8 +92,14 @@ class _Rows:
 
     def multiply(self, coefficients: NDArray) -> NDArray:
         """NEON: ``X B``."""
-        out, onto = np.zeros((self.rows, coefficients.shape[1])), self.adder(coefficients)
-        self.threads.over_rows(lambda at: onto(at, out) or (), self.rows)
+        out, onto = np.empty((self.rows, coefficients.shape[1])), self.adder(coefficients)
+
+        def fill(at):
+            out[at] = 0.0
+            onto(at, out)
+            return ()
+
+        self.threads.over_rows(fill, self.rows)
         return out
 
 

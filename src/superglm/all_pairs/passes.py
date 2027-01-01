@@ -108,10 +108,9 @@ def _centred(compiled, given: tuple, bundle: int, tables: NDArray) -> tuple[NDAr
     return margins, constant
 
 
-def add_up(source, n: int, keys: RowKeys, levels: LevelTable, threads: Threads) -> NDArray:
-    """``(n, 16)``: the sum of all pairs' values for each of the rows that ``keys`` lists."""
-    out = aligned_blocks(n)
-    blocks = [slice(*ends) for ends in pairwise(np.linspace(0, n, threads.count + 1).astype(int))]
+def add_up(source, keys: RowKeys, levels: LevelTable, threads: Threads) -> NDArray:
+    """``(rows, 16)``: the sum of all pairs' values for each of the rows that ``keys`` lists."""
+    out, blocks = aligned_blocks(keys.edges[-1]), [slice(*ends) for ends in pairwise(keys.edges)]
     margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
     batches = table_batches(levels, threads)
     room = aligned_blocks(largest_run(levels.tables, batches))
@@ -127,7 +126,7 @@ def add_up(source, n: int, keys: RowKeys, levels: LevelTable, threads: Threads) 
             for bundle in tables:
                 read(out, None, (bundle, *keys.keys[bundle : bundle + 2]))
         else:
-            _read_in_rounds(read, keys, range(first, last), out, blocks, threads)
+            _read_in_rounds(read, keys, range(first, last), out, threads)
     threads.each(lambda rows: np.add(out[rows], constant, out=out[rows]), blocks)
     return out
 
@@ -147,7 +146,7 @@ def _read(keys, levels, margins, tables: dict, out, base, piece: tuple[int, int,
     )
 
 
-def _read_in_rounds(read, keys: RowKeys, bundles, out, blocks: list[slice], threads) -> None:
+def _read_in_rounds(read, keys: RowKeys, bundles: range, out, threads: Threads) -> None:
     """:func:`_read` for several threads: they write values down, then each adds one block of rows.
 
     A round holds as many keys as :data:`VALUE_BLOCKS` has room for.
@@ -161,12 +160,8 @@ def _read_in_rounds(read, keys: RowKeys, bundles, out, blocks: list[slice], thre
     for start, stop in rounds:
         first, last = pieces[start][1], pieces[stop - 1][2]
         threads.each(partial(read, values, starts[start]), pieces[start:stop])
-        add = partial(_add, out, values, keys, first, last)
-        threads.each(add, blocks)
-
-
-def _add(out, values, keys: RowKeys, first: int, last: int, rows: slice) -> None:
-    pair_tables.add_values(out, values, keys, first, last, rows.start, rows.stop)
+        add = partial(pair_tables.add_values, out, values, keys, first, last)
+        threads.each(add, range(threads.count))
 
 
 def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:
