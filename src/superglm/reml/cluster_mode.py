@@ -542,14 +542,15 @@ def summed_rows(design, leaves, centre, values, rows, start) -> NDArray[np.float
 
 
 def _batches(sizes: NDArray[np.intp], each: NDArray[np.int64]) -> Iterator[slice]:
-    """Yield slices of consecutive clusters whose byte sizes ``each`` fit the batch budget.
+    """Yield slices of consecutive clusters that fit the batch budget once padded to their widest.
 
-    Always yields at least one cluster per batch.
+    ``each`` gives the bytes of each cluster alone. Always yields at least one cluster per batch.
     """
     budget = min(_BATCH_BYTES, resolve_max_memory() // 4)
     first = 0
     while first < len(sizes):
-        within = np.cumsum(each[first:]) <= budget
+        widest = np.maximum.accumulate(each[first:])
+        within = widest * np.arange(1, len(widest) + 1) <= budget
         last = first + max(int(np.argmin(within)) if not within[-1] else len(within), 1)
         yield slice(first, last)
         first = last

@@ -17,7 +17,7 @@ import pytest
 import superglm as sg
 from superglm.model import cluster_finish
 from superglm.model.cluster_search import curves_of
-from superglm.reml import cluster_levels
+from superglm.reml import cluster_levels, cluster_noise
 from superglm.reml.cluster_noise import Clusters, measure
 from superglm.types import LambdaPolicy
 from tests._cluster_reference import Dense
@@ -77,6 +77,25 @@ def _apart(found, wanted):
     size = np.sqrt(np.diag(wanted))
     size = np.where(size > 0.0, size, 1.0)
     return np.max(np.abs(found - wanted) / size / size[:, None])
+
+
+def test_a_label_that_meets_every_level_widens_no_other(monkeypatch):
+    """NEON: Labels are padded to the widest they are summed beside. One that meets every level, as
+    the rows of an unknown customer do, used to make each of the others pay for its width."""
+    few, counted, sums_of = 600, [], cluster_noise._from_sums
+    name = np.r_[np.arange(NAMES), np.repeat(np.arange(few) % NAMES, 2)]
+    label = np.r_[np.zeros(NAMES, dtype=int), np.repeat(1 + np.arange(few), 2)]
+    y = np.random.default_rng(3).standard_normal(len(label))
+
+    def counting(mode, directions, sums, *args):
+        counted.append(sums.level.size)
+        return sums_of(mode, directions, sums, *args)
+
+    monkeypatch.setattr(cluster_noise, "_from_sums", counting)
+    terms = {"location": [sg.re("name")], "scale": [sg.re("name")]}
+    model = sg.SuperLSS(sg.GaussianLS(), **terms, cluster="label")
+    model.fit(pd.DataFrame({"label": label, "name": name}), y, lambdas=2.0)
+    assert sum(counted) == NAMES + few
 
 
 # ── against dense sums over labels ────────────────────────────────────────────

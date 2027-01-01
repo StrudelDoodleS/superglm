@@ -439,9 +439,10 @@ def _by_cluster(mode: Mode, clusters: Clusters, directions, leave_out) -> Iterat
     for some in _batches(padded, 8 * padded * (3 * width + each_way + 3 * padded)):
         if padded[some.stop - 1]:
             yield _from_rows(mode, clusters, order, small[some], directions, leave_out)
-    large = np.flatnonzero(~few)
-    met = _levels_met(mode, clusters, order)[large]
-    each = 8 * width * (4 * width + 3 * each_way + 6 * met * mode.levels.size)
+    met = _levels_met(mode, clusters, order)
+    # Large clusters likewise by the levels they meet: one that meets them all is padded alone.
+    large = np.flatnonzero(~few)[np.argsort(met[~few], kind="stable")]
+    each = 8 * width * (4 * width + 3 * each_way + 6 * met[large] * mode.levels.size)
     for some in _batches(large, each):
         sums = _sum_rows(mode, clusters, order, large[some])
         yield _from_sums(mode, directions, sums, leave_out)
