@@ -6,15 +6,13 @@ import math
 import numbers
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._link_display import DisplayTransform, transform_named
 from superglm.features.change_point import ChangePoint, Placements, change_point
-
-if TYPE_CHECKING:
-    from superglm._link_display import DisplayTransform
 
 # The values ``ConstraintSpec`` takes; spline construction validates against them.
 CONSTRAINT_MODES = ("fit", "postfit")
@@ -131,19 +129,17 @@ class ConstraintSpec:
     @property
     def _shown(self) -> DisplayTransform:
         """NEON: How the term is shown on the rule's link; as on a log link until it has one."""
-        from superglm._link_display import transform_named
-
         return transform_named(self.link or "log")
 
     def _fits(self, no_effect: float) -> bool:
         """NEON: Whether the numbers can be factors (``no_effect`` 1) or amounts added (0)."""
-        least, most_down = (0.0, 1.0) if no_effect else (-math.inf, math.inf)
+        least = 0.0 if no_effect else -math.inf
         if self.kind == "cap":
             lo, hi = cast(tuple, self.bounds)
             floor = lo is None or least < lo <= no_effect
             return floor and (hi is None or no_effect <= hi < math.inf)
         if self.kind == "max_step":
-            return cast(tuple, self.bounds)[1] < most_down
+            return 1.0 - cast(tuple, self.bounds)[1] > least
         return self.kind != "anchor" or cast(float, self.value) > least
 
     def on(self, link: str) -> ConstraintSpec:
@@ -167,13 +163,11 @@ class ConstraintSpec:
     def _slope(self) -> tuple[float, float]:
         """NEON: The least and the most a ``max_step`` lets the linear predictor change per unit of
         the input, or without ``per`` from one level to the next."""
-        up, down = cast(tuple, self.bounds)
-        per = 1.0 if self.per is None else self.per
-        if self._shown.kind == "additive":
-            return -down / per, up / per
-        if self.per is None:
-            return self._on_predictor(1.0 - down), self._on_predictor(1.0 + up)
-        return math.log1p(-down) / per, math.log1p(up) / per
+        (up, down), at = cast(tuple, self.bounds), self._shown.no_effect
+        if at and self.per is not None:
+            return math.log1p(-down) / self.per, math.log1p(up) / self.per
+        per = self.per or 1.0
+        return self._on_predictor(at - down) / per, self._on_predictor(at + up) / per
 
     @property
     def _predictor_bounds(self) -> NDArray[np.float64]:
@@ -620,13 +614,11 @@ def read_on_link(specs: Mapping[Any, Any], link: str, parameter: str) -> None:
     ordered term's on its spline; a rule whose numbers have no meaning on the link is refused.
     """
     for name, spec in specs.items():
+        part = getattr(spec, "_declared_basis", spec)
+        at = "_constraint_rules" if isinstance(part, RuledTerm) else "constraint_rules"
         try:
-            for part in (getattr(spec, "_spline_obj", None), getattr(spec, "_spline", None), spec):
-                at = "_constraint_rules" if isinstance(part, RuledTerm) else "constraint_rules"
-                if rules := getattr(part, "__dict__", {}).get(at):
-                    setattr(part, at, rules.on(link))
-            if (found := getattr(spec, "_found", None)) is not None:
-                spec._found = found._replace(rules=found.rules.on(link))
+            if rules := getattr(part, at, None):
+                setattr(part, at, rules.on(link))
         except ValueError as exc:
             kind = "Interaction" if hasattr(spec, "parent_names") else "Feature"
             raise ValueError(f"{kind} {name!r} on the {parameter}: {exc}") from None

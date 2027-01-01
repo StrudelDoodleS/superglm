@@ -179,6 +179,8 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     kind = source and _spline_kind_name(source)
     stretch, fitted = not isinstance(spec, Categorical), model._specs[name]
     numeric = stretch and term.levels is None
+    link = display_for(model, name).link
+    off_log = None if link in ("log", "floored_log") else _NOT_LOG
     shown = {
         "points": numeric and period_of(source) is None,
         "reaches": bool(interaction_users(model, name)),
@@ -189,8 +191,7 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         ]
         if isinstance(fitted, OrderedCategorical)
         else None,
-        "cap_handles": display_for(model, name).link in ("log", "floored_log")
-        and term.metadata.get("centering_mode") != "mean",
+        "cap_handles": not off_log and term.metadata.get("centering_mode") != "mean",
     }
     if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
@@ -200,8 +201,6 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
     unruled = was is not None and (
         was.select or was.polynomial_ranges or _spline_kind_name(was) in _NO_RULES
     )
-    link = display_for(model, name).link
-    off_log = None if link in ("log", "floored_log") else _NOT_LOG
     off = off_log or (_REFIT if unruled else None)
     if off:
         defaults = {"cap": None}

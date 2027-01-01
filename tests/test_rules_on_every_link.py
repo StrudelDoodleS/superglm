@@ -265,7 +265,9 @@ def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
     ],
 )
 def test_on_a_logit_link_each_side_stops_the_level_that_runs_to_it(response, rule, warned, method):
-    """NEON: Guards against a level that all responded in, called finite under a floor alone."""
+    """NEON: Guards against a level that all responded in, called finite under a floor alone: by the
+    fit, or by the model once loaded, which took the floor for one that stops it, as it does a level of
+    zeros, and gave the level an error of 126."""
     X, y = _rows("logit")
     y = np.where(X["area"] == "E", response, y)
     terms = [sg.s("x", k=6), sg.cat("area", base="A", constraint=rule)]
@@ -274,22 +276,11 @@ def test_on_a_logit_link_each_side_stops_the_level_that_runs_to_it(response, rul
         warnings.simplefilter("always")
         getattr(model, method)(X, y)
     assert any(issubclass(each.category, sg.SeparationWarning) for each in caught) == warned
-    odds = np.exp(model.term_inference("area", with_se=False).log_relativity)
-    assert warned or odds.max() == pytest.approx(10) or odds.min() == pytest.approx(0.1)
-
-
-def test_a_level_where_everybody_says_yes_stays_without_an_error_when_loaded():
-    """NEON: A floor does not stop a level whose responses are all 1. A loaded model took the floor for
-    one that does, as it is for a level of zeros, and gave the level an error of 126."""
-    X, y = (
-        pd.DataFrame({"g": np.repeat(list("ABC"), 100)}),
-        np.r_[np.arange(200) % 3 == 0, [1] * 100],
-    )
-    term = sg.cat("g", base="A", constraint=C.cap(0.5, None))
-    with pytest.warns(sg.SeparationWarning):
-        model = sg.SuperGLM(family="binomial", selection_penalty=0.0, terms=[term]).fit(X, y)
     for each in model, pickle.loads(pickle.dumps(model)):
-        assert np.isnan(each.term_inference("g").se_log_relativity).tolist() == [False, False, True]
+        shown = each.term_inference("area")
+        assert np.isnan(shown.se_log_relativity).tolist() == [False] * 4 + [warned]
+    odds = np.exp(shown.log_relativity)
+    assert warned or odds.max() == pytest.approx(10) or odds.min() == pytest.approx(0.1)
 
 
 def test_a_capped_zero_part_says_what_its_errors_rest_on():

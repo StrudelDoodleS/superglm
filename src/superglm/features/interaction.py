@@ -707,9 +707,7 @@ class SplineCategorical:
             what = f"cat({cat_name!r}).{stretch_words(*self._stretch[1])}"
             raise no_stretch(what, cat_name, "categorical")
         if constraint is not None:
-            self.constraint_rules = interaction_rules(
-                constraint, self.parent_names, {spline_name: self._stretch[0]}
-            )
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, self._stretch)
 
         self._knots: NDArray = np.array([])
         self._n_basis: int = 0
@@ -2488,7 +2486,7 @@ class CategoricalInteraction:
         self.cat1_name = cat1_name
         self.cat2_name = cat2_name
         if constraint is not None:
-            self.constraint_rules = interaction_rules(constraint, self.parent_names, {})
+            self.constraint_rules = interaction_rules(constraint, self.parent_names)
 
         self._non_base1: list[str] = []
         self._non_base2: list[str] = []
@@ -3464,8 +3462,7 @@ class TensorInteraction:
                     f"TensorInteraction({feat1_name!r}, {feat2_name!r}, decompose=True) takes no "
                     "constraint=; pass decompose=False"
                 )
-            stretches = dict(zip(self.parent_names, self._stretch, strict=True))
-            self.constraint_rules = interaction_rules(constraint, self.parent_names, stretches)
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, self._stretch)
 
         # State set during build()
         self._marginal1: TensorMarginalInfo | None = None
@@ -4461,8 +4458,7 @@ class SplineNumeric(TensorInteraction):
     ):
         super().__init__(spline_name, num_name, stretch=stretch)
         if constraint is not None:
-            stretches = {num_name: None, spline_name: self._stretch[0]}
-            self.constraint_rules = interaction_rules(constraint, self.parent_names, stretches)
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, self._stretch)
         # Set at build time: numeric summary, rule enforcement range, and endpoints
         # checked when constructing exact rating bands.
         self._number: NumberScale | None = None

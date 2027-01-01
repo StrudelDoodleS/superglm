@@ -14,6 +14,7 @@ from numpy.polynomial import chebyshev
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
+from superglm._link_display import link_name
 from superglm._row_arrays import PER_SECOND, as_numbers
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_runtime import on_axis, period_of
@@ -128,12 +129,10 @@ class Given:
     def on(self, cap: ConstraintSpec, parameter: str) -> Given:
         """NEON: The same as effects on ``cap``'s link; refuses a model that shows another kind of
         number on ``parameter``."""
-        from superglm._link_display import transform_named
-
         if self.table is not None:
             return _read_table(self.table, cap)
         link = (self.links or {}).get(parameter, cap.link)
-        own, theirs = cap._shown.number, transform_named(link or "log").number
+        own, theirs = cap._shown.number, replace(cap, link=link)._shown.number
         if own != theirs:
             raise ValueError(
                 f"NEON: {cap.describe()} bounds {own}, and the {parameter} of the model it is "
@@ -178,7 +177,6 @@ def given(against: Any) -> Given:
 
 def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
     """NEON: The splines, the sets of levels and the interactions of the predictors."""
-    from superglm._link_display import link_name
     from superglm.features.categorical import Categorical
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.spline import _SplineBase
@@ -429,11 +427,10 @@ def _checked_table(table: pd.Series) -> pd.Series:
     bands = isinstance(table.index, pd.IntervalIndex)
     if bands or pd.api.types.is_numeric_dtype(table.index):
         table = table.sort_index()
-    index = table.index
+    index, numbers = table.index, np.isfinite(table).all()
     meet = not bands or (
         index.is_non_overlapping_monotonic and np.array_equal(index.left[1:], index.right[:-1])
     )
-    numbers = np.isfinite(table).all()
     if len(table) < 2 or not (meet and index.is_unique and numbers) or index.hasnans:
         raise ValueError(
             "NEON: against= needs a table of two or more values, levels, or bands that meet, each "

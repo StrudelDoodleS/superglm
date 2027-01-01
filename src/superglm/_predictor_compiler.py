@@ -1794,8 +1794,7 @@ def compile_predictor_design(
         interaction_specs = cast("dict[str, Any]", interaction_specs)
         interaction_order = cast("list[str]", interaction_order)
         pending_interactions = cast("list[tuple[str, str]]", pending_interactions)
-    for terms in (specs, interaction_specs):
-        read_on_link(terms, rule_link, parameter)
+    read_on_link({**specs, **interaction_specs}, rule_link, parameter)
 
     build = _Build(
         X=X,

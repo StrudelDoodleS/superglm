@@ -17,10 +17,14 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from superglm.inference._term_types import _MAX_LOG_REL
 from superglm.links import Link, PowerLink, _is_shifted_log_link, outside_eta_domain
 
 Kind = Literal["relativity", "inverse_theta", "additive"]
+
+# Overflow guard for exp(log_rel ± z * se).  exp(500) ≈ 1.4e217, safely
+# within float64 range; quasi-separated levels get large but finite CIs
+# instead of inf/nan.
+_MAX_LOG_REL = 500.0
 
 # The smallest positive value a relativity is converted from: the log of a value at
 # or below zero does not exist, so it is held here.
@@ -101,8 +105,7 @@ def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10
 
     NEON: A link whose declared domain leaves one of them out does not, and is not called there.
     """
-    outside = outside_eta_domain(link)
-    if outside is not None and outside(_LINK_PROBE).any():
+    if (outside := outside_eta_domain(link)) is not None and outside(_LINK_PROBE).any():
         return False
     try:
         values = np.asarray(link.inverse(_LINK_PROBE), dtype=np.float64)

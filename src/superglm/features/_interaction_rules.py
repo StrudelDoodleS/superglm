@@ -42,11 +42,11 @@ from superglm.types import GroupSlice, LinearConstraintSet
 def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
     parents: tuple[Hashable, Hashable],
-    stretches: Mapping[Any, Any],
+    stretches: Sequence[Any] = (None, None),
 ) -> ConstraintRules:
     """The rules an interaction of ``parents`` stores, refusing the ones it cannot keep.
 
-    ``stretches`` gives the stretch of each curve parent, or ``None`` when whole.
+    ``stretches`` gives the stretch of each parent, or ``None`` when whole.
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
@@ -61,7 +61,7 @@ def interaction_rules(
                 "them. To hold a rule along one input, on a term together with its "
                 "interactions, write it on that term with .with_interactions"
             )
-        for parent, stretch in stretches.items():
+        for parent, stretch in zip(parents, stretches, strict=True):
             if stretch is not None and None not in stretch and rule.kind in DIFFERENCES_KINDS:
                 raise ValueError(
                     f"{rule.describe()} on {on}: the interaction is 1.0 at both ends of the "
@@ -213,9 +213,8 @@ def attach_interaction_rows(
         rules = rules_of(ispec)
         if not rules:
             continue
-        _refuse_flat(group.feature_name, rules, ispec, specs)
         sides = ispec._rule_sides(group.level, specs)
-        _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
+        _refuse_unheld(group.feature_name, rules, ispec, specs, sides)
         rows = _table_rows(rules, sides, _solver_map(matrix))
         meetable(group.name, ispec, rows)
         if rows.n_constraints:
@@ -228,29 +227,15 @@ def attach_interaction_rows(
             )
 
 
-def _refuse_flat(
-    name: Hashable, rules: ConstraintRules, ispec: Any, specs: Mapping[Any, Any]
+def _refuse_unheld(
+    name: Hashable, rules: ConstraintRules, ispec: Any, specs: Mapping, sides: Sequence[Side]
 ) -> None:
-    """NEON: Refuse a cap with a bound at no effect along a whole curve, which averages no effect."""
-    for parent, stretch in zip(ispec.parent_names, getattr(ispec, "_stretch", ())):
-        kind = specs[parent]._term_kind
-        for rule in rules if stretch is None and kind != "categorical" else ():
-            at = rule._shown.no_effect
-            if rule.kind == "cap" and at in cast(tuple, rule.bounds):
-                only = at if rule.against is None else "what it is against"
-                stretched = "" if kind == "numeric" else f", or put {parent!r} on a stretch"
-                raise ValueError(
-                    f"NEON: Interaction {name!r}: {rule.describe()} has a bound at {at}, and the "
-                    f"interaction averages {at} along {parent!r}, so it could only be {only} "
-                    f"everywhere. Move the bound away from {at}{stretched}"
-                )
-
-
-def _refuse_unordered(
-    name: Hashable, rules: ConstraintRules, parents: Sequence[Hashable], sides: Sequence[Side]
-) -> None:
-    """Refuse a rule that needs an order the interaction's inputs do not have."""
+    """Refuse a rule that needs an order the interaction's inputs do not have, NEON: and a cap with
+    a bound at no effect along a whole curve, which averages no effect."""
+    stretches = getattr(ispec, "_stretch", (None, None))
     for rule in rules:
+        at = rule._shown.no_effect
+        flat = rule.kind == "cap" and at in cast(tuple, rule.bounds)
         if rule.kind == "max_step" and all(side.limits(rule) is None for side in sides):
             raise ValueError(
                 f"Interaction {name!r}: {rule.describe()} limits the step between adjacent levels "
@@ -258,7 +243,16 @@ def _refuse_unordered(
                 "OrderedCategorical, give the distance along a spline that the limit is for, as "
                 "in max_step(0.1, per=1), or use cap"
             )
-        for parent, side in zip(parents, sides, strict=True):
+        for parent, side, stretch in zip(ispec.parent_names, sides, stretches, strict=True):
+            kind = specs[parent]._term_kind
+            if flat and stretch is None and kind != "categorical":
+                only = at if rule.against is None else "what it is against"
+                stretched = "" if kind == "numeric" else f", or put {parent!r} on a stretch"
+                raise ValueError(
+                    f"NEON: Interaction {name!r}: {rule.describe()} has a bound at {at}, and the "
+                    f"interaction averages {at} along {parent!r}, so it could only be {only} "
+                    f"everywhere. Move the bound away from {at}{stretched}"
+                )
             if rule.kind in DIFFERENCES_KINDS and side.rises is None:
                 raise ValueError(
                     f"Interaction {name!r}: {rule.describe()} needs an order on both inputs, and "
