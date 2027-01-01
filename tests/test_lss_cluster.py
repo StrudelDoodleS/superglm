@@ -1270,3 +1270,29 @@ def test_a_splice_refuses_a_piece_with_clusters(piece):
     above = sg.SuperGLM(family="binomial", terms=[sg.s("day")], **own["exceedance"])
     with pytest.raises(ValueError, match=f"splice does not support cluster=.*{piece}"):
         sg.Splice.from_models(body=body, tail=tail, exceedance=above, threshold=2.0)
+
+
+def test_a_level_in_one_cluster_has_a_settled_difference_and_no_error():
+    """Its error needs a second cluster; the difference does not, so asking for that alone
+    says nothing, as in SuperGLM."""
+    rng = np.random.default_rng(0)
+    day = rng.integers(0, 30, 600)
+    level = np.where(day == 0, "rare", rng.choice(["a", "b"], 600))
+    rows = pd.DataFrame({"level": level, "x": rng.normal(size=600), "day": day})
+    y = rng.poisson(np.exp(0.2 + 0.3 * rows.x + 0.5 * (rows.level == "a"))).astype(float)
+    with pytest.warns(UserWarning, match="depend on a single cluster"):
+        model = sg.SuperLSS(sg.PoissonLS(), mean=[sg.cat("level"), "x"], cluster="day")
+        model.fit_reml(rows, y)
+    new, asked = (
+        pd.DataFrame({"level": ["rare"], "x": [0.0]}),
+        {"reference": {"level": "a", "x": 0}},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        link = model.predict_link(new, **asked)
+        parts = model.term_contributions(new, **asked)
+    for read, figures in ((model.predict_link, link), (model.term_contributions, parts)):
+        with pytest.warns(UserWarning, match="left with NaN standard errors"):
+            same, errors = read(new, se_fit=True, **asked)
+        pd.testing.assert_frame_equal(same, figures)
+        assert np.isnan(errors.to_numpy()).any()

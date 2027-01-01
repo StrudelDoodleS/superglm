@@ -156,13 +156,14 @@ def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]
 
 
 def _with_directions(
-    fitted: Any, predictors: list[LinkPredictor], robust: bool = False
+    fitted: Any, predictors: list[LinkPredictor], robust: bool = False, *, errors: bool = True
 ) -> list[LinkPredictor]:
     """Attach terminal curvature null directions and boundary-only-row directions to each predictor.
 
-    Under ``cluster=``, also attaches the check withholding rows settled by a single cluster.
+    Under ``cluster=``, ``errors`` also attaches the check withholding rows settled by a single
+    cluster: it leaves their errors unjudged, and their predictions determined.
     """
-    found, shared = [], None if robust else shared_of(fitted)
+    found, shared = [], shared_of(fitted) if errors and not robust else None
     predictors = with_aliases(fitted, predictors, robust)
     for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
         own = None if shared is None else shared.of(predictor.state.parameter_index)
@@ -390,7 +391,11 @@ def _figures(
     robust errors already allow for dispersion mismatch. When ``level`` is supplied, returns
     two-sided interval half-widths via ``interval_reach`` in place of standard errors.
     """
-    predictors = _with_directions(fitted, link_predictors(fitted, covariance), robust)
+    # Calls requesting neither values nor errors come from posterior_bounds (blanking intervals)
+    # or posterior draw calls (where ``drawn`` is passed).
+    wanted = covariance is not None or beside is None
+    found = link_predictors(fitted, covariance)
+    predictors = _with_directions(fitted, found, robust, errors=wanted)
     if level is not None:
         reaches = interval_reach(fitted, level, "robust" if robust else "fixed")
         predictors = [replace(p, reach=its) for p, its in zip(predictors, reaches, strict=True)]
@@ -415,9 +420,6 @@ def _figures(
 
     targets = [(p, own(values, at), own(errors, at)) for at, p in enumerate(predictors)]
     causes, blank = fill(targets, frame, beside)
-    # Calls requesting neither values nor errors come from posterior_bounds (blanking intervals)
-    # or posterior draw calls (where ``drawn`` is passed).
-    wanted = covariance is not None or beside is None
     warn_of(causes, np.flatnonzero(blank), named=True, errors=wanted, drawn=drawn)
     if not robust and (covariance is not None or index is not None):
         _say_spread(fitted, index)
@@ -791,8 +793,10 @@ def term_parts(
     else:
         beside, added = _reference(fitted, frame, reference, offsets, reference_offsets)
     matrix, kind = resolved or (None, None)
+    predictors = link_predictors(fitted, matrix)
+    predictors = _with_directions(fitted, predictors, kind == "robust", errors=matrix is not None)
     values, errors, labels = fill_parts(
-        _with_directions(fitted, link_predictors(fitted, matrix), kind == "robust"),
+        predictors,
         added,
         frame,
         beside,
