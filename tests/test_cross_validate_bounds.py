@@ -278,6 +278,30 @@ def test_a_family_of_several_responses_is_told_that_bounds_are_not_for_it(monkey
         sg.cross_validate(model, X, y, cv=FOLDS, censored=True)
 
 
+def test_a_limit_below_every_count_bounds_no_fold():
+    """NEON: Guard the fold that trains on such rows: expected curvature refused its fit, and the
+    pooled score came from the other fold alone."""
+    row = np.arange(240)
+    y = np.random.default_rng(42).negative_binomial(3, 0.5, 240)
+    capped = (row >= 180) & (y > 4)
+    model = SuperLSS(sg.NegativeBinomialLS(), mean=[], coefficient_curvature="fisher")
+    below, none = (
+        sg.cross_validate(
+            model,
+            pd.DataFrame({"row": row}),
+            np.where(capped, 4, y),
+            cv=sg.WalkForward(train=6, test=3, expanding=False),
+            groups=row // 20,
+            fit_mode="fit",
+            truncation=(np.where(row < 40, limit, -np.inf), None),
+            censored=capped,
+        )
+        for limit in (-1.0, -np.inf)
+    )
+    assert np.isfinite(below.fold_scores["nll"]).all()
+    assert below.pooled_scores == none.pooled_scores
+
+
 class _Shuffled:
     """NEON: Repeated holdouts that shuffle one array in place and hand out views of it."""
 

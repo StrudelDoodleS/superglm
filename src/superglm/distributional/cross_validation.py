@@ -158,9 +158,9 @@ _SCORERS = {
 class RowBounds(NamedTuple):
     """NEON: The bounds given to ``cross_validate``, as arrays of one entry per row.
 
-    NEON: ``arrays`` are the two truncation sides and the flags as given, so the entries of a
-    zero-weight row may be anything. ``read``, the bounds that cut something off, and ``plan``, the
-    family's likelihood of the rows under them, leave such rows out.
+    NEON: ``arrays`` are the two truncation sides and the flags, without lower limits that cut
+    nothing off; the entries of a zero-weight row may be anything. ``read``, the same bounds, and
+    ``plan``, the family's likelihood of the rows under them, leave such rows out.
     """
 
     arrays: Any
@@ -227,8 +227,10 @@ class LSSFolds:
         weights = self._weights(row_weights, n)
         arrays, rows = unvalidated_bound_arrays(truncation, censored, n), weights.input_positions
         seen: Any = observed_rows(family, y[rows], arrays, rows)
-        plan = family.bind_likelihood(y[rows], weights, seen)
-        return RowBounds(arrays, seen.bounds.on_support(floor), plan)
+        plan, read = family.bind_likelihood(y[rows], weights, seen), seen.bounds.on_support(floor)
+        lower = np.array(arrays[0])
+        lower[rows] = read.lower  # NEON: A limit that cuts nothing off bounds no fold either.
+        return RowBounds((lower, *arrays[1:]), read, plan)
 
     def _weights(self, w, n: int):
         """NEON: The weights ``w`` of ``n`` rows, read under the model's declared contract."""
