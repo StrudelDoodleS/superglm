@@ -22,9 +22,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm import links
-from superglm.export._c_parts import Part, Parts, at, power_over, refuse
+from superglm.export._c_parts import Answer, Part, Parts, at, power_over, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
-from superglm.export.c_header import NAN, Answer, function, number, reading, table, whole_text
+from superglm.export.c_header import NAN, function, number, reading, table, whole_text
 
 _WORD = 2**31 - 1  # the largest whole number of 32 bits
 # The most cells one header may hold. This many are 8 MB of text that gcc 14 reads in 2 s; four times
@@ -198,7 +198,7 @@ def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
     return "\n    else ".join([*chain, f"{{ sum += {add}; }}"])
 
 
-def fixed_text(answer: Answer, parts: Parts, within: float) -> tuple[str, str]:
+def fixed_text(answer: Answer, parts: Parts, within: float) -> str:
     """Emit the scorer with whole-number look-up tables within ``within`` of ``predict()``."""
     names, f = parts.names, parts.names.function
     for part in parts.parts:

@@ -295,11 +295,7 @@ def _expand_grouped_term(
     # no rows for an entire group. Keep every member of each fitted group,
     # including absent members, without inventing an effect for an unfitted
     # group. Explicitly bound, pinned groups remain in ti.levels and expand.
-    expanded_levels = [
-        lev
-        for lev in grouping.all_original_levels
-        if str(grouping.original_to_group[lev]) in group_idx
-    ]
+    expanded_levels = grouping._members_of(grouped_levels)
     indices = [group_idx[str(grouping.original_to_group[lev])] for lev in expanded_levels]
 
     log_rel = np.asarray(ti.log_relativity)[indices]

@@ -2959,9 +2959,10 @@ class SuperLSS:
         >>> "double wind_location(double hour)" in text, "double wind_scale(double hour)" in text
         (True, True)
         """
-        from superglm.export.lss_c_header import lss_c_text
+        from superglm.export.c_header import c_text
+        from superglm.export.lss_c_header import parameters_text
 
-        return lss_c_text(self, within, name)
+        return c_text(self, within, name, parameters_text)
 
     def summary(
         self,

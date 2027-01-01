@@ -1,8 +1,8 @@
 """NEON: C99 header of a fitted ``SuperLSS``, one function for each parameter (``SuperLSS.to_c``).
 
-``lss_c_text`` shows each parameter to ``_c_parts.parts_of`` with the attributes of a ``SuperGLM``
-(``_one_parameter``) and puts what ``c_header.text_of`` writes for each into one file, behind one
-include guard, so that two files with a function of the same name do not compile together.
+``parameters_text`` shows each parameter to ``_c_parts.parts_of`` with the attributes of a
+``SuperGLM`` (``_as_glm``) and joins what ``c_header.text_of`` writes for each under one head;
+``c_header.c_text`` makes a file of it.
 ``value_lines`` is the step a ``SuperLSS`` has of its own: from the linear predictor to a
 parameter that stays inside its support.
 
@@ -17,28 +17,14 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
-
-from superglm import links
-from superglm._family_link import _has_arithmetic_override
 from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
 from superglm.distributional.families.tweedie import BoundedPowerLink
 from superglm.distributional.family import ParameterSupport, family_label
 from superglm.distributional.offsets import sources_of
 from superglm.distributional.posterior import _single_parameter
-from superglm.export._c_parts import Names, parts_of
-from superglm.export.c_header import (
-    _MEANS,
-    NAN,
-    Answer,
-    check,
-    guarded,
-    no_c_for,
-    number,
-    said,
-    text_of,
-)
+from superglm.export._c_parts import Answer, Names, parts_of
+from superglm.export.c_header import _MEANS, NAN, inverse_of, number, said, text_of
 
 
 def _logistic(link: Any) -> str:
@@ -47,7 +33,7 @@ def _logistic(link: Any) -> str:
 
 def _between(value: str, lower: float, upper: float) -> str:
     """NEON: ``value`` held one float inside both walls, as the two links that use it do."""
-    least, most = np.nextafter(lower, upper), np.nextafter(upper, lower)
+    least, most = math.nextafter(lower, upper), math.nextafter(upper, lower)
     return f"fmin(fmax({value}, {number(least)}), {number(most)})"
 
 
@@ -67,29 +53,23 @@ def value_lines(link: Any, support: ParameterSupport) -> list[str]:
     link, a value rounded onto an open end other than 0 moved one float inside, ``NAN`` outside the
     support.
     """
-    if type(link) not in _VALUES or _has_arithmetic_override(link):
-        raise no_c_for(link)
-    lines, value = [], _VALUES[type(link)](link)
+    lines, value = inverse_of(link, _VALUES, (-math.inf, math.inf))
     if value != "eta":
-        low, high = links.declared_eta_domain(link) or (-math.inf, math.inf)
-        lines.append(f"if (!(eta > {number(low)} && eta < {number(high)})) return {NAN};")
         lines.append(f"eta = {value};")
     elif support == ParameterSupport():
-        return ["return eta;"]
+        return [*lines, "return eta;"]
     tests = []
     for bound, closed, way, sign in (
         (support.lower, support.lower_inclusive, math.inf, ">"),
         (support.upper, support.upper_inclusive, -math.inf, "<"),
     ):
         if bound and not closed:
-            inside = np.nextafter(bound, way)
-            lines.append(f"if (eta == {number(bound)}) eta = {number(inside)};")
-        end = -way if bound is None else bound
-        tests.append(f"eta {sign}{'=' * closed} {number(end)}")
+            lines.append(f"if (eta == {number(bound)}) eta = {number(math.nextafter(bound, way))};")
+        tests.append(f"eta {sign}{'=' * closed} {number(-way if bound is None else bound)}")
     return [*lines, f"return {' && '.join(tests)} ? eta : {NAN};"]
 
 
-def _one_parameter(fitted: Any, k: int) -> SimpleNamespace:
+def _as_glm(fitted: Any, k: int) -> SimpleNamespace:
     """NEON: Parameter ``k`` of a fit with the attributes ``parts_of`` reads of a ``SuperGLM``."""
     state, compiled = fitted.layout.predictors[k], fitted.compiled_predictors[k].compiled
     own, first = fitted.prediction_coefficients[state.coefficient_slice], state.intercept_index
@@ -110,14 +90,13 @@ def _offset_said(template: Any) -> str:
     """NEON: What a parameter's ``offset`` argument is the sum of; empty without an offset."""
     sources = sources_of(template)
     terms = [f'"{said(source)}"' for source in sources if isinstance(source, str)]
-    if len(terms) < len(sources):  # NEON: a row array, given with each prediction
-        terms.append(f'offsets["{said(template.name)}"]')
+    # NEON: a row array, given with each prediction
+    terms += [f'offsets["{said(template.name)}"]'] * (len(terms) < len(sources))
     return f"{' + '.join(terms)} of predict_parameters()" if terms else ""
 
 
-def lss_c_text(model: Any, within: float | None, name: str) -> str:
-    """NEON: Return the C99 header string for ``SuperLSS.to_c``."""
-    check(within, name)
+def parameters_text(model: Any, within: float | None, name: str) -> str:
+    """NEON: The head of a fitted ``SuperLSS`` and the scorer of each parameter, for ``c_text``."""
     fitted = model._require_fitted()
     family, allocated = fitted.family, Names(name)
     title, mean = f"{said(family_label(family))} family", _single_parameter(family, "mean")
@@ -126,14 +105,11 @@ def lss_c_text(model: Any, within: float | None, name: str) -> str:
     functions = [allocated.own(parameter) for parameter in fitted.parameter_names]
     head, texts = [f"Fitted superglm model: {title}, one function for each parameter."], []
     others = set(functions)  # NEON: no two functions share a name; arguments may
-    for k, (function, template) in enumerate(
-        zip(functions, fitted.fit_state.predictor_templates, strict=True)
-    ):
+    for k, template in enumerate(fitted.fit_state.predictor_templates):
         link, column = fitted.layout.predictors[k].link, f'"{said(template.name)}"'
         told = ", which is what model.predict() returns" * (k == mean)
-        head.append(f"  {function}(): {column}{told}.")
-        names = Names(function, others)
-        parts = parts_of(_one_parameter(fitted, k), names, _offset_said(template))
+        head.append(f"  {functions[k]}(): {column}{told}.")
+        parts = parts_of(_as_glm(fitted, k), Names(functions[k], others), _offset_said(template))
         answer = Answer(
             f"{title}, parameter {column}, {type(link).__name__}",
             f"model.predict_parameters()[{column}]",
@@ -141,11 +117,11 @@ def lss_c_text(model: Any, within: float | None, name: str) -> str:
             value_lines(link, family.parameters[k].support),
             ", except one whose parameters together form no distribution" * (tied and k == 0),
         )
-        texts.append("\n" + "".join(text_of(answer, parts, within)))
-        others |= names.taken - {given.name for given in parts.inputs}
+        texts.append("\n" + text_of(answer, parts, within))
+        others |= parts.names.taken - {given.name for given in parts.inputs}
     head += ["No function here returns what model.predict() does."] * (mean is None)
     if tied:
         head.append("Some rows have no distribution: their parameters do not fit together. There")
         head.append("model.predict_parameters() and model.predict() give NaN, and a function here,")
         head.append("which reads the columns of one parameter, still returns its number.")
-    return guarded(name, "/* " + "\n * ".join(head) + "\n */\n", "".join(texts))
+    return "/* " + "\n * ".join(head) + "\n */\n" + "".join(texts)

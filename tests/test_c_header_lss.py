@@ -5,6 +5,7 @@ another number than the model, or the header does not compile.
 """
 
 import ctypes
+import itertools
 import pickle
 import re
 import subprocess
@@ -80,6 +81,7 @@ FAMILIES = {
     "GeneralizedParetoLSS": (sg.GeneralizedParetoLSS(), _Y),
     "GammaMixtureLSS": (sg.GammaMixtureLSS(), _Y * np.where(_COUNT > 2, 8.0, 1.0)),
     "Hurdle": (sg.Hurdle(sg.GammaLS()), np.where(_COUNT > 1, _Y, 0.0)),
+    "Hurdle, cloglog": (sg.Hurdle(sg.GammaLS()), np.where(_COUNT > 1, _Y, 0.0)),
 }
 
 
@@ -89,28 +91,16 @@ def test_every_link_to_the_ends_of_its_parameter(name, tmp_path):
     """NEON: A parameter would pass its floor or its wall, or have a value where the model has none.
 
     An offset on every parameter takes each linear predictor from far below to far above its range.
+    NEON: The cloglog link of a hurdle's zeros read as ``1 - z`` would give the chance of no zero.
     """
     family, y = FAMILIES[name]
     names = [parameter.name for parameter in family.parameters]
-    none = np.zeros(N)
-    model = _fit(
-        family, y, **{each: sg.bind_predictor(family, each, offset=none) for each in names}
-    )
+    none, link = np.zeros(N), {"zero": "cloglog"} if "cloglog" in name else {}
+    terms = {n: sg.bind_predictor(family, n, offset=none, link=link.get(n)) for n in names}
+    model = _fit(family, y, **terms)
     far = np.concatenate([np.linspace(-800, 800, 801), np.linspace(-45, 45, 400)])
     rows = pd.DataFrame({"x": np.zeros(len(far))})
     _agree(model, rows, tmp_path, offsets=dict.fromkeys(names, far))
-
-
-@needs_cc
-def test_the_chance_of_zero_on_the_cloglog_link(tmp_path):
-    """NEON: The link of a hurdle's zeros that reads ``1 - z`` would give the chance of no zero."""
-    family, y = FAMILIES["Hurdle"]
-    zero = family.zero(link="cloglog", offset=np.zeros(N))
-    others = {each: getattr(family, each)(offset=np.zeros(N)) for each in ("mean", "scale")}
-    model = _fit(family, y, zero=zero, **others)
-    far = np.linspace(-60, 60, 501)
-    offsets = dict.fromkeys(("mean", "scale", "zero"), far)
-    _agree(model, pd.DataFrame({"x": far}), tmp_path, offsets=offsets)
 
 
 def _pair():
@@ -136,11 +126,9 @@ TERMS = {
 
 
 @needs_cc
-@pytest.mark.parametrize(
-    ("terms", "within"), [*((terms, None) for terms in TERMS), ("curves", 0.02), ("lines", 0.02)]
-)
+@pytest.mark.parametrize("terms", TERMS)
 @pytest.mark.parametrize("parameter", ["location", "scale"])
-def test_every_term_on_the_first_and_on_a_later_parameter(parameter, terms, within, tmp_path):
+def test_every_term_on_the_first_and_on_a_later_parameter(parameter, terms, tmp_path):
     """NEON: A term of the spread would be read with the coefficients of another parameter.
 
     The other parameter reads one of the same columns, with other numbers for it.
@@ -154,12 +142,14 @@ def test_every_term_on_the_first_and_on_a_later_parameter(parameter, terms, with
     fills = {parameter: TERMS[terms](), other: [sg.term("z", sg.Numeric())]}
     y = np.nan_to_num(lift) + rng.normal(0, np.exp(np.nan_to_num(lift) / 2 - 1))
     model = _fit(sg.GaussianLS(), y, X, **fills)
-    rows = X if within else _beyond(X, "x", rng)
-    if terms == "curves":
-        rows = rows.assign(area=rows["area"].where(rows.index % 5 > 0, "nowhere"))
-        rows.loc[2::5, "firm"] = "a new one"
-    _agree(model, rows, tmp_path, within)
-    _agree(pickle.loads(pickle.dumps(model)), rows, tmp_path, within, name="again")
+    saved = pickle.loads(pickle.dumps(model))
+    for within in (None, 0.02) if terms in ("curves", "lines") else (None,):
+        rows = X if within else _beyond(X, "x", rng)
+        if terms == "curves":
+            rows = rows.assign(area=rows["area"].where(rows.index % 5 > 0, "nowhere"))
+            rows.loc[2::5, "firm"] = "a new one"
+        _agree(model, rows, tmp_path, within)
+        _agree(saved, rows, tmp_path, within, name="again")
 
 
 @needs_cc
@@ -186,8 +176,7 @@ def test_a_row_one_parameter_cannot_read_still_has_the_other(tmp_path):
 
 
 @needs_cc
-@pytest.mark.parametrize("within", [None, 0.01])
-def test_each_parameter_has_its_own_offset(within, tmp_path):
+def test_each_parameter_has_its_own_offset(tmp_path):
     """NEON: One parameter would be given the other's offset, or the file not say what to pass."""
     X, lift, rng = _data()
     X["size"], X["days"] = rng.normal(0, 0.3, (2, N))
@@ -203,16 +192,16 @@ def test_each_parameter_has_its_own_offset(within, tmp_path):
     }
     y = rng.gamma(2.0, np.exp(0.3 * lift + X["size"]))
     model = _fit(family, y, X, **predictors)
-    text, want = model.to_c(within=within), model.predict_parameters(X, offsets={"scale": given})
-    mean, scale = _parts(text).values()
-    assert re.search(r'offset: "\(offset\)", .*"size" of predict_parameters\(\)', mean)
-    assert '"size" + "days" + offsets["scale"] of predict_parameters()' in scale
-    for name, part, offset in (
-        ("mean", mean, X["size"]),
-        ("scale", scale, X["size"] + X["days"] + given),
-    ):
-        got = _call(text, _arguments(part, X, offset), tmp_path, f"score_{name}")
-        assert np.max(np.abs(np.log(got / want[name]))) < (within or 1e-12)
+    want = model.predict_parameters(X, offsets={"scale": given})
+    sums = {"mean": X["size"], "scale": X["size"] + X["days"] + given}
+    for within in (None, 0.01):
+        text = model.to_c(within=within)
+        mean, scale = _parts(text).values()
+        assert re.search(r'offset: "\(offset\)", .*"size" of predict_parameters\(\)', mean)
+        assert '"size" + "days" + offsets["scale"] of predict_parameters()' in scale
+        for (name, offset), part in zip(sums.items(), (mean, scale)):
+            got = _call(text, _arguments(part, X, offset), tmp_path, f"score_{name}")
+            assert np.max(np.abs(np.log(got / want[name]))) < (within or 1e-12)
 
 
 @needs_cc
@@ -233,8 +222,7 @@ def test_a_parameter_without_terms_takes_nothing(tmp_path):
 
 @needs_cc
 @pytest.mark.skipif(CXX is None, reason="no C++ compiler (c++, g++ or clang++) here")
-@pytest.mark.parametrize("within", [None, 0.05])
-def test_no_two_functions_share_a_name(within, tmp_path):
+def test_no_two_functions_share_a_name(tmp_path):
     """NEON: Two parameters would define one name twice, and the file not compile.
 
     The helper of the column "pool" in the function of "car" has the name of the class "car_pool",
@@ -250,7 +238,7 @@ def test_no_two_functions_share_a_name(within, tmp_path):
     family = sg.MultinomialLSS(classes, reference="walk")
     names = [parameter.name for parameter in family.parameters]
     model = _fit(family, rng.choice(classes, N), X, **dict.fromkeys(names, terms))
-    for name in ("m", "a" * 31):
+    for name, within in itertools.product(("m", "a" * 31), (None, 0.05)):
         text = model.to_c(within=within, name=name)
         assert text.isascii()
         tags = re.findall(r"^(?:enum|static .*?) (\w+)(?: \{$|\(| = )", text, re.M)
@@ -258,12 +246,13 @@ def test_no_two_functions_share_a_name(within, tmp_path):
         assert len(set(tags + constants)) == len(tags + constants)
         assert max(map(len, tags + constants)) <= 63
         _agree(model, X, tmp_path, within, name=name)
-        (tmp_path / f"{name}.h").write_text(text, encoding="ascii")
-    main = "".join(f'#include "{each}.h"\n' for each in ("m", "a" * 31))
-    (tmp_path / "main.cpp").write_text(main, encoding="ascii")
-    command = [CXX, "-std=c++11", *STRICT, "-fsyntax-only", "main.cpp"]
-    built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
-    assert built.returncode == 0, built.stderr
+        (tmp_path / f"{name}{within}.h").write_text(text, encoding="ascii")
+    for within in (None, 0.05):
+        main = "".join(f'#include "{each}{within}.h"\n' for each in ("m", "a" * 31))
+        (tmp_path / "main.cpp").write_text(main, encoding="ascii")
+        command = [CXX, "-std=c++11", *STRICT, "-fsyntax-only", "main.cpp"]
+        built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert built.returncode == 0, built.stderr
 
 
 @pytest.mark.parametrize(
@@ -276,10 +265,15 @@ def test_no_two_functions_share_a_name(within, tmp_path):
     ids=["gamma", "hurdle", "hurdle, base"],
 )
 def test_the_head_says_which_function_is_predict(family, mean):
-    """NEON: A reader would take the mean of the rows above 0 for the model's prediction."""
+    """NEON: A reader would take the mean of the rows above 0 for the model's prediction.
+
+    NEON: A family whose parameters always fit together is not said to have rows without a
+    distribution."""
     y = np.where(_COUNT > 1, _Y, 0.0) if isinstance(family, type(sg.Hurdle(sg.GammaLS()))) else _Y
     model = _fit(family, y, scale=[sg.term("z", sg.Numeric())])
-    head = model.to_c().split("*/")[0]
+    text = model.to_c()
+    head = text.split("*/")[0]
+    assert "distribution:" not in head and "form no distribution" not in text
     said = re.findall(r"(\w+)\(\): .* model\.predict\(\) returns", head)
     assert said == ([mean] if mean else [])
     assert ("No function here returns what model.predict() does" in head) == (mean is None)
@@ -296,12 +290,8 @@ def test_the_head_names_the_rows_without_a_distribution():
     head, _, text = model.to_c().partition("*/")
     assert "Some rows have no distribution" in head
     assert text.count("except one whose parameters together form no distribution") == 1
-    row = X.head(1).assign(
-        z=-50.0
-    )  # NEON: a mean near 0 or far too large, whatever the slope's sign
-    assert np.isnan(model.predict(pd.concat([row, row.assign(z=50.0)]))).any()
-    plain = _fit(sg.GammaLS(), _Y, X, mean=[sg.term("z", sg.Numeric())]).to_c()
-    assert "distribution:" not in plain and "form no distribution" not in plain
+    # NEON: a mean near 0 or far too large, whatever the slope's sign
+    assert np.isnan(model.predict(X.head(2).assign(z=[-50.0, 50.0]))).any()
 
 
 @needs_cc
