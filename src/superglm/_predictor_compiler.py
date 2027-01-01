@@ -510,9 +510,9 @@ class _Build:
         """
         from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
 
-        up = (*UPPER_BOUNDARIES, *(["zero"] if self.parameter in RISE_ON_ZEROS else []))
-        ways = ["one" if end in up else "zero" for end in self.response_ends] or ["zero"]
-        stops = list(zip(ways, self.informative, strict=True))
+        up = self.parameter in RISE_ON_ZEROS
+        ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
+        stops = list(zip(ways or ["zero"], self.informative, strict=True))
         if self.parameter in ("zero", "extra_zero"):
             stops.append(("zero", (self.sample_weight > 0.0) & ~self.informative[0]))
         return stops

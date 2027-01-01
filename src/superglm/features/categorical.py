@@ -762,12 +762,11 @@ class Categorical(RuledTerm):
 
         info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
         if averaged:
-            bounded: set = set()
+            held = np.zeros(len(self._levels), dtype=bool)
             for way, rows in stops:
-                claims = np.bincount(codes[rows], minlength=len(self._levels))
-                gone = {self._levels[i] for i in np.flatnonzero(claims == 0)}
-                bounded |= gone & self._bounded_levels(gone, way)
-            held = [level in bounded for level in self._levels]
+                gone = np.bincount(codes[rows], minlength=len(held)) == 0
+                bounded = self._bounded_levels(set(itertools.compress(self._levels, gone)), way)
+                held |= gone & [level in bounded for level in self._levels]
             row = shares(effective, codes, [rows for _, rows in stops], held)[emitted]
             self._blank = replace(self._blank or Blank(False, None, 0), row=row)
             blank = codes == len(self._levels) - 1

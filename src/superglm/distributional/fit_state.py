@@ -1281,9 +1281,8 @@ def _disclosures(
             diagnosis = None
         if isinstance(diagnosis, Exception) and str(diagnosis):
             messages.append(str(diagnosis))
-    behind: list[
-        str
-    ] = []  # NEON: What the rule-free fit says of its errors, which are those shown.
+    # NEON: What the rule-free fit says of its errors, which are those shown.
+    behind: list[str] = []
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
@@ -1308,13 +1307,8 @@ def _disclosures(
     # A zero family's leading parameters belong to its base family, so check the base wall first;
     # the returned WallDecision belongs to the outer family.
     laws = (getattr(family, "base", None), family)
-    for law, fit in itertools.product(laws, (covariance_source, solver_result)):
-        if (
-            not isinstance(law, WallDisclosingFamily)
-            or fit is None
-            or fit.theta is None
-            or layout is None
-        ):
+    for law, fit in itertools.product(laws, filter(None, (covariance_source, solver_result))):
+        if not isinstance(law, WallDisclosingFamily) or fit.theta is None or layout is None:
             continue
         wall = None
         try:
@@ -1326,10 +1320,9 @@ def _disclosures(
                 message = _wall_message(law, wall, **({"hurdle": True} if inside else {}))
         except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
             message = None
-        if fit is covariance_source:
-            behind.extend([message] if message else ())
-            continue
-        if message:
+        if message and fit is covariance_source:
+            behind.append(message)
+        elif message:
             messages.append(message)
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:

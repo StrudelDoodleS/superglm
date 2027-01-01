@@ -310,8 +310,6 @@ def open_directions(
     if rank.rank < rank.width:
         null = rank.null_basis()
         nulls.append(null if face is None else kept(face, "null_basis") @ null)
-    if not nulls:
-        return [], np.ones(0)
     diagonal = kept(result, "terminal_penalized_curvature").diagonal()
     scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
     return [np.linalg.qr(null * scale[:, None])[0] for null in nulls], scale
