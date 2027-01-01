@@ -125,7 +125,7 @@ def rows_bounded(
     if floor == -np.inf or bounds_left_open(arrays):
         return not bounds_left_open(arrays)
     rows = np.arange(n_rows) if scored is None else np.flatnonzero(scored)
-    outcomes = np.broadcast_to(np.asarray(y, dtype=np.float64), (n_rows,))[rows]
+    outcomes = np.asarray(np.broadcast_to(y, (n_rows,))[rows], dtype=np.float64)
     bounds = resolve_response_bounds(outcomes, arrays, rows)
     bounds = None if bounds is None else bounds.on_support(floor)
     return bounds is not None and bool(len(bounds.truncated_rows()) + len(bounds.censored_rows()))

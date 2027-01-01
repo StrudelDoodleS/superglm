@@ -273,6 +273,43 @@ def test_a_family_of_several_responses_is_told_that_bounds_are_not_for_it(monkey
         sg.cross_validate(model, X, y, cv=FOLDS, censored=True)
 
 
+class _Shuffled:
+    """NEON: Repeated holdouts that shuffle one array in place and hand out views of it."""
+
+    def split(self, X, y=None, groups=None):
+        order, rng = np.arange(len(X)), np.random.default_rng(1)
+        for _ in range(3):
+            rng.shuffle(order)
+            yield order[: N // 2], order[N // 2 :]
+
+
+def test_a_splitter_that_reuses_its_array_keeps_its_folds(rows):
+    """NEON: Guard the folds of bounded rows, which are all read before the first fit: each of them
+    turned into the last one."""
+    _X, y, _shift, _low, high, _counts = rows
+    given = {"y": np.minimum(y, high), "censored": y > high}
+    found = _cv(rows, **given, cv=_Shuffled())
+    folds = [(np.array(train), np.array(test)) for train, test in _Shuffled().split(np.zeros(N))]
+    for (_, test), (_, wanted) in zip(found.fold_indices, folds, strict=True):
+        np.testing.assert_array_equal(test, wanted)
+
+
+def test_a_missing_response_of_weight_0_is_not_read(rows):
+    """NEON: Guard ``pd.NA`` in a row that no fit and no score reads, as ``fit`` allows it."""
+    _X, y, _shift, _low, high, _counts = rows
+    seen, weight = pd.Series(np.minimum(y, high), dtype="Float64"), np.ones(N)
+    given = {
+        "censored": y > high,
+        "cv": sg.WalkForward(test=3, train=5),
+        "groups": np.arange(N) // 50,
+    }
+    weight[3] = 0.0
+    whole = _cv(rows, y=seen.copy(), sample_weight=weight, **given)
+    seen[3] = pd.NA
+    missing = _cv(rows, y=seen, sample_weight=weight, **given)
+    assert missing.pooled_scores == whole.pooled_scores
+
+
 @pytest.mark.parametrize("family", [GammaLS(), sg.NegativeBinomialLS()])
 def test_an_impossible_row_is_named_by_its_place_in_the_table(rows, family, monkeypatch):
     """NEON: A gamma amount of at most 0 and a count inside ``(1.1, 1.9]`` have no probability: the call

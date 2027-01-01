@@ -1322,17 +1322,15 @@ def cross_validate(
     # (fold, score) pairs whose score was refused: they read ``error_score`` and leave the means.
     refused_cells: set[tuple[int, str]] = set()
     splits = (walk or cv).split(X, y, groups)
+    if walk is None:  # NEON: A splitter may hand out the same arrays for every fold.
+        splits = ((np.array(train), np.array(test)) for train, test in splits)
     if bounds is not None:
         # NEON: What a fit would refuse for a fold's training rows is refused before the first fit.
         splits = list(splits)
         bounds.refuse_training_rows(model, splits)
     for fold_i, (train_idx, test_idx) in enumerate(splits):
-        train_idx = np.asarray(train_idx)
-        test_idx = np.asarray(test_idx)
         # WalkForward folds are already read-only views of one shared index array; avoid copying.
-        fold_indices_list.append(
-            (train_idx.copy(), test_idx.copy()) if walk is None else (train_idx, test_idx)
-        )
+        fold_indices_list.append((train_idx, test_idx))
 
         record: dict[str, Any] = {
             "fold": fold_i,
