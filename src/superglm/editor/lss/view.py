@@ -211,6 +211,7 @@ def _same_read_columns(lss: SuperLSS, frame: EagerFrame, positions: NDArray[np.i
         (
             *_required_columns(fitted.compiled_predictors),
             *offset_columns(fitted.fit_state.predictor_templates),
+            *(() if lss._cluster is None else (lss._cluster,)),
         )
     )
     return all(

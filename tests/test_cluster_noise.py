@@ -16,7 +16,7 @@ import pytest
 
 import superglm as sg
 from superglm.distributional.prediction_design import DesignRows
-from superglm.model import cluster_ops
+from superglm.model import cluster_finish
 from superglm.reml import cluster_noise
 from superglm.reml.cluster_allowance import smoothing_allowance
 from tests._cluster_reference import Dense, components
@@ -235,8 +235,10 @@ def test_with_the_noise_reml_assumes_the_smoothing_is_remls(book, monkeypatch):
 def _seen(monkeypatch, model, frame, y, **options):
     """Capture the ``(mode, clusters, parts)`` passed to the final ``measure`` call of a fit."""
     given = []
-    measure = cluster_ops.measure
-    monkeypatch.setattr(cluster_ops, "measure", lambda *a, **k: given.append(a) or measure(*a, **k))
+    measure = cluster_finish.measure
+    monkeypatch.setattr(
+        cluster_finish, "measure", lambda *a, **k: given.append(a) or measure(*a, **k)
+    )
     model.fit_reml(frame, y, **options)
     return given[-1]
 

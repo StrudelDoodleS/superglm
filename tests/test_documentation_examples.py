@@ -859,7 +859,7 @@ def test_the_related_rows_guide_runs():
     """Execute every Python block in the related-rows guide in order and verify its behaviour.
 
     Checks that ``cluster=`` yields a smoother curve with a wider confidence band, and that
-    ``horizon=`` does not flag a null signal.
+    ``horizon=`` does not flag a null signal, in a mean or, over a rough spell, in a spread.
     """
     path = _ROOT / "docs/how-to/fit-related-rows.md"
     made = {"__name__": "__main__"}
@@ -872,6 +872,16 @@ def test_the_related_rows_guide_runs():
     assert np.median(together.se_log_relativity) > 1.5 * np.median(apart.se_log_relativity)
     signal = next(row for row in made["signals"].summary()._coef_rows if row.is_spline)
     assert signal.wald_p > 0.05
+    risk, daily = made["risk"], made["daily_returns"]
+    alone = superglm.SuperLSS(
+        superglm.GaussianLS(),
+        location=[superglm.s("mood")],
+        scale=[superglm.s("mood")],
+        cluster="date",
+    ).fit_reml(daily, daily["today"])
+    called = [m.term_test("scale", "mood").p_value for m in (risk, alone)]
+    assert called[0] > 0.05 > 0.01 > called[1]
+    assert risk.summary()["clusters"]["horizon"] == 60
 
 
 def test_the_forecast_over_time_guide_runs():

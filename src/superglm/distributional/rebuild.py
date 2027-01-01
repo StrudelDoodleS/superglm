@@ -151,6 +151,8 @@ def unfitted_clone(source: Any, templates: tuple[Predictor, ...] | None = None) 
         n_bins=source._n_bins_config(),
         separation=source._separation,
         coefficient_curvature=source._coefficient_curvature,
+        cluster=source._cluster,
+        horizon=source._horizon,
     )
 
 

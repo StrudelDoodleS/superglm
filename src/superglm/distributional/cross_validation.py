@@ -243,7 +243,8 @@ class LSSFolds:
                     )
 
     def read_columns(self, frame) -> tuple[str, ...]:
-        """The columns the predictors read: their terms and their interactions' parents."""
+        """The columns the predictors read: their terms and their interactions' parents, with the
+        one ``cluster=`` names."""
         names = [
             name
             for predictor in self.model._predictors
@@ -257,6 +258,8 @@ class LSSFolds:
                 ),
             )
         ]
+        if self.model._cluster is not None:
+            names.append(self.model._cluster)
         return tuple(sorted(dict.fromkeys(names), key=repr))
 
     def weights_must_be_positive(self) -> bool:

@@ -273,12 +273,18 @@ def _keyword_predictor(family: DistributionalFamily, name: str, given: object) -
 
 
 def keyword_predictors(
-    family: DistributionalFamily, given: Mapping[str, object], options: Mapping[str, object]
+    family: DistributionalFamily,
+    given: Mapping[str, object],
+    options: Mapping[str, object],
+    placed: Sequence[object] = (),
 ) -> tuple[BoundPredictor, ...]:
     """Build predictor declarations from ``<parameter>=...`` keywords passed to ``SuperLSS``.
 
     Constructor keyword names in ``options`` take precedence over any parameter
-    with the same name; passing terms under such a name raises ``TypeError``.
+    with the same name, raising ``TypeError`` if passed terms. A parameter named
+    ``cluster`` also raises ``TypeError`` when ``cluster=`` is non-None (because
+    both accept a column name), unless that parameter is already declared
+    positionally in ``placed``.
     """
     names = [parameter.name for parameter in validate_family(family)]
     kind = family_label(family)
@@ -289,8 +295,10 @@ def keyword_predictors(
                 f"{_parameter_list(family)}. Its other options are {', '.join(options)}."
             )
     declared = list | tuple | BoundTerm | BoundInteraction | BoundOffset | BoundPredictor
+    open_to_both = {"cluster"} - {getattr(each, "name", None) for each in placed}
     for name in names:
-        if isinstance(options.get(name), declared):
+        value = options.get(name)
+        if isinstance(value, declared) or (name in open_to_both and value is not None):
             raise TypeError(
                 f"{name}= is a SuperLSS option, so it cannot declare the {name!r} parameter "
                 f"of {kind}. Pass it positionally after the family instead: "

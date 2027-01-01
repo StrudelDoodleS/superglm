@@ -490,6 +490,18 @@ class SuperLSS:
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,
         non-censored) observations.
+    cluster : hashable, optional
+        Name of the column in ``X`` identifying clusters of rows that share
+        noise, such as a date or site, read only at fit time (never by
+        ``predict``). With ``cluster`` set, ``fit_reml`` adjusts smoothing in
+        every parameter to match the cluster-level noise, and standard errors,
+        confidence bands, tests and joint intervals rest on the number of
+        clusters rather than rows. ``fit`` adjusts inference only.
+    horizon : int, optional
+        Number of consecutive distinct sorted labels of ``cluster`` covered by
+        each response, such as ``21`` for a 21-day return. For a spread
+        parameter, set ``horizon`` to cover the duration of volatility spells
+        as well as response overlap. Requires ``cluster``.
 
     Notes
     -----
@@ -542,6 +554,9 @@ class SuperLSS:
     _given_lambdas: Mapping[str, float] | None = None
     # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
     _free_levels_model: SuperLSS | None = None
+    # Class defaults so pickled models without cluster attributes unpickle cleanly.
+    _cluster: Hashable | None = None
+    _horizon: int | None = None
 
     def __init__(
         self,
@@ -553,6 +568,8 @@ class SuperLSS:
         n_bins: int | Mapping[str, int] = 256,
         separation: Literal["warn", "error", "ignore"] = "warn",
         coefficient_curvature: Literal["observed", "fisher"] = "observed",
+        cluster: Hashable | None = None,
+        horizon: int | None = None,
         **parameters: ParameterInput,
     ) -> None:
         options = {
@@ -561,8 +578,10 @@ class SuperLSS:
             "n_bins": n_bins,
             "separation": separation,
             "coefficient_curvature": coefficient_curvature,
+            "cluster": cluster,
+            "horizon": horizon,
         }
-        predictors = (*predictors, *keyword_predictors(family, parameters, options))
+        predictors = (*predictors, *keyword_predictors(family, parameters, options, predictors))
         if not isinstance(discrete, bool):
             raise TypeError("discrete must be bool")
         self._separation = validate_separation_policy(separation)
@@ -570,6 +589,10 @@ class SuperLSS:
         self._predictors = _owned_predictors(self._family, templates)
         self._coefficient_curvature = _coefficient_curvature(self._family, coefficient_curvature)
         self._weight_contract = WeightContract(semantics=weight_semantics)
+        if cluster is not None or horizon is not None:
+            from superglm.model.cluster_ops import validate_cluster
+
+            self._cluster, self._horizon = validate_cluster(cluster, horizon)
         self._discrete = discrete
         self._n_bins = _owned_n_bins(n_bins)
         self._model: DenseDistributionalModel | None = None
@@ -751,6 +774,8 @@ class SuperLSS:
                 revision=next_revision,
                 truncation=truncation,
                 censored=censored,
+                cluster=self._cluster,
+                horizon=self._horizon,
                 _input_positions=positions,
             )
         phase_snapshot = window.snapshot()
@@ -828,10 +853,12 @@ class SuperLSS:
                 warn_caller(bounds, ConvergenceWarning)
         # Only on a fit the caller receives: a discarded fit (``_discarded_fit``)
         # or a fold scored and dropped (``_scored_only``) has no reader for it.
-        if identification_note is not None and not (
-            getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)
-        ):
-            warn_caller(identification_note, SmoothingIdentificationWarning)
+        if not (getattr(self, "_discarded_fit", False) or getattr(self, "_scored_only", False)):
+            if identification_note is not None:
+                warn_caller(identification_note, SmoothingIdentificationWarning)
+            shared = None if self._cluster is None else candidate.fit_state.shared_noise
+            if shared is not None and (said := shared.warning) is not None:
+                warn_caller(said)
         return self
 
     @property
@@ -1349,7 +1376,11 @@ class SuperLSS:
 
     @property
     def covariance_(self) -> NDArray[np.float64]:
-        """Joint Bayesian coefficient covariance matrix of the fitted model."""
+        """Joint Bayesian coefficient covariance matrix of the fitted model.
+
+        Under ``cluster=``, returns the joint leave-one-cluster-out covariance (including the
+        smoothing-estimation allowance) used by standard errors, bands and draws.
+        """
         return self._require_fitted().covariance
 
     def sandwich_covariance(

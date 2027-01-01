@@ -7,7 +7,7 @@ levels show; ``MixedTerm`` carries each mixed term's metadata.
 
 Not here: which levels lie within one cluster and their weight in smoothing search
 (``model.cluster_search``), the fitted mode (``reml.cluster_mode``), leave-one-cluster-out
-covariances (``reml.cluster_noise``), and fit publication (``model.cluster_ops``).
+covariances (``reml.cluster_noise``), and fit publication (``model.cluster_finish``).
 
 Method: given the other coefficients, the effect ``u`` of a level with rows ``Z`` errs by
 ``B (Z' s - S u)``, where ``s`` is the row score noise, ``H`` the curvature, ``S`` the level's

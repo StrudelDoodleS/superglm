@@ -4,7 +4,7 @@ Entry points: ``smoothing_allowance`` for the extra covariance and ``likeliest``
 parameter preferred by the same restricted likelihood.
 
 Not here: shared-noise measurement (``reml.cluster_noise``), ``Mode`` (``reml.cluster_mode``),
-single-cluster level errors (``reml.cluster_inside``), and publication (``model.cluster_ops``).
+single-cluster level errors (``reml.cluster_inside``), and publication (``model.cluster_finish``).
 
 Method: integrates over one log smoothing parameter at a time on a grid using the restricted
 likelihood times Jeffreys' prior (empirical Bayes variance correction for estimated

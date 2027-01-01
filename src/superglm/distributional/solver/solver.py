@@ -1174,10 +1174,9 @@ def _holding(
     curvature, formation = geometry.data_curvature, geometry.formation
     at, turn, added = held, np.eye(len(held)), np.zeros((len(held),) * 2)
     if layout.held_slopes is not None:
-        slopes = np.nan_to_num(layout.held_slopes)  # As in ``StackedLayout.tilt``.
+        slopes = layout.tilt_slopes(coefficients)
         if layout.held_bend is not None:
-            added, centre = layout.held_bend
-            slopes = slopes + added @ (coefficients[held] - centre)
+            added = layout.held_bend[0]
         for values in (score, penalized):
             values[held] -= slopes
     elif held.size:

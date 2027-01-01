@@ -385,6 +385,19 @@ def slopes_left(
     return informed(family, layout, fit, response, plan)
 
 
+def left_by(layout: StackedLayout, smoothing: Any) -> StackedLayout:
+    """Return ``layout`` updated with the held-column state produced by ``smoothing``."""
+    if not layout.held:
+        return layout
+    return replace(
+        layout,
+        held_slopes=smoothing.held_slopes,
+        held_bend=smoothing.held_bend,
+        lost=smoothing.lost,
+        informed=smoothing.informed,
+    )
+
+
 def informed(
     family: DistributionalFamily,
     layout: StackedLayout,

@@ -49,12 +49,13 @@ from superglm.features.points import finds_points, note_stretches, to_find
 from superglm.links import Link, stabilize_eta
 from superglm.model import change_point_ops, path_ops, runtime_canonicalize
 from superglm.model.cluster_ops import (
+    clusters_of,
     publish_shared_noise,
-    read_clusters,
     refuse_unsupported,
     require_cluster_column,
     warn_shared_noise,
 )
+from superglm.model.cluster_rows import Rows, adopted, start_of
 from superglm.model.cluster_search import settle
 from superglm.model.fit_state import (
     _install_fit_state,
@@ -3760,7 +3761,7 @@ def _fit_in_workspace(
 
     resolve_selection_penalty_for_fit(model, penalty, y, sample_weight, offset)
     has_lambda1_targets = model_has_lambda1_targets(model)
-    clusters = read_clusters(model, X, sample_weight)
+    clusters = clusters_of(model, X, sample_weight)
     if clusters is not None:
         refuse_unsupported(model, selects=has_lambda1_targets and (penalty.lambda1 or 0.0) > 0.0)
 
@@ -4294,7 +4295,7 @@ def _fit_reml_in_workspace(
 
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
-    clusters = read_clusters(model, X, sample_weight)
+    clusters = clusters_of(model, X, sample_weight)
     if clusters is not None:
         refuse_unsupported(model)
 
@@ -4519,20 +4520,19 @@ def _fit_reml_in_workspace(
         if prepared is not None:
             prepared.end_search(model)
         if clusters is not None:
-            best = settle(
+            rows = Rows.of(
                 model,
-                best,
-                clusters,
-                y=y,
-                sample_weight=sample_weight if hold is None else hold.weights,
-                offset_arr=offset_arr,
-                penalties=reml_penalties,
-                estimated=estimated_names,
+                y,
+                sample_weight if hold is None else hold.weights,
+                offset_arr,
+                best.reml_penalties or reml_penalties,
+                reml_tol=reml_tol,
                 pirls_tol=pirls_tol,
                 max_pirls_iter=max_pirls_iter,
-                reml_tol=reml_tol,
-                profile=_profile,
             )
+            found = settle(rows, start_of(best, estimated_names), clusters)
+            if found is not None:
+                best = adopted(best, found, _profile)
         lambdas, n_reml_iter, converged = finish(
             model, best, _profile, getattr(debug_recorder, "trace_run", None)
         )

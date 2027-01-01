@@ -1,0 +1,951 @@
+"""Verify ``cluster=`` and ``horizon=`` in ``SuperLSS``: fits, covariances, readers and refusals.
+
+Numerical outputs are checked against dense cluster sums (``tests._stacked_reference``), closed
+forms and invariance properties (expanded weights, date formats, shuffled rows, rescaled units).
+Coverage and rejection rates on simulated books live outside the test suite.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import pickle
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+import superglm as sg
+from superglm._frame import as_eager_frame
+from superglm.distributional import cluster_fit, splice
+from superglm.distributional import model as model_module
+from superglm.distributional.link_predictors import link_predictors
+from superglm.distributional.prediction_design import map_design_blocks
+from superglm.distributional.rebuild import unfitted_clone
+from superglm.distributional.smoothing.loop import fit_distributional_efs
+from superglm.distributional.solver.solver import DenseSolverError
+from superglm.distributional.terms import summary_table
+from superglm.model import cluster_ops, cluster_search
+from superglm.types import LambdaPolicy
+from tests._lss_cluster_book import LABELS, _book, _curves, _fit, _fitted, _model, _noise, _same
+from tests._stacked_reference import Stacked, StackedFit
+
+# ── the fit ───────────────────────────────────────────────────────────────────
+
+
+def test_noise_that_labels_share_smooths_the_curves_and_widens_their_bands():
+    """Pin smoother cluster curves and wider bands in location and scale under ``cluster=``."""
+    _, _, model, plain = _fitted()
+    noise = _noise(model)
+    assert noise.settled and noise.steps > 0
+    assert model.smoothing_convergence_reason_ == "shared_noise_settled"
+    for parameter in ("location", "scale"):
+        name = f"{parameter}:day#wiggle"
+        assert model.smoothing_parameters_[name] > 2 * plain.smoothing_parameters_[name]
+        its, own = (m.term_inference(parameter, "day", simultaneous=False) for m in (model, plain))
+        assert np.mean(its.upper - its.lower) > 1.3 * np.mean(own.upper - own.lower)
+    assert {name for own in noise.parameters for name in own.factors} == set(
+        model.smoothing_parameters_
+    )
+
+
+def test_a_label_a_row_leaves_unrelated_rows_as_they_were():
+    """Pin that one cluster per independent row keeps noise factors near 1 and fits near REML."""
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"row": rng.random(600), "other": rng.random(600)})
+    y = np.sin(6 * frame["row"]) + np.exp(0.5 * np.cos(6 * frame["row"])) * rng.normal(size=600)
+    frame["label"] = np.arange(600)
+    terms = {"location": [sg.s("row", k=8)], "scale": [sg.s("row", k=8)]}
+    model, plain = (_fit(frame, y, cluster=c, **terms) for c in ("label", None))
+    for own in _noise(model).parameters:
+        assert all(0.6 < factor < 1.7 for factor in own.factors.values())
+    its, own = (m.predict_parameters(frame).to_numpy() for m in (model, plain))
+    assert np.max(np.abs(its - own)) < 0.12
+    ratio = np.sqrt(np.diag(model.covariance_) / np.diag(plain.covariance_))
+    assert 0.7 < np.median(ratio) < 1.4
+
+
+def _dates(labels):
+    return pd.Timestamp("2024-01-01") + pd.to_timedelta(labels, unit="D")
+
+
+@pytest.mark.parametrize("horizon", [None, 3])
+@pytest.mark.parametrize("change", ["dates", "text", "shuffled"])
+def test_how_labels_are_written_and_rows_are_ordered_changes_nothing(change, horizon):
+    frame, y, model, _ = _fitted()
+    if horizon is not None:
+        model = _fit(frame, y, horizon=horizon)
+    if change == "shuffled":
+        order = np.random.default_rng(2).permutation(len(y))
+        frame, y = frame.iloc[order].reset_index(drop=True), y[order]
+    else:
+        labels = _dates(frame["label"])
+        text = pd.Series(labels).dt.strftime("%Y-%m-%d").to_numpy()
+        frame = frame.assign(label=labels if change == "dates" else text)
+    found = _fit(frame, y, horizon=horizon)
+    _same(found, model)
+    assert _noise(found).horizon == horizon
+
+
+@pytest.mark.parametrize(
+    ("semantics", "given"), [("frequency", None), ("frequency", 3.0), ("case", 3.0)]
+)
+def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
+    """Pin equivalence between integer weights and expanded rows (case weights at fixed smoothing).
+
+    Case weights use fixed smoothing because ``fit_reml`` counts likelihood rows differently.
+    """
+    frame, y = _book(labels=20, rows=10)
+    weight = np.random.default_rng(3).integers(1, 4, len(y))
+    twice = np.repeat(np.arange(len(y)), weight)
+    # The columns of a curve are placed by its own rows, so both fits are given the same knots.
+    knots = {"knots": [0.25, 0.5, 0.75], "boundary": (0, 1)}
+    settings = {"location": [sg.s("day", **knots)], "scale": [sg.s("day", **knots)]}
+    settings |= {"method": "fit_reml" if given is None else "fit", "given": given}
+    settings["weight_semantics"] = semantics
+    model = _fit(frame, y, weight=weight.astype(float), **settings)
+    written = _fit(frame.iloc[twice].reset_index(drop=True), y[twice], **settings)
+    # Case weights centre a curve elsewhere, so its coefficients differ while its fit does not.
+    its, own = (m.predict_link(frame, se_fit=True) for m in (model, written))
+    np.testing.assert_allclose(its[0], own[0], atol=1e-8)
+    np.testing.assert_allclose(its[1], own[1], rtol=1e-8)
+
+
+def test_offsets_and_the_unit_of_the_response_move_with_the_fit():
+    """Pin invariance to a mean offset and equivariance under rescaling the response by 1e6."""
+    frame, y, model, _ = _fitted()
+    known = np.linspace(-2, 2, len(y))
+    offset = _fit(frame.assign(known=known), y + known, location=[*_curves(), sg.offset("known")])
+    _same(offset, model, rtol=1e-3)
+    # Without the floor a spread has by default, which is in the response's own unit.
+    law = sg.GaussianLS(scale_floor=0.0)
+    small, large = (
+        sg.SuperLSS(law, location=_curves(), scale=_curves(), cluster="label").fit_reml(frame, r)
+        for r in (y, 1e6 * y)
+    )
+    its, own = (m.mean_interval(frame).to_numpy() for m in (large, small))
+    np.testing.assert_allclose(its, 1e6 * own, atol=1.0)
+    spreads = [m.predict_link(frame, se_fit=True)[1]["scale"] for m in (large, small)]
+    np.testing.assert_allclose(*spreads, rtol=1e-7)
+
+
+def test_the_unit_of_a_tweedie_response_decides_no_error():
+    """Pin scale invariance of Tweedie link standard errors under response rescaling.
+
+    Projecting indefinite rows in raw coordinates previously shifted standard errors by about 1%.
+    """
+    rng, label = np.random.default_rng(42), np.repeat(np.arange(32), 12)
+    frame = pd.DataFrame({"label": label, "x": rng.normal(size=len(label))})
+    mean = np.exp(0.5 * frame["x"].to_numpy() + 0.45 * rng.normal(size=32)[label])
+    y = rng.gamma(rng.poisson(2 * np.sqrt(mean)), 0.5 * np.sqrt(mean))
+    found = []
+    for unit in (1.0, 100.0):
+        model = sg.SuperLSS(sg.TweedieLSS(), mean=["x"], cluster="label").fit(frame, unit * y)
+        found.append(model.predict_link(frame, se_fit=True)[1][["mean", "power"]].to_numpy())
+    # Curvature of the bounded power link leaves a residual difference around 1e-4.
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-3)
+
+
+def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
+    frame, y, model, _ = _fitted()
+    given = dict(model.smoothing_parameters_)
+    fixed = _fit(frame, y, method="fit", given=given)
+    noise = _noise(fixed)
+    assert dict(fixed._model.lambdas) == given and noise.steps == 0 and noise.settled is None
+    size = np.max(np.diag(noise.tests))
+    np.testing.assert_allclose(noise.errors, noise.tests, atol=1e-12 * size, rtol=0)
+    assert not any(own.priors for own in noise.parameters)
+    searched = _noise(model)
+    assert np.all(np.diag(searched.errors) >= np.diag(searched.tests) * (1 - 1e-9))
+    assert np.max(np.diag(searched.errors - searched.tests)) > 0.0
+
+
+@pytest.mark.parametrize("horizon", [None, 3])
+def test_the_covariance_joins_the_parameters_as_dense_label_sums_do(horizon):
+    """Pin the joint fixed-smoothing covariance (including cross-parameter blocks) on dense sums."""
+    frame, y, model, _ = _fitted()
+    fixed = _fit(frame, y, method="fit", given=dict(model.smoothing_parameters_), horizon=horizon)
+    fit = StackedFit(fixed)
+    dense = Stacked(fit, fit.beta, fit.lambdas, frame["label"].to_numpy(), horizon or 1)
+    expected = dense.left_out() + dense.B @ dense.S @ dense.B
+    size = np.sqrt(np.diag(expected))
+    np.testing.assert_allclose(
+        fixed.covariance_ / np.outer(size, size), expected / np.outer(size, size), atol=1e-8
+    )
+    at, beside = (state.coefficient_slice for state in fit.layout.predictors)
+    assert np.max(np.abs(fixed.covariance_[at, beside]) / np.outer(size[at], size[beside])) > 0.1
+
+
+def test_interactions_and_a_parameter_without_terms():
+    frame, y = _book()
+    model = _fit(frame, y, location=[*_curves(4), sg.ti("day", "row", n_knots=(3, 3))], scale=[])
+    (location, scale), noise = _noise(model).parameters, _noise(model)
+    assert noise.settled and not scale.factors
+    assert {name.split("#")[0] for name in location.factors} == {
+        "location:day",
+        "location:row",
+        "location:day:row",
+    }
+    assert len(scale.clusters) == 1 and 2.0 < scale.clusters[0] <= LABELS
+    bounds = model.posterior_bounds(frame.iloc[:3], ("parameter", "scale"))
+    assert np.all(bounds["lower"] < bounds["estimate"]) and bounds["lower"].nunique() == 1
+
+
+def test_a_binned_fit_agrees_with_the_unbinned_one():
+    frame, y, model, _ = _fitted()
+    binned = _fit(frame, y, discrete=True)
+    its, own = (m.predict_link(frame, se_fit=True)[1].to_numpy() for m in (binned, model))
+    np.testing.assert_allclose(its, own, rtol=0.1)
+
+
+@pytest.mark.parametrize("where", ["location", "scale"])
+def test_a_curve_no_row_tells_leaves_the_rest_as_the_model_without_it(where):
+    """Pin that a smooth spanned by a factor is excluded from noise measurement and search."""
+    frame, y = _book()
+    frame["at"] = frame["kind"].map({"a": 0.0, "b": 0.5, "c": 1.0})
+    curve = sg.s("at", knots=[0.25, 0.5, 0.75], boundary=(0, 1))
+    beside = {name: [sg.s("day", k=6), sg.cat("kind")] for name in ("location", "scale")}
+    model, without = (
+        _fit(frame, y, **{**beside, where: [*beside[where], *more]}) for more in ([curve], [])
+    )
+    assert _noise(model).settled
+    name = f"{where}:at#wiggle"
+    own = next(each for each in _noise(model).parameters if name in each.factors)
+    assert name not in own.priors
+    its, expected = (m.predict_link(frame, se_fit=True) for m in (model, without))
+    # REML itself stops 0.002 apart where the curve is the spread's.
+    apart, wider = (1e-4, 1e-3) if where == "location" else (0.02, 0.05)
+    np.testing.assert_allclose(its[0], expected[0], atol=apart)
+    # As without ``cluster=``, a level whose place in the spread the curve could take is blank.
+    shown = np.isfinite(its[1].to_numpy())
+    assert np.all(shown[:, 0]) and np.any(shown[:, 1])
+    np.testing.assert_allclose(its[1].to_numpy()[shown], expected[1].to_numpy()[shown], rtol=wider)
+
+
+# ── the search ────────────────────────────────────────────────────────────────
+
+
+def test_a_refit_that_fails_is_closed_instead_and_the_search_goes_on(monkeypatch):
+    frame, y, model, _ = _fitted()
+
+    def fails(*args, **kwargs):
+        raise DenseSolverError("forced")
+
+    monkeypatch.setattr(cluster_fit, "_fit_dense_fixed_lambda_score_only", fails)
+    found = _fit(frame, y)
+    assert _noise(found).settled
+    its, own = (m.predict_link(frame, se_fit=True) for m in (found, model))
+    np.testing.assert_allclose(its[0], own[0], atol=0.01)
+    np.testing.assert_allclose(its[1], own[1], rtol=0.02)
+
+
+def test_the_answer_does_not_depend_on_the_way_there(monkeypatch):
+    """Pin agreement between warm score-only refits with a final closed check and full refits.
+
+    Without re-checking at a closed fit, count-model smoothing differed by 16% and errors by 2.5%.
+    """
+    rng = np.random.default_rng(7)
+    label = np.repeat(np.arange(40), 25)
+    frame = pd.DataFrame({"label": label, "day": rng.random(40)[label], "row": rng.random(1000)})
+    far = np.sqrt(0.4) * rng.standard_normal(40)[label] + np.sqrt(0.6) * rng.standard_normal(1000)
+    rank = 0.5 + 0.5 * stats.norm.cdf(far) * rng.choice([-1, 1], 1000)
+    size = 2 * np.exp(0.35 * np.cos(6 * frame["day"]))
+    mean = 4 * np.exp(0.5 * np.sin(6 * frame["day"]))
+    y = stats.nbinom.ppf(rank, size, size / (size + mean))
+    ends = []
+    for closes in (False, True):
+        if closes:
+            monkeypatch.setattr(
+                cluster_fit, "_fit_dense_fixed_lambda_score_only", lambda *a, **k: None
+            )
+        model = sg.SuperLSS(
+            sg.NegativeBinomialLS(), mean=_curves(12), theta=_curves(12), cluster="label"
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ends.append(model.fit_reml(frame, y))
+        assert _noise(ends[-1]).settled
+    one, other = (dict(each.smoothing_parameters_) for each in ends)
+    assert one == pytest.approx(other, rel=0.02)
+    errors = [np.sqrt(np.diag(each.covariance_)) for each in ends]
+    np.testing.assert_allclose(*errors, rtol=0.005)
+
+
+def test_the_search_goes_on_where_the_closed_fit_asks_for_another_step(monkeypatch):
+    """Pin that ``settle`` continues searching when ``published`` reports a non-zero step."""
+    frame, y, model, _ = _fitted()
+    published, closed = cluster_fit.LssRows.published, []
+
+    def louder_once(rows, near, clusters):
+        found = published(rows, near, clusters)
+        closed.append(found)
+        if len(closed) > 1:
+            return found
+        fit, mode, noise = found
+        return fit, mode, dataclasses.replace(noise, factor=1.5 * noise.factor)
+
+    monkeypatch.setattr(cluster_fit.LssRows, "published", louder_once)
+    again = _fit(frame, y)
+    assert _noise(again).settled and _noise(again).steps > _noise(model).steps
+    smoothing = dict(model.smoothing_parameters_)
+    assert again.smoothing_parameters_ == pytest.approx(smoothing, rel=0.02)
+
+
+def test_a_search_without_a_fit_keeps_the_last_good_one_and_says_so(monkeypatch):
+    frame, y, _, plain = _fitted()
+
+    def fails(*args, **kwargs):
+        raise cluster_search.NoFitError
+
+    monkeypatch.setattr(cluster_fit.LssRows, "closed", fails)
+    monkeypatch.setattr(cluster_fit, "_fit_dense_fixed_lambda_score_only", lambda *a, **k: None)
+    with pytest.warns(sg.ConvergenceWarning, match="shared_noise_unsettled"):
+        model = _model().fit_reml(frame, y)
+    assert _noise(model).settled is False and not model.result_.converged
+    assert dict(model.smoothing_parameters_) == dict(plain.smoothing_parameters_)
+    assert np.all(np.isfinite(model.covariance_))
+    assert np.max(np.diag(model.covariance_) / np.diag(plain.covariance_)) > 2.0
+
+
+def test_a_search_that_reml_left_unfinished_gives_its_reason():
+    """Pin that an unconverged REML start keeps its convergence reason after cluster search."""
+    frame, y = _book()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _model().fit_reml(frame, y, max_reml_iter=1, outer="efs")
+    assert _noise(model).settled and not model.result_.converged
+    assert model.smoothing_convergence_reason_ == "max_iterations"
+    assert "max_reml_iter" in repr(model.diagnose())
+
+
+def test_the_level_of_a_spread_is_where_fit_reml_puts_it():
+    """Pin that the terminal fit closes held spread columns on LAML rather than bare ML."""
+    frame, y, model, _ = _fitted()
+    state = model._model.fit_state
+    rows = state.retained_rows
+    plan = model._family.bind_likelihood(rows.response, rows.likelihood_weights, rows.observation)
+    lambdas = dict(state.lambdas)
+    fixed = [
+        dataclasses.replace(part, lambda_policy=LambdaPolicy.fixed(lambdas[part.name]))
+        for part in state.layout.penalties
+    ]
+    none = dict.fromkeys(("held_slopes", "held_bend", "lost", "informed"))
+    layout = dataclasses.replace(state.layout, penalties=tuple(fixed), **none)
+    again = fit_distributional_efs(
+        model._family,
+        layout,
+        rows.response,
+        plan,
+        lambdas=lambdas,
+        initial=np.array(model.result_.coefficients),
+    )
+    np.testing.assert_allclose(
+        again.terminal_fit.coefficients, model.result_.coefficients, atol=1e-5
+    )
+    likeliest = _fit(frame, y, method="fit", given=lambdas)
+    log_scale = [m.predict_link(frame)["scale"].mean() for m in (model, likeliest)]
+    assert log_scale[0] > log_scale[1] + 0.005
+
+
+def test_the_allowance_for_the_smoothing_starts_at_the_fit(monkeypatch):
+    """Pin that ``Mode.tilt`` carries the held-column LAML score so ``Mode.right`` matches the fit.
+
+    Omitting that tilt shifted the starting curve of the smoothing allowance by 4% on a spread term.
+    """
+    kept, build = [], cluster_fit.stacked_mode
+    monkeypatch.setattr(
+        cluster_fit, "stacked_mode", lambda *rows: kept.append(build(*rows)) or kept[-1]
+    )
+    frame, y = _book()
+    _fit(frame, y, scale=[sg.term("row", sg.Numeric()), sg.s("day", k=6)])
+    mode = kept[-1]
+    size = np.sqrt(np.maximum(np.diag(mode.told + mode.penalty), 1.0))
+    away = mode.right - (mode.told + mode.penalty) @ mode._fitted
+    assert np.max(np.abs(mode.tilt)) > 1.0
+    np.testing.assert_allclose((away / size)[1:], 0.0, atol=1e-4)  # Column 0 is empty.
+
+
+def test_a_tail_curve_is_never_smoothed_less_than_reml_smoothed_it(monkeypatch):
+    seen = []
+    real = cluster_search.settle
+    monkeypatch.setattr(
+        cluster_fit,
+        "settle",
+        lambda rows, start, clusters: seen.append(start) or real(rows, start, clusters),
+    )
+    frame, _ = _book(rows=20)
+    rng = np.random.default_rng(5)
+    y = np.exp(0.5 * np.sin(6 * frame["day"])) * (rng.random(len(frame)) ** -0.2 - 1) / 0.2
+    law = sg.GeneralizedParetoLSS()
+    terms = {"scale": [sg.s("day", k=6)], "shape": [sg.s("day", k=6)]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y)
+    assert seen[0].limited == {"shape:day#wiggle"}
+    name = "shape:day#wiggle"
+    assert model.smoothing_parameters_[name] >= seen[0].lambdas[name] * (1 - 1e-9)
+
+
+# ── the readers ───────────────────────────────────────────────────────────────
+
+
+def test_every_reader_takes_its_error_from_the_joint_covariance():
+    frame, _, model, _ = _fitted()
+    rows = frame.iloc[:5]
+    noise, state = _noise(model), model._model.layout.predictor("scale")
+    at = state.coefficient_slice
+    np.testing.assert_array_equal(model.covariance_, noise.errors)
+    np.testing.assert_array_equal(model.result_.covariance, noise.errors)
+    errors = model.predict_link(rows, se_fit=True)[1]
+    corrected = model.predict_link(rows, se_fit=True, covariance="corrected")[1]
+    np.testing.assert_array_equal(errors, corrected)
+    parts, own = model.term_contributions(rows, reference=None, se_fit=True)
+    effect = model.term_inference("scale", "day", simultaneous=False)
+    np.testing.assert_allclose(
+        own["scale"]["day"], np.interp(rows["day"], effect.x, effect.se), rtol=1e-2
+    )
+    fitted = model._model
+    read = map_design_blocks(
+        as_eager_frame(rows),
+        fitted.compiled_predictors,
+        fitted.layout,
+        lambda _, local: np.asarray(local["scale"]),
+    )
+    x = np.vstack(read)
+    expected = np.sqrt(np.sum(x @ noise.errors[at, at] * x, axis=1))
+    np.testing.assert_allclose(errors["scale"], expected, rtol=1e-9)
+    draws = model.posterior_draws(4000).coefficients
+    np.testing.assert_allclose(draws.std(axis=0), np.sqrt(np.diag(noise.errors)), rtol=0.06)
+
+
+def test_intervals_reach_students_t_on_the_labels_behind_them():
+    frame, _, model, _ = _fitted()
+    rows = frame.iloc[::40]
+    noise = _noise(model)
+    each = model.mean_interval(rows)
+    error = model.predict_link(rows, se_fit=True)[1]["location"]
+    reach = (each["mean_upper"] - each["mean"]) / error
+    assert np.all((reach > stats.t.ppf(0.975, LABELS)) & (reach < stats.t.ppf(0.975, 3)))
+    # Read from draws, the same interval comes out within their noise.
+    drawn = model.posterior_bounds(rows, ("parameter", "location"), level=0.95, n_draws=20_000)
+    np.testing.assert_allclose(drawn["upper"], each["mean_upper"], atol=0.06 * np.max(error))
+    np.testing.assert_allclose(drawn["sd"], error, rtol=0.05)
+    for term in ("day", "kind"):
+        frame, y = _book()
+        its = _fit(frame, y, scale=[sg.s("day", k=6), sg.cat("kind")]) if term == "kind" else model
+        effect = its.term_inference("scale", term)
+        at = its._model.layout.term_slices[f"scale:{term}"]
+        freedom = _noise(its).each_freedom(np.arange(at.start, at.stop))
+        shown = effect.se > 0.0
+        reach = ((effect.upper - effect.effect) / effect.se)[shown]
+        wanted = np.min(freedom) if term == "day" else freedom
+        np.testing.assert_allclose(reach, stats.t.ppf(0.975, wanted), rtol=1e-9)
+        assert effect.critical_value > np.max(reach) * (1 - 1e-9)
+    assert noise.freedom(np.arange(3)) < LABELS
+
+
+def test_a_quantile_takes_the_link_between_mean_and_spread():
+    """Pin that quantile posterior uncertainty includes the cross-parameter location-scale block."""
+    frame, _, model, _ = _fitted()
+    rows, fitted = frame.iloc[::60], model._model
+    found = model.posterior_bounds(rows, ("quantile", 0.05), n_draws=20_000)
+    one, two = (state.coefficient_slice for state in fitted.layout.predictors)
+    read = map_design_blocks(
+        as_eager_frame(rows),
+        fitted.compiled_predictors,
+        fitted.layout,
+        lambda _, local: (np.asarray(local["location"]), np.asarray(local["scale"])),
+    )
+    x, z = (np.vstack(part) for part in zip(*read, strict=True))
+    spread = model.predict_parameters(rows)["scale"].to_numpy()[:, None]
+    ways = np.hstack([x, stats.norm.ppf(0.05) * spread * z])
+    apart = np.array(model.covariance_)
+    apart[one, two], apart[two, one] = 0.0, 0.0
+    joint, alone = (
+        np.sqrt(np.sum(ways @ matrix * ways, axis=1)) for matrix in (model.covariance_, apart)
+    )
+    np.testing.assert_allclose(found["sd"], joint, rtol=0.12)
+    assert np.max(np.abs(joint / alone - 1.0)) > 0.03
+
+
+def test_tests_rest_on_the_labels_behind_each_term():
+    frame, y = _book()
+    terms = [sg.s("day", k=6), sg.cat("kind")]
+    model, plain = (_fit(frame, y, location=terms, scale=terms, cluster=c) for c in ("label", None))
+    noise, layout = _noise(model), model._model.layout
+    block = model.term_test("scale", "kind")
+    at = layout.term_slices["scale:kind"]
+    carried, size = noise.freedom(np.arange(at.start, at.stop)), at.stop - at.start
+    left = carried - size + 1
+    beta = model.result_.coefficients[at]
+    wald = beta @ np.linalg.solve(noise.errors[at, at], beta)
+    assert block.statistic == pytest.approx(wald, rel=1e-8)
+    assert block.p_value == pytest.approx(stats.f.sf(wald * left / (carried * size), size, left))
+    # A curve's test leaves out the allowance for its smoothing and rests on its labels.
+    curve = model.term_test("location", "day")
+    assert curve.p_value > plain.term_test("location", "day").p_value
+    many = [
+        dataclasses.replace(own, clusters=np.full_like(own.clusters, 1e9))
+        for own in noise.parameters
+    ]
+    for change in ({"tests": noise.errors}, {"parameters": tuple(many)}):
+        other = copy.deepcopy(model)
+        changed = dataclasses.replace(noise, **change)
+        object.__setattr__(other._model.fit_state, "shared_noise", changed)
+        its = other.term_test("location", "day")
+        ratio = its.p_value / curve.p_value
+        assert ratio > 1.1 if "tests" in change else ratio < 0.9
+    table = summary_table(model._model, frame)
+    row = table[(table["parameter"] == "scale") & (table["term"] == "kind")]
+    assert row["p_value"].item() == pytest.approx(block.p_value)
+
+
+def test_a_random_effect_is_tested_against_the_noise_of_its_labels():
+    """Pin multi-cluster random-effect Wald tests and ``c / lambda`` between-level priors."""
+    frame, y = _book(labels=40, rows=12)
+    frame["name"] = np.tile(np.arange(12), 40)
+    given = {"location": [sg.s("day", k=6), sg.re("name")], "scale": [sg.re("name")]}
+    model = _fit(frame, y, **given)
+    assert all(0.0 <= model.term_test(p, "name").p_value <= 1.0 for p in ("location", "scale"))
+    effect = np.random.default_rng(1).normal(size=12)[frame["name"]]
+    strong = _fit(frame, y + effect, **given)
+    found = strong.term_test("location", "name")
+    assert found.p_value < 1e-3
+    at, noise = strong._model.layout.term_slices["location:name"], _noise(strong)
+    beta = strong.result_.coefficients[at]
+    wald = beta @ np.linalg.solve(noise.tests[at, at], beta)
+    assert found.statistic == pytest.approx(wald, rel=1e-6)
+    own = _noise(strong).parameters[0].priors["location:name#wiggle"]
+    predictor = link_predictors(strong._model)[0]
+    root = predictor.priors["name"].root
+    level = own / strong.smoothing_parameters_["location:name#wiggle"]
+    np.testing.assert_allclose(np.asarray(root) ** 2, level)
+
+
+def test_a_curve_a_level_has_no_test():
+    """Pin that ``basis="fs"`` smooths withhold p-values under ``cluster=`` while keeping SE."""
+    frame, y = _book(labels=20, rows=12)
+    frame["name"] = np.tile(list("abcd"), 60)
+    curves = sg.interaction(sg.FactorSmooth("row", group="name", basis="fs"))
+    model = _fit(frame, y, location=[sg.s("day", k=5), curves], scale=[])
+    name = next(n for n in model._model.layout.term_slices if "name" in n).split(":", 1)[1]
+    found = model.term_test("location", name)
+    assert np.isnan(found.p_value) and "cluster" in found.note
+    assert np.all(model.predict_link(frame, se_fit=True)[1]["location"] > 0.0)
+
+
+def _seen_on(few):
+    """Return ``(frame, y, mask)`` where categorical level ``"d"`` appears in ``few`` clusters."""
+    frame, y = _book()
+    on = (frame["label"] < few) & (np.arange(len(y)) % 3 == 0)
+    return frame.assign(kind=np.where(on, "d", frame["kind"])), y, on
+
+
+def test_a_level_that_one_label_settles_shows_no_error():
+    frame, y, on = _seen_on(1)
+    model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
+    with pytest.warns(UserWarning, match="cluster") as said:
+        errors = model.predict_link(frame, se_fit=True)[1].to_numpy()
+    assert len([each for each in said if "cluster" in str(each.message)]) == 1
+    assert np.all(np.isnan(errors[on])) and np.all(errors[~on] > 0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert np.all(np.isnan(model.mean_interval(frame)["mean_lower"][on]))
+        bounds = model.posterior_bounds(frame, ("quantile", 0.1), n_draws=50)
+    assert np.all(np.isnan(bounds["sd"][on])) and np.all(np.isfinite(bounds["sd"][~on]))
+    effect = model.term_inference("scale", "kind")
+    blank = np.isnan(effect.se)
+    assert [level for level, none in zip(effect.levels, blank, strict=True) if none] == ["d"]
+
+
+def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
+    """Pin that single-cluster levels omit summary SEs and do not inflate other levels' bands.
+
+    Without excluding unjudged levels, a single-cluster level made the simultaneous band six times
+    too wide.
+    """
+    frame, y, _ = _seen_on(1)
+    model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
+    for parameter, name in enumerate(["location", "scale"]):
+        lines = model.summary()._report.parameters[parameter].lines
+        printed = {each.name: each.figures for each in lines if each.name in ("a", "b", "c", "d")}
+        assert len(printed["d"]) == 1 and len(printed["b"]) == 6
+        effect = model.term_inference(name, "kind")
+        assert effect.critical_value < stats.t.ppf(1 - 0.025 / 3, 10)
+
+
+@pytest.mark.parametrize("beside", [[], [sg.term("row", sg.Numeric())]], ids=["alone", "number"])
+def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing(beside):
+    """Pin nonnegative diagonal variances and finite draws when a single-cluster base sits in scale.
+
+    Rounding-negative variances on zero-variance single-cluster directions previously broke draws
+    and term bands.
+    """
+    frame, y, _ = _seen_on(1)
+    kind = sg.cat("kind", base="d")
+    for origin in (0.0, 1.0, 3.0, 10.0):
+        moved, terms = frame.assign(row=frame["row"] + origin), [sg.s("day", k=6), kind, *beside]
+        model = _fit(moved, y, location=terms, scale=[kind], method="fit", given=1.0)
+        size, at = np.diag(model.covariance_), model._model.layout.predictors[1].intercept_index
+        assert (size[at] == 0.0) == (not beside) and np.min(size) >= 0.0
+        assert np.all(np.isfinite(model.posterior_draws(20).coefficients))
+        assert np.all(model.term_inference("location", "day").se > 0.0)
+
+
+def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
+    """Pin that testing a factor beside per-level slopes uses df from its identified levels only.
+
+    Previously, an unjudged single-cluster level pulled the test's df down and blanked its p-value.
+    """
+    frame, y, _ = _seen_on(1)
+    each = sg.interaction(sg.NumericCategorical("row", "kind"))
+    terms = [sg.cat("kind"), sg.term("row", sg.Numeric()), each]
+    test = _fit(frame, y, location=terms, scale=[]).term_test("location", "kind")
+    without = frame["kind"] != "d"
+    rest = _fit(frame[without], y[without], location=terms, scale=[])
+    assert test.rank == 2.0
+    assert test.p_value == pytest.approx(rest.term_test("location", "kind").p_value, rel=0.2)
+
+
+def test_the_origin_of_a_slope_beside_each_level_decides_no_test():
+    """Pin origin invariance of factor tests and intervals beside per-level numeric slopes.
+
+    Counting clusters away from the numeric training average previously tied a level to a
+    single-cluster slope.
+    """
+    rng, label = np.random.default_rng(42), np.repeat(np.arange(30), 30)
+    kind = np.tile(np.repeat(["a", "b", "c"], 10), 30)
+    x = np.where((kind == "b") & (label > 0), 0.0, np.tile([1.0, -1.0], 450))
+    y = 0.5 * (kind == "b") + 0.2 * x + rng.normal(size=len(x))
+    slopes = sg.interaction(sg.NumericCategorical("x", "kind"))
+    terms, seen = [sg.cat("kind", base="a"), sg.term("x", sg.Numeric()), slopes], []
+    for origin in (0.0, 5.0):
+        frame = pd.DataFrame({"label": label, "kind": kind, "x": x + origin})
+        model = _fit(frame, y, location=terms, scale=[], method="fit")
+        its = model.term_inference("location", "kind")
+        lines = {each.name: each for each in model.summary()._report.parameters[0].lines[:5]}
+        seen.append((its.upper, model.term_test("location", "kind").p_value, lines["b"].figures))
+    np.testing.assert_allclose(seen[1][0], seen[0][0], rtol=1e-6)
+    assert seen[1][1] == pytest.approx(seen[0][1], rel=1e-6) and seen[1][2] == seen[0][2]
+    assert seen[0][1] < 1e-4 and len(seen[0][2]) == 6
+
+
+def test_a_mean_far_surer_than_its_neighbour_keeps_its_error():
+    """Pin that a small real variance beside a 1e15-times-larger variance is not zeroed as noise."""
+    label, other = np.repeat(np.arange(30), 20), np.arange(600) % 2
+    rng = np.random.default_rng(42)
+    y = np.where(other == 0, 10 + rng.normal(size=600), 6e7 * rng.normal(size=600))
+    frame = pd.DataFrame({"label": label, "other": other})
+    law = sg.GaussianLS(scale_floor=0)
+    model = sg.SuperLSS(law, location=["other"], scale=[], cluster="label").fit(frame, y)
+    sure = np.array([y[(other == 0) & (label != out)].mean() for out in range(30)])
+    wanted = np.sqrt(29 / 30 * np.sum((sure - y[other == 0].mean()) ** 2))
+    found = model.predict_link(frame.iloc[:1], se_fit=True)[1]["location"].iloc[0]
+    assert found == pytest.approx(wanted, rel=0.5)  # Its digits went with the difference.
+
+
+def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
+    frame, y, on = _seen_on(4)
+    model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
+    effect = model.term_inference("location", "kind")
+    reach = dict(zip(effect.levels, (effect.upper - effect.effect) / effect.se, strict=True))
+    assert reach["d"] > stats.t.ppf(0.975, 10) > reach["b"]
+    its = model.mean_interval(frame)
+    error = model.predict_link(frame, se_fit=True)[1]["location"]
+    wide = ((its["mean_upper"] - its["mean"]) / error).to_numpy()
+    assert np.min(wide[on]) > np.max(wide[~on])
+
+
+def test_the_blank_level_takes_the_labels_behind_it():
+    """Pin that a blank-row level uses its own cluster df rather than a rare sibling level's df."""
+    label = np.repeat(np.arange(30), 30)
+    blank = np.arange(len(label)) % 3 == 0
+    kind = np.where(blank, None, np.where(label < 2, "rare", "a"))
+    frame = pd.DataFrame({"label": label, "kind": kind})
+    y = np.random.default_rng(42).normal(size=len(label))
+    term = sg.cat("kind", base="a", missing="level")
+    model = sg.SuperLSS(sg.GaussianLS(), location=[term], cluster="label").fit(frame, y)
+    its = model.term_inference("location", "kind", simultaneous=False)
+    at, missing = its.levels.index("(missing)"), its.missing
+    found = missing.ci_lower, missing.ci_upper
+    np.testing.assert_allclose(found, [its.lower[at], its.upper[at]])
+    reach = (its.upper[at] - its.effect[at]) / its.se[at]
+    assert stats.t.ppf(0.975, missing.interval_df) == pytest.approx(reach)
+    assert missing.interval_df > 28
+
+
+def test_the_chances_of_a_class_take_students_t():
+    frame, y = _book(labels=20)
+    kinds = np.array(["low", "middle", "high"])[np.digitize(y, [-0.3, 0.6])]
+    law = sg.MultinomialLSS(["low", "middle", "high"])
+    terms = {name: [sg.s("day", k=5)] for name in (p.name for p in law.parameters)}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, kinds)
+    its = model.mean_interval(frame.iloc[::30])["low"]
+    logit = np.log(its["mean"] / (1 - its["mean"]))
+    upper = np.log(its["mean_upper"] / (1 - its["mean_upper"]))
+    reach = (upper - logit) * its["mean"] * (1 - its["mean"]) / its["mean_se"]
+    assert np.all((reach > stats.t.ppf(0.975, 20)) & (reach < stats.t.ppf(0.975, 3)))
+
+
+def test_a_parameter_without_an_intercept_reads_its_own_columns():
+    frame, y = _book()
+    law = sg.GaussianLS()
+    location = law.location("row", intercept=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(law, location, scale=[sg.s("day", k=6)], cluster="label")
+        model.fit_reml(frame, y)
+    rows, noise = frame.iloc[:4], _noise(model)
+    slope = np.sqrt(noise.errors[0, 0])
+    error = model.predict_link(rows, se_fit=True)[1]["location"]
+    np.testing.assert_allclose(error, rows["row"] * slope, rtol=1e-9)
+    its = model.mean_interval(rows)
+    assert np.all((its["mean_upper"] - its["mean"]) / error > stats.t.ppf(0.975, LABELS))
+    assert model.term_test("location", "row").p_value < 1.0
+
+
+def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
+    """Pin scale-invariant cluster df for a no-intercept predictor across covariate magnitudes.
+
+    Unnormalised shares previously overstated the cluster count by 100x at ``x = 0.1`` and narrowed
+    the interval by a third.
+    """
+    label = np.repeat(np.arange(8), 20)
+    frame = pd.DataFrame({"label": label, "x": np.where(label < 4, 0.1, 1.0)})
+    y, law = frame["x"] + np.random.default_rng(42).normal(size=len(label)), sg.GaussianLS()
+    location = law.location("x", intercept=False)
+    model = sg.SuperLSS(law, location, scale=[], cluster="label").fit(frame, y)
+    rows = pd.DataFrame({"x": [0.1, 1.0, 7.0]})
+    its = model.mean_interval(rows)
+    error = model.predict_link(rows, se_fit=True)[1]["location"]
+    equal = (4 * 0.01 + 4) ** 2 / (4 * 0.01**2 + 4)  # The labels' information on the slope.
+    reach = (its["mean_upper"] - its["mean"]) / error
+    np.testing.assert_allclose(reach, stats.t.ppf(0.975, equal - 1), rtol=1e-6)
+
+
+def test_a_slope_through_the_origin_does_not_ask_which_way_its_rows_point():
+    """Pin sign-flip invariance of cluster df for a no-intercept slope across signed ``x`` rows.
+
+    Summing signed row shares previously cancelled when ``x`` took opposite signs within clusters.
+    """
+    label, rng = np.repeat(np.arange(6), 12), np.random.default_rng(42)
+    y, law = 3 + rng.normal(size=6)[label], sg.GaussianLS(scale_floor=0)
+    reach = []
+    for turned in (0, 5, 6):
+        x = np.where((label < turned) & (np.arange(len(label)) % 2 == 0), -1.0, 1.0)
+        frame = pd.DataFrame({"label": label, "x": x})
+        model = sg.SuperLSS(law, law.location("x", intercept=False), scale=[], cluster="label")
+        its = model.fit(frame, x * y).mean_interval(pd.DataFrame({"x": [1.0]}))
+        error = model.predict_link(pd.DataFrame({"x": [1.0]}), se_fit=True)[1]["location"]
+        reach.append(float((its["mean_upper"] - its["mean"])[0] / error[0]))
+        own = stats.t.ppf(0.975, _noise(model).freedom([0]))
+        assert reach[-1] == pytest.approx(own, rel=1e-6)
+    np.testing.assert_allclose(reach, reach[0], rtol=1e-6)
+
+
+def test_levels_told_by_uneven_labels_reach_as_far_without_an_intercept():
+    """Pin matching intervals with and without an intercept under uneven cluster sizes.
+
+    Without normalising shares by their sum, one large cluster previously collapsed no-intercept df
+    to 1.
+    """
+    label = np.concatenate([np.zeros(100, dtype=int), np.repeat(np.arange(1, 6), 20)])
+    rng, law, found = np.random.default_rng(1), sg.GaussianLS(), []
+    frame = pd.DataFrame({"label": label, "kind": rng.choice(["a", "b"], len(label))})
+    y = rng.standard_normal(6)[label] + rng.standard_normal(len(label))
+    for intercept in (True, False):
+        location = law.location(sg.re("kind"), intercept=intercept)
+        model = sg.SuperLSS(law, location, scale=[], cluster="label").fit(frame, y, lambdas=0.0)
+        found.append(model.mean_interval(frame.iloc[:5]))
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-6)
+
+
+@pytest.mark.parametrize("term", ["re", "cat and slope"])
+def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
+    """Pin per-level cluster df without an intercept beside random effects or shifted numeric terms.
+
+    Treating uncentred column means as zero previously collapsed level counts or leaked the numeric
+    column's count.
+    """
+    frame, y, on = _seen_on(3)
+    law, frame = sg.GaussianLS(), frame.assign(far=100.0 + frame["row"])
+    terms = [sg.re("kind")] if term == "re" else [sg.cat("kind"), sg.term("far", sg.Numeric())]
+    location, y = law.location(*terms, intercept=False), y + 2.0 * on
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.SuperLSS(law, location, scale=[], cluster="label").fit_reml(frame, y)
+        its = model.mean_interval(frame)
+        error = model.predict_link(frame, se_fit=True)[1]["location"]
+        effect = model.term_inference("location", "kind", simultaneous=False)
+    reach, rare = ((its["mean_upper"] - its["mean"]) / error).to_numpy(), effect.levels.index("d")
+    shown = np.flatnonzero(effect.se)
+    level = dict(zip(shown, ((effect.upper - effect.effect)[shown] / effect.se[shown])))
+    for few, others in (
+        (np.min(reach[on]), np.max(reach[~on])),
+        (level.pop(rare), max(level.values())),
+    ):
+        assert few > stats.t.ppf(0.975, 4) and others < stats.t.ppf(0.975, 10)
+
+
+@pytest.mark.parametrize("name", ["b", "scale", "power", "size"])
+def test_shares_may_come_in_any_order_and_under_any_name(name):
+    """Pin that ``DirichletLSS`` share names and order never trigger spread or power role logic."""
+    rng = np.random.default_rng(42)
+    frame = pd.DataFrame({"label": np.repeat(np.arange(20), 8), "x": rng.normal(size=160)})
+    shares, found = rng.dirichlet([5, 3, 10], len(frame)), []
+    for order, names in (([0, 1, 2], ["a", "b", "c"]), ([1, 0, 2], [name, "a", "c"])):
+        law = sg.DirichletLSS(tuple(names))
+        slope = law.alpha(names[order.index(1)], "x")
+        model = sg.SuperLSS(law, slope, cluster="label").fit(frame, shares[:, order])
+        its = model.predict_link(frame, se_fit=True)[1].to_numpy()
+        found.append(its[:, np.argsort(order)])
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-6)
+
+
+def test_a_robust_covariance_is_read_as_without_clusters():
+    """Pin that ``sandwich_covariance()`` keeps its bread and normal bands under ``cluster=``."""
+    frame, y, model, _ = _fitted()
+    given = dict(model.smoothing_parameters_)
+    its, own = (_fit(frame, y, method="fit", given=given, cluster=c) for c in ("label", None))
+    robust = [m.sandwich_covariance(frame["label"]) for m in (its, own)]
+    np.testing.assert_allclose(robust[0].covariance, robust[1].covariance, rtol=1e-9)
+    bands = [
+        m.mean_interval(frame.iloc[:5], covariance=r).to_numpy() for m, r in zip((its, own), robust)
+    ]
+    np.testing.assert_allclose(*bands, rtol=1e-9)
+
+
+def test_the_family_is_not_blamed_for_noise_the_errors_allow_for():
+    rng = np.random.default_rng(6)
+    frame = pd.DataFrame({"row": rng.random(2000), "label": np.arange(2000)})
+    y = rng.standard_t(4, 2000)
+    model, plain = (
+        _fit(frame, y, location=[], scale=[sg.s("row", k=6)], cluster=c) for c in ("label", None)
+    )
+    assert plain._model.fit_state.excess_spread(plain._model.family) != ""
+    assert model._model.fit_state.excess_spread(model._model.family) == ""
+
+
+# ── kept, copied, refused ─────────────────────────────────────────────────────
+
+
+def test_a_curve_that_may_be_selected_away_takes_the_clusters_noise():
+    """Pin that ``select=True`` adjusts both penalties to cluster noise and shrinks null curves."""
+    frame, y = _book()
+    frame["idle"] = np.random.default_rng(3).random(LABELS)[frame["label"]]
+    curves = [sg.s("day", k=6, select=True), sg.s("idle", k=6, select=True)]
+    model, plain = (_fit(frame, y, location=curves, cluster=c) for c in ("label", None))
+    noise = _noise(model).parameters[0]
+    assert _noise(model).settled
+    own = [(noise.factors[name], noise.carried[name]) for name in noise.owned["location:day"]]
+    factors, equal = zip(*own, strict=True)
+    assert min(factors) < max(factors)
+    assert noise.noise_of("location:day") == (min(factors), max(factors), min(equal))
+    edf, own = (dict(m._model.fit_state.inference.term_edf) for m in (model, plain))
+    assert edf["location:day"] > 1.0 and edf["location:idle"] < max(0.5, own["location:idle"])
+    its, theirs = (m.term_inference("location", "day", simultaneous=False) for m in (model, plain))
+    assert np.mean(its.upper - its.lower) > 1.2 * np.mean(theirs.upper - theirs.lower)
+
+
+def test_the_same_numbers_after_saving_and_copying():
+    frame, y, model, _ = _fitted()
+    rows = frame.iloc[:6]
+    for kept in (pickle.loads(pickle.dumps(model)), copy.deepcopy(model), copy.copy(model)):
+        np.testing.assert_array_equal(kept.covariance_, model.covariance_)
+        pd.testing.assert_frame_equal(kept.mean_interval(rows), model.mean_interval(rows))
+        assert (kept._cluster, kept._horizon) == ("label", None)
+    unfitted = unfitted_clone(_model(horizon=3))
+    assert (unfitted._cluster, unfitted._horizon) == ("label", 3)
+    released = _model().fit_reml(frame, y, retain_rows=False)
+    np.testing.assert_allclose(released.covariance_, model.covariance_, rtol=1e-12)
+
+
+def test_a_model_saved_before_clusters_reads_as_one_without():
+    frame, _, _, plain = _fitted()
+    old = copy.deepcopy(plain)
+    for held, names in ((old, ("_cluster", "_horizon")), (old._model.fit_state, ("shared_noise",))):
+        for name in names:
+            held.__dict__.pop(name, None)
+    old = pickle.loads(pickle.dumps(old))
+    assert old._cluster is None and _noise(old) is None
+    rows = frame.iloc[:6]
+    pd.testing.assert_frame_equal(old.mean_interval(rows), plain.mean_interval(rows))
+    np.testing.assert_array_equal(old.covariance_, plain.covariance_)
+
+
+@pytest.mark.parametrize(
+    ("options", "said"),
+    [
+        ({"horizon": 0}, "horizon must be an integer"),
+        ({"cluster": None, "horizon": 2}, "horizon requires cluster"),
+    ],
+)
+def test_the_arguments_are_checked_as_superglm_checks_them(options, said):
+    with pytest.raises(ValueError, match=said):
+        _model(**options)
+
+
+def _refused():
+    """Yield ``(name, family, terms, fit_kwargs, match)`` tuples refused under ``cluster=``."""
+    curve = [sg.s("day", k=5)]
+    rows = np.ones(LABELS * 12, dtype=bool)
+    yield "no expected curvature", sg.ZIP(), {"mean": curve}, {}, "ZIP"
+    yield "a tail family", sg.GB2LSS(), {"mean": curve}, {}, "GB2LSS"
+    yield "terms on the power", sg.TweedieLSS(), {"mean": curve, "power": curve}, {}, "'power'"
+    yield "truncated", sg.GammaLS(), {"mean": curve}, {"truncation": (0.001, None)}, "truncated"
+    yield "censored", sg.GammaLS(), {"mean": curve}, {"censored": rows & False}, None
+    inside = {"mean": curve, "scale": [sg.re("label")]}
+    yield "a level inside a label", sg.GammaLS(), inside, {}, "'scale:label'"
+    crossed = sg.interaction(sg.FactorSmooth("row", group="label", basis="sz"))
+    yield "sz curves inside labels", sg.GammaLS(), {"mean": ["row", crossed]}, {}, "merge such"
+    rule = [sg.s("day", k=5, constraint=sg.Constraint.fit.increasing)]
+    yield "a rule in the fit", sg.GammaLS(), {"scale": rule}, {}, "scale:day"
+    after = [sg.s("day", k=5, constraint=sg.Constraint.postfit.increasing)]
+    yield "a rule after the fit", sg.GammaLS(), {"mean": after}, {}, "mean:day"
+
+
+@pytest.mark.parametrize("case", [case for case in _refused() if case[-1]], ids=lambda c: c[0])
+def test_what_clusters_cannot_do_yet_is_refused_before_a_solve(case, monkeypatch):
+    def solves(*args, **kwargs):
+        raise AssertionError("a solve began")
+
+    for name in ("fit_distributional_efs", "fit_dense_fixed_lambda"):
+        monkeypatch.setattr(model_module, name, solves)
+    _, law, terms, given, said = case
+    frame, y = _book()
+    y = np.floor(np.exp(y)) if said == "ZIP" else np.exp(y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match=said):
+            sg.SuperLSS(law, cluster="label", **terms).fit_reml(frame, y, **given)
+
+
+def test_a_class_named_cluster_is_declared_before_the_keywords():
+    """Pin refusal of ambiguous ``cluster="x"`` on a ``"cluster"`` class unless bound first."""
+    law = sg.MultinomialLSS(("none", "cluster", "other"))
+    with pytest.raises(TypeError, match="positionally"):
+        sg.SuperLSS(law, cluster="x", other=[])
+    model = sg.SuperLSS(law, sg.bind_predictor(law, "cluster", "x"), cluster="label")
+    assert model._cluster == "label"
+    assert [list(each.features) for each in model.predictors if each.name == "cluster"] == [["x"]]
+
+
+def test_too_many_coefficients_for_the_memory_are_refused(monkeypatch):
+    frame, y = _book()
+    monkeypatch.setattr(cluster_ops, "resolve_max_memory", lambda: 1000)
+    with pytest.raises(ValueError, match="max_memory"):
+        _fit(frame, y)
+
+
+@pytest.mark.parametrize("piece", ["body", "tail", "exceedance"])
+def test_a_splice_refuses_a_piece_with_clusters(piece):
+    own = {name: {"cluster": "label"} if name == piece else {} for name in splice._PIECES}
+    body = sg.SuperLSS(sg.GammaLS(), mean=[], **own["body"])
+    tail = sg.SuperLSS(sg.GeneralizedParetoLSS(), scale=[], **own["tail"])
+    above = sg.SuperGLM(family="binomial", terms=[sg.s("day")], **own["exceedance"])
+    with pytest.raises(ValueError, match=f"splice does not support cluster=.*{piece}"):
+        sg.Splice.from_models(body=body, tail=tail, exceedance=above, threshold=2.0)

@@ -344,7 +344,7 @@ def fill(
     designed = {
         predictor.name
         for predictor, values, errors in targets
-        if predictor.directions or values is not None or errors is not None
+        if predictor.directions or predictor.unjudged or values is not None or errors is not None
     }
     read = prediction_design.read_design(frame, *drawn)
     beside = None if reference is None else prediction_design.read_design(reference, *drawn)

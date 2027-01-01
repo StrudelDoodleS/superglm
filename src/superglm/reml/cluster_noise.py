@@ -8,9 +8,9 @@ equal-cluster counts to a 0-to-1 weight; ``label_sums`` sums rows per label.
 
 Not here: the mode and its row sums (``reml.cluster_mode``), errors of levels that lie within one
 cluster (``reml.cluster_inside``), extra variance from estimating smoothing parameters
-(``reml.cluster_allowance``), pre-fit checks and fit publication (``model.cluster_ops``),
-smoothing search (``model.cluster_search``), and the persisted object readers ask
-(``model.shared_noise``).
+(``reml.cluster_allowance``), pre-fit checks (``model.cluster_ops``), fit publication
+(``model.cluster_finish``), smoothing search (``model.cluster_search``), and the persisted object
+readers ask (``model.shared_noise``).
 
 Method: rows ``z_i`` are centred with the intercept first, with score ``s_i``, Fisher curvature
 ``h_i``, ``H = sum h z z'``, ``A = H + S``, and cluster ``g`` contributing ``H_g`` and ``s_g``.
@@ -92,6 +92,13 @@ class Clusters:
     count: int
     horizon: int = 1
     every: bool = False
+
+    def repeated(self, count: int) -> Clusters:
+        """Return clusters with each observation label repeated ``count`` times consecutively.
+
+        Used when ``Mode`` holds ``count`` pseudo-rows per observation across ``count`` parameters.
+        """
+        return self if count == 1 else replace(self, codes=np.repeat(self.codes, count))
 
     @property
     def run(self) -> int:
@@ -236,8 +243,10 @@ class Directions:
     def along(self, through: NDArray[np.float64]) -> NDArray[np.float64]:
         """Compute rows times ``U`` from rows times ``C^+`` (last axis), per part's own columns."""
         flat = through.reshape(-1, through.shape[-1])
-        found = [flat[:, part.at] @ part.root.T for part in self.parts]
-        return np.hstack([flat[:, :0], *found]).reshape(*through.shape[:-1], -1)
+        found = np.empty((len(flat), self.each.shape[1]))
+        for first, part in zip(self.first, self.parts, strict=True):
+            found[:, first : first + len(part.root)] = flat[:, part.at] @ part.root.T
+        return found.reshape(*through.shape[:-1], -1)
 
     def total(self, columns: NDArray) -> NDArray[np.float64]:
         """Sum ``columns`` (one per direction, on the last axis) within each part."""
@@ -365,7 +374,9 @@ def _runs(sums: Iterator[NDArray[np.float64]], run: int) -> Iterator[NDArray[np.
     yield np.cumsum(ahead - behind, axis=0)
 
 
-def shares(mode: Mode, clusters: Clusters) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+def shares(
+    mode: Mode, clusters: Clusters, *, weight: NDArray[np.float64] | None = None
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Return each cluster's share of any predicted mean as ``(pull, squares)``.
 
     Each row of ``pull`` over ``(centred intercept, all slopes)`` gives how far a design row's
@@ -374,11 +385,17 @@ def shares(mode: Mode, clusters: Clusters) -> tuple[NDArray[np.float64], NDArray
     ``horizon=``, runs of labels replace clusters and are scaled by ``sqrt(alike) / cover`` so
     that count holds. Past ``_SHARE_ROWS`` clusters, ``pull`` bins several clusters per row
     while ``squares`` keeps the exact unbinned ``pull' pull``.
+
+    ``weight`` specifies the curvature-weighted shift of each row of ``mode`` under a unit shift in
+    the target predictor, defaulting to ``mode.curvature`` for a single predictor. For one
+    parameter in a multi-predictor ``StackedRows``, pass ``StackedRows.weight(k)`` so shares sum to
+    one for that parameter and zero for the others.
     """
+    weight = mode.curvature if weight is None else weight
     width, spread, met = len(mode.data), Spread.empty(mode), 0
     pull = np.zeros((_SHARE_ROWS, width + mode.levels.count))
     level = np.arange(mode.levels.count)
-    for total in _runs(_cluster_sums(mode, clusters.merged, mode.curvature), clusters.cover):
+    for total in _runs(_cluster_sums(mode, clusters.merged, weight), clusters.cover):
         own, at = total[:, width:], np.broadcast_to(level, (len(total), len(level)))
         change = (total[:, :width] + own @ mode.carry[:-1]) @ mode.inverse
         own = own * mode.pull[:-1]
@@ -514,13 +531,12 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
     part = directions.mine
     sizes = np.diff(clusters.start)[members]
     inside = np.arange(int(sizes.max(initial=0))) < sizes[:, None]
-    at = order[(clusters.start[members, None] + np.arange(inside.shape[1]))[inside]]
-    rows = np.zeros((*inside.shape, len(mode.data)))
-    root, r = np.zeros(inside.shape), np.zeros(inside.shape)
-    level = np.full(inside.shape, mode.levels.count, dtype=np.intp)
-    root[inside] = np.sqrt(mode.curvature[at])
-    r[inside] = _over(mode.score[at], root[inside])
-    rows[inside], level[inside] = mode.rows(at, root[inside]), mode.levels.code[at]
+    # Padding is a row of weight 0, which writes zeros in place.
+    at = order[np.where(inside, clusters.start[members, None] + np.arange(inside.shape[1]), 0)]
+    root = np.where(inside, np.sqrt(mode.curvature[at]), 0.0)
+    r = _over(mode.score[at], root)
+    rows = mode.rows(at.ravel(), root.ravel()).reshape(*inside.shape, -1)
+    level = np.where(inside, mode.levels.code[at], mode.levels.count)
     through = (rows.reshape(-1, rows.shape[-1]) @ mode.inverse).reshape(rows.shape)
     along = directions.along(through)
     own = through @ rows.transpose(0, 2, 1)
@@ -529,8 +545,8 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
         same = (level[:, :, None] == level[:, None]) * (root[:, :, None] * root[:, None])
         own += same * pull[:, :, None]
     shown = directions.total(np.einsum("gm,gmd->gd", r, along) ** 2)
-    carried = directions.total(np.sum(along**2, axis=1))
-    absorbed = directions.total(np.sum(along * (own @ along), axis=1))
+    carried = directions.total(np.einsum("gmd,gmd->gd", along, along))
+    absorbed = directions.total(np.einsum("gmd,gmd->gd", along, own @ along))
     if part is not None:
         weight = directions.weight[level]
         across = through @ ((root * pull * weight)[..., None] * mode.carry[level]).transpose(

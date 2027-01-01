@@ -276,6 +276,8 @@ def _lss(model, text: _Text, data: dict[str, _Code]) -> tuple[list[str], str]:
         "n_bins": model._n_bins_config(),
         "separation": model._separation,
         "coefficient_curvature": model._coefficient_curvature,
+        "cluster": model._cluster,
+        "horizon": model._horizon,
     }
     helpers, helped = _helper_names(family), False
     bound: list[str] = []

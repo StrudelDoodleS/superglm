@@ -7,7 +7,8 @@ effect; ``summed_rows`` sums design rows over cluster ranges without forming a d
 
 Not here: cluster noise and jackknife covariances (``reml.cluster_noise``), errors of
 single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
-(``reml.cluster_allowance``), and the fits that produce a mode (``model.cluster_search``).
+(``reml.cluster_allowance``), the rows of several link predictors (``reml.stacked_rows``), and the
+fits that produce a mode (``model.cluster_rows``).
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ from numpy.typing import NDArray
 from superglm._parallel import resolve_max_memory
 from superglm.group_matrix import DesignMatrix, RandomEffectGroupMatrix, SparseSSPGroupMatrix
 
-# Memory limit in bytes per cluster batch, or a quarter of max_memory when smaller.
-_BATCH_BYTES = 32 * 1024 * 1024
+# Memory limit in bytes per cluster batch (capped at a quarter of max_memory), sized to stay within
+# a core's cache: measuring 3,000 clusters of 20 rows took 162 ms at 32 MB, 79 at 4 and 114 at 1.
+_BATCH_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,8 @@ class Mode:
     ``design``, ``centre``, ``data`` (``H_oo``), ``penalty`` (``S_oo``) and ``inverse`` (``C^+``)
     are over ``o`` with the intercept centred at no level; ``beta`` holds all slopes; ``score``
     and ``curvature`` are per row in solver units; ``phi`` is the row dispersion in the same units.
+    ``tilt``, when present, adds an outer-criterion score contribution to each column of ``o``
+    alongside the row scores and smoothing penalty.
     """
 
     design: DesignMatrix
@@ -133,6 +137,7 @@ class Mode:
     penalty: NDArray[np.float64]
     phi: float
     levels: Levels
+    tilt: NDArray[np.float64] | None = None
 
     @classmethod
     def solved(cls, design, centre, score, curvature, beta, inverse, data, penalty, phi) -> Mode:
@@ -288,7 +293,8 @@ class Mode:
         high, low = self.centre
         total = float(np.sum(self.score))
         slopes = self.design.rmatvec(self.score) - (high if low is None else high + low) * total
-        return self.told @ self._fitted + np.concatenate([[total], slopes])
+        found = self.told @ self._fitted + np.concatenate([[total], slopes])
+        return found if self.tilt is None else found + self.tilt
 
     @cached_property
     def _fitted(self) -> NDArray[np.float64]:
@@ -342,9 +348,13 @@ class Mode:
     def rows(self, at: NDArray[np.intp], scale: NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate rows ``at`` on ``o`` with levels solved out, each row scaled by ``scale``."""
         from superglm.inference.sandwich import _fill_centred
+        from superglm.reml.stacked_rows import StackedRows
 
         found = np.empty((len(at), len(self.data)))
         found[:, 0] = scale
+        if isinstance(self.design, StackedRows):
+            self.design.fill(at, scale, found[:, 1:])
+            return found
         high, low = self.centre
         about = {"center": high, "center_lo": low, "row_scale": scale}
         _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
@@ -459,8 +469,12 @@ def summed_rows(design, leaves, centre, values, rows, start) -> NDArray[np.float
     """Sum ``values``-weighted rows of ``(1, centred design)`` over ranges marked by ``start``.
 
     Accumulates directly from each term's compact representation in ``leaves`` without forming a
-    dense design matrix.
+    dense design matrix. Delegates to ``StackedRows.summed`` when ``design`` is a ``StackedRows``.
     """
+    from superglm.reml.stacked_rows import StackedRows
+
+    if isinstance(design, StackedRows):
+        return design.summed(values, rows, start)
     count, width = len(start) - 1, 1 + design.p
 
     def by_stretch(columns, size):

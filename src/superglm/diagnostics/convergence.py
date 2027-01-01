@@ -273,6 +273,13 @@ _REML_REASON_TEXT = {
     ),
 }
 
+# What to do about "shared_noise_unsettled", for both models.
+UNSETTLED_NOISE_ADVICE = (
+    "This happens with few clusters or when one cluster holds most of a curve's data. "
+    "Refit with fewer basis functions (k) on the curves that summary() shows with few "
+    "equal clusters."
+)
+
 # Termination reasons of a smoothing search that met its convergence test. A
 # fit stopped on one of these is unconverged only through a later stage (the
 # final coefficient refit's certificate), and the statement names that stage,
@@ -495,11 +502,7 @@ def reml_nonconvergence_message(reml_result: Any) -> str | None:
             "they interact with."
         )
     elif reason == "shared_noise_unsettled":
-        message += (
-            " This happens with few clusters or when one cluster holds most of a curve's data. "
-            "Refit with fewer basis functions (k) on the curves that summary() shows with few "
-            "equal clusters."
-        )
+        message += f" {UNSETTLED_NOISE_ADVICE}"
     elif reason == "overflow_guard":
         message += (
             " A larger max_reml_iter does not help while the guard holds the fit; the "
@@ -794,6 +797,11 @@ def lss_nonconvergence_reason(
         return "the coefficient fit did not converge" + (
             f" (reason {coefficient_reason!r})" if coefficient_reason else ""
         )
+    if smoothing_reason == "shared_noise_unsettled":
+        return (
+            "the noise measured from the clusters (cluster=) was still changing the "
+            "smoothing parameters when the search ended"
+        )
     return f"smoothing selection stopped with reason {smoothing_reason!r}"
 
 
@@ -836,6 +844,11 @@ def lss_nonconvergence_message(fitted: Any) -> str | None:
             "halt the search. Refit from another initial_lambda and compare before relying on "
             "the curves; do not rely on a lower REML score alone if a shape parameter sits at "
             "its limit. model.diagnose() explains the stop."
+        )
+    if not coefficient and smoothing_reason == "shared_noise_unsettled":
+        return (
+            f"SuperLSS fit did not converge: {why}. The model is returned at the last smoothing "
+            f"it reached. {UNSETTLED_NOISE_ADVICE} (reason {smoothing_reason!r})"
         )
     reason = coefficient_reason if coefficient else smoothing_reason
     budget = (

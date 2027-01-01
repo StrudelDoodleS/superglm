@@ -59,9 +59,14 @@ class Dense:
         each = [(label == one) & (weights > 0) for one in labels]
         Hg = [self.Z[on].T @ (self.curvature[on, None] * self.Z[on]) for on in each]
         sg = [self.Z[on].T @ self.score[on] for on in each]
+        self._in_runs(Hg, sg, horizon)
+
+    def _in_runs(self, Hg, sg, horizon):
+        """Keep the clusters' curvature and score sums, or those of each run under overlap."""
         self.share = self.cover = self.alike = run = 1
+        count = len(Hg)
         if horizon > 1:
-            run, count = 2 * horizon, len(labels)
+            run = 2 * horizon
             step = max(run // 7, 1)  # Runs start at sevenths of their length.
             assert run % step == 0
             self.cover, ends = run // step, range(step, count + run, step)
@@ -74,7 +79,7 @@ class Dense:
             # Overlapping runs tell as much as fewer apart: by their squared correlations with one.
             sums = _overlap(6 * run, horizon, run, step)
             self.alike = np.sum((sums[len(sums) // 2] / sums[0, 0]) ** 2)
-        self.Hg, self.sg, self.left = Hg, sg, 1 - run / len(labels)
+        self.Hg, self.sg, self.left = Hg, sg, 1 - run / count
 
     def judged(self, root):
         """Return noise factor, equal clusters and absorbed share for directions ``root``."""

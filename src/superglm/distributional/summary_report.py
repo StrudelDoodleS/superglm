@@ -37,6 +37,7 @@ from superglm.distributional.family import family_label
 from superglm.distributional.link_predictors import repeated_in, with_aliases
 from superglm.distributional.posterior import CovarianceChoice
 from superglm.distributional.prediction_design import DesignRows, build_feature_rows
+from superglm.distributional.shared_noise import JointNoise, shared_of
 from superglm.distributional.terms import (
     POPULATION_NOTE,
     SummaryRow,
@@ -45,6 +46,7 @@ from superglm.distributional.terms import (
     _join_notes,
     _level_domain,
     _level_inputs,
+    _point_freedom,
     _population_columns,
     _special_domain,
     _term_lambdas,
@@ -68,19 +70,24 @@ from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.random_effect import RandomEffect
 from superglm.inference._sandwich_core import SandwichCovariance
+from superglm.inference._term_types import critical_value
+from superglm.inference.coef_tables import _block_tail
 from superglm.inference.prediction_errors import LinkPredictor, contrast_errors
 from superglm.inference.summary import (
     _format_ascii_number,
     _printable,
     _robust_covariance_header_rows,
     _robust_covariance_note,
+    _shared_noise_header_rows,
+    _shared_noise_note,
     _sig_stars,
+    noise_text,
 )
 from superglm.inference.undetermined import repeated_note
 from superglm.model.separated_levels import separated_coefficients
 from superglm.types import GroupSlice, reported_groups
 
-_HEADS = ("coef", "std err", "z", "P>|z|", "[0.025", "0.975]")
+_HEADS = ("coef", "std err", "{0}", "P>|{0}|", "[0.025", "0.975]")
 #: Normal quantile for a two-sided 95% confidence interval.
 _Z95 = 1.959963984540054
 #: Maximum value lines shown unfolded under one term in HTML notebook output.
@@ -124,12 +131,18 @@ class Parameter:
 
 @dataclass(frozen=True)
 class SummaryReport:
-    """Self-contained report data for text and HTML display, holding no model or training rows."""
+    """Self-contained report data for text and HTML display, holding no model or training rows.
+
+    ``law`` names the test-statistic column (``"t"`` under ``cluster=``, ``"z"`` otherwise), and
+    ``clusters`` holds the ``JointNoise.facts`` summary dictionary when ``cluster=`` is active.
+    """
 
     heading: tuple[tuple[str, str], ...]
     warnings: tuple[str, ...]
     parameters: tuple[Parameter, ...]
     foot: str
+    law: str = "z"
+    clusters: dict[str, Any] | None = None
 
 
 # -- the frame ------------------------------------------------------------------------------- #
@@ -158,6 +171,12 @@ class SummaryTable(pd.DataFrame, metaclass=_AnyFrame):
     @property
     def _constructor(self) -> type[pd.DataFrame]:
         return pd.DataFrame
+
+    def __getitem__(self, key: Any) -> Any:
+        """Return the ``clusters`` summary dict for ``"clusters"``, or a ``DataFrame`` column."""
+        if isinstance(key, str) and key == "clusters" and self._report.clusters is not None:
+            return self._report.clusters
+        return super().__getitem__(key)
 
     def __reduce__(self) -> Any:
         """Pickle as a plain ``DataFrame`` so saved files do not depend on this subclass."""
@@ -214,6 +233,13 @@ def summary(
         ((name, method, units, count),) = _robust_covariance_header_rows(info, "{:,.1f}".format)
         heading += [(name, method), (units, count)]
         foot = _robust_covariance_note(info, has_smooth=covariance.penalized)
+    shared = shared_of(fitted, covariance)
+    if shared is not None:
+        clusters = shared.facts([predictor.name for predictor in predictors])
+        about = {"shared_noise": {**clusters, "searched": shared.settled is not None}}
+        ((name, column, reaches, count),) = _shared_noise_header_rows(about)
+        heading += [(name, column), (reaches, count)]
+        foot = _shared_noise_note(about["shared_noise"], has_smooth=any(clusters["noise"].values()))
     why = _convergence_note(fitted)
     warnings = [f"{why[0].upper()}{why[1:]}. Every figure below is the last step's."] if why else []
     warnings += [note] if (note := _covariance_note(covariance, resolved)) else []
@@ -235,17 +261,20 @@ def summary(
             # Show the intercept on the power scale (1, 2) alongside the bounded link.
             power = float(predictor.state.link.inverse(predictor.coefficients[0]))
             facts += f", intercept is {predictor.name} {power:.3f}"
-        reader = _Reader(fitted, predictor)
+        reader = _Reader(fitted, predictor, shared)
         lines = tuple(line for row in own for line in reader.lines(row))
         parameters.append(Parameter(predictor.name, facts, _meaning(spec), lines))
     report = SummaryReport(tuple(heading), tuple(warnings), tuple(parameters), foot)
+    if shared is not None:
+        report = replace(report, law="t", clusters=clusters)
     return SummaryTable(table_of(rows), report)
 
 
 class _Reader:
     """Build one parameter's report lines from coefficients and covariance without reading training rows."""
 
-    def __init__(self, fitted: Any, predictor: LinkPredictor) -> None:
+    def __init__(self, fitted: Any, predictor: LinkPredictor, shared: JointNoise | None) -> None:
+        self.shared = shared
         self.fitted, self.predictor, self.own = fitted, predictor, predictor.state.coefficient_slice
         compiled = predictor.predictor.compiled
         self.groups = {group.name: group for group in reported_groups(compiled.groups)}
@@ -289,7 +318,7 @@ class _Reader:
             case Categorical():
                 levels = spec._levels[: -1 if reads_average(spec) else None]
                 place = dict(zip(spec._non_base, at, strict=True))
-                rows = self._units([place.get(level, -1) for level in levels])
+                rows = own = self._units([place.get(level, -1) for level in levels])
                 for average, block in average_slopes(
                     self.fitted, self.predictor.name, group.feature_name
                 ):
@@ -299,7 +328,8 @@ class _Reader:
                         [[level == own for own in spec._non_base] for level in levels]
                     )
                     rows = rows.plus(slopes, added)
-                return _count(len(levels), "level"), self._values(row, levels, rows, _known(spec))
+                values = self._values(row, levels, rows, _known(spec), counted=own)
+                return _count(len(levels), "level"), values
             case OrderedCategorical():
                 # A blank-row level on an ordered factor is appended last and reported on its own row.
                 levels = spec._ordered_levels[: -1 if takes_blanks(spec) else None]
@@ -397,6 +427,10 @@ class _Reader:
                 if np.isfinite(errors).all():
                     said.append(f"error {errors.min():.2g} to {errors.max():.2g}")
             yield Line("detail", words=", ".join(said))
+        if self.shared is not None:
+            own = self.shared.parameters[self.predictor.state.parameter_index]
+            if (noise := own.noise_of(f"{self.predictor.name}:{group.name}")) is not None:
+                yield Line("detail", words=noise_text(*noise))
         shape: Any = getattr(self.fitted.fit_state, "shape_fit", None)
         # Interaction shape rules are already carried in the row notes.
         for record in () if shape is None or group.interaction else shape.terms:
@@ -430,10 +464,13 @@ class _Reader:
         return rows if base is None else rows.minus(rows[base : base + 1])
 
     def _errors(self, rows: DesignRows) -> NDArray[np.float64]:
-        """Return contrast standard errors, with ``NaN`` where an unidentifiable direction is open."""
+        """Return contrast standard errors, or ``NaN`` on unidentifiable or single-cluster rows."""
         errors = contrast_errors(self.predictor.covariance)(rows)
         for direction in self.predictor.directions:
             errors = np.where(direction.open_in(rows), np.nan, errors)
+        if self.shared is not None:
+            own = self.shared.of(self.predictor.state.parameter_index)
+            errors = np.where(own.unjudged(rows), np.nan, errors)
         return errors
 
     def _values(
@@ -445,20 +482,29 @@ class _Reader:
         *,
         printed: int = 6,
         moved: NDArray | float = 0.0,
+        counted: DesignRows | None = None,
     ) -> list[Line]:
         """Build value lines for ``rows``, using ``known`` to override error labels at given indices.
 
-        ``moved`` adds any link-scale hand edit carried beside the coefficients.
+        ``moved`` adds any link-scale hand edit carried beside the coefficients. ``counted``
+        supplies alternate contrasts for cluster degree-of-freedom lookup when different from
+        ``rows`` (for example, factor-level columns without per-level numeric slopes).
         """
         errors = self._errors(rows)
         separated = rows.only(self.separated).nonzero()
         separated |= rows.only(self.on_curve).nonzero() & np.isnan(errors)
         values, fits = rows @ self.predictor.coefficients + moved, rows @ self.fit
+        freedom = np.full(len(fits), np.inf)
+        if self.shared is not None:
+            own = np.arange(self.own.start, self.own.stop)
+            freedom = _point_freedom(self.shared, own, rows if counted is None else counted, True)
         found = []
         for i, (name, value, se) in enumerate(zip(names, values, errors, strict=True)):
             why = _WITHHELD if row.why == "withheld" else _SEPARATED if separated[i] else ""
-            why = known.get(i, why)
-            found.append(_value(str(name), value, se, fits[i], why, printed=printed))
+            why, behind = known.get(i, why), float(freedom[i])
+            found.append(
+                _value(str(name), value, se, fits[i], why, printed=printed, freedom=behind)
+            )
         return found
 
 
@@ -475,7 +521,9 @@ def _own(row: SummaryRow, name: str, *, under: bool) -> Line:
     found = under and bool(row.prepared.points) and not math.isfinite(p)
     # Omit z/p-values for searched change points and for a Numeric blank-row level (measured from 0).
     printed = 6 if math.isfinite(p) else 2 if found else 4
-    line = _value(name, value, se, row.fit, known, printed=printed, under=under)
+    line = _value(
+        name, value, se, row.fit, known, printed=printed, under=under, freedom=row.freedom
+    )
     said = line.words or ("no test: place found on these rows" if found else "")
     return replace(line, words=said)
 
@@ -489,10 +537,12 @@ def _value(
     *,
     printed: int,
     under: bool = True,
+    freedom: float = math.inf,
 ) -> Line:
     """Build one value line from a coefficient, its standard error and the pre-edit fitted value.
 
     ``printed`` selects how many numeric columns appear: 6 (all), 4 (no z or p), or 2 (coef and se only).
+    A finite ``freedom`` computes the p-value and 95% interval from Student's t.
     """
     if known == _BASE:
         return Line("value", name, ("0",), _BASE, under=under, coef=0.0, se=0.0)
@@ -506,8 +556,10 @@ def _value(
     if not known:
         figures.append(_format_ascii_number(se, decimals=4, width=10))
         if printed > 2:
-            p = math.erfc(abs(at / se) / math.sqrt(2.0))
-            ends = (at - _Z95 * se, at + _Z95 * se)
+            p, reach = math.erfc(abs(at / se) / math.sqrt(2.0)), _Z95
+            if math.isfinite(freedom):
+                p, reach = _block_tail((at / se) ** 2, 1.0, freedom), critical_value(0.05, freedom)
+            ends = (at - reach * se, at + reach * se)
             figures += ["", ""] if printed == 4 else [f"{at / se:.2f}", _p(p)]
             figures += [_format_ascii_number(end, decimals=3, width=9) for end in ends]
             stars = "" if printed == 4 else _sig_stars(p)
@@ -574,10 +626,10 @@ def _meaning(spec: Any) -> str:
 def _text(report: SummaryReport) -> str:
     """Render ``report`` as a boxed text table, 80 characters wide unless figures need more."""
     lines = [line for parameter in report.parameters for line in parameter.lines]
-    drawn = [line.figures for line in lines]
+    drawn, heads = [line.figures for line in lines], [head.format(report.law) for head in _HEADS]
     widths = [
         max([len(head), *(len(figures[i]) for figures in drawn if len(figures) > i)]) + 2
-        for i, head in enumerate(_HEADS)
+        for i, head in enumerate(heads)
     ]
     longest = max([14, *(len(line.name) + 2 * line.under for line in lines)])
     name = min(longest, max(72 - sum(widths), 14))
@@ -623,7 +675,7 @@ def _text(report: SummaryReport) -> str:
     for text in report.warnings:
         wrapped(text)
     bar("╠╣")
-    row(f"{'Term':<{name}}{columns(_HEADS)} Sig")
+    row(f"{'Term':<{name}}{columns(heads)} Sig")
     for parameter in report.parameters:
         bar("╠╣", f"{parameter.name}: {parameter.facts}")
         wrapped(parameter.meaning)
@@ -664,7 +716,7 @@ def _html(report: SummaryReport) -> str:
     )
     out = [_STYLE, f"<div class='sg-lss'><dl>{pairs}</dl>"]
     out += [f"<div class='warn'>{escape(text)}</div>" for text in report.warnings]
-    heads = ("Term", "coef", "std err", "z", "p", "2.5%", "97.5%", "")
+    heads = ("Term", "coef", "std err", report.law, "p", "2.5%", "97.5%", "")
     out.append(f"{_TABLE}<tr>{''.join(f'<th>{head}</th>' for head in heads)}</tr>")
     for parameter in report.parameters:
         name, says = parameter.name, f"{parameter.facts}. {parameter.meaning}"

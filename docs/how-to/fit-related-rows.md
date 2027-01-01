@@ -1,6 +1,6 @@
 # Fit models when rows are grouped or related
 
-When rows come in groups — hourly readings of a day, visits of a patient, trees of a plot, share prices on a date — they share noise. Left to itself, `fit_reml` takes that shared noise for real shape, so curves come out too wiggly and their confidence bands (the shaded range showing how far a curve could move on another sample) come out too narrow. Pass `cluster=` with the grouping column's name when creating `SuperGLM` to put both right.
+When rows come in groups — hourly readings of a day, visits of a patient, trees of a plot, share prices on a date — they share noise. Left to itself, `fit_reml` takes that shared noise for real shape, so curves come out too wiggly and their confidence bands (the shaded range showing how far a curve could move on another sample) come out too narrow. Pass `cluster=` with the grouping column's name when creating `SuperGLM` or `SuperLSS` to put both right.
 
 ```{figure} ../images/related-rows/demand_by_temperature.png
 :name: fig-related-rows-demand-by-temperature
@@ -126,6 +126,106 @@ When a signal works for half a year and then stops, the relation lasts longer th
 
 A column that contains the price — a dividend yield, or price to book — breaks the fit in a different way. When the price falls the yield rises, so today's shock sits inside tomorrow's column. The estimate itself is then pulled in one direction, by more the slower the column moves (Stambaugh, *Journal of Financial Economics* 54, 1999), and no standard error repairs an estimate. Adding more shares makes this worse: the confidence band narrows while the error in the estimate stays. Ranking the column within each date removes it, because a rank compares shares with each other rather than with their own past. For a single series there are no other shares to rank against: a longer `horizon` widens the confidence band enough to be honest, and years held out are the test that counts.
 
+## Model the spread too: `cluster=` in `SuperLSS`
+
+`SuperLSS` takes `cluster=` and `horizon=` with the same meaning as `SuperGLM`. Both adjust the
+smoothing of every parameter's curves, their standard errors, confidence bands and p-values, and
+every interval read from the parameters together, such as a quantile.
+
+For a spread curve, set `horizon=` to how long spells of high or low volatility last, not only to
+how many dates one response covers. In the mean model above, a spell that changes only the size of
+the noise does no harm. For a spread parameter, a spell of rough days is signal rather than noise,
+so a spread curve can fit that spell to whichever column happened to be high at the time. Across
+150 simulated datasets each with rough spells of half-life 23 dates (half of a spell remains after
+23 dates), a spread curve with no real effect was called real at the 5% level at these rates:
+
+| Responses | `cluster="date"` | `horizon=` as long as one response | `horizon=21` | `horizon=30` | `horizon=60` |
+|---|---:|---:|---:|---:|---:|
+| Daily (two curves) | 74%, 45% | | 6.0%, 3.3% | | |
+| Over the next 10 dates (two curves) | | 11.3%, 8.0% | | 6.0%, 4.7% | 3.3% |
+
+The example below simulates 750 dates of 10 shares with daily returns whose volatility comes in
+spells, alongside a column (`mood`) with one value per date that predicts neither the mean nor the
+spread:
+
+```python
+rng = np.random.default_rng(12)
+dates, shares = 750, 10
+mood, rough = rng.normal(size=(2, dates))
+for t in range(1, dates):  # both move slowly: half of a rough spell is left after 23 dates
+    mood[t] = 0.97 * mood[t - 1] + 0.24 * mood[t]
+    rough[t] = 0.97 * rough[t - 1] + 0.24 * rough[t]
+shocks = 0.5 * rng.normal(size=(dates, 1)) + 0.9 * rng.normal(size=(dates, shares))
+daily_returns = pd.DataFrame(
+    {
+        "date": np.repeat(pd.bdate_range("2024-01-01", periods=dates), shares),
+        "mood": np.repeat(mood, shares),
+        "today": (np.exp(0.4 * rough)[:, None] * shocks).ravel(),
+    }
+)
+risk = sg.SuperLSS(
+    sg.GaussianLS(), location=[sg.s("mood")], scale=[sg.s("mood")], cluster="date", horizon=60
+)
+risk.fit_reml(daily_returns, daily_returns["today"])
+```
+
+With `horizon=60`, the p-value of `mood` in the spread (`risk.term_test("scale", "mood").p_value`)
+is 0.37. It is 0.25 with `horizon=21`, 0.0001 with `cluster="date"` alone, and 1e-30 with rows
+taken as independent. Both curves rest on 5 or 6 equal clusters and the fit warns about it: three
+years hold about six spells that tell as much as separate ones would.
+
+Calling `print(risk.summary())` prints the noise line under each curve of each parameter. The
+dictionary `risk.summary()["clusters"]` uses the same keys as `SuperGLM`, with `noise` and
+`equal_clusters` grouped by parameter and then by smoothing parameter. When fewer than 10 equal
+clusters carry a curve, the warning names both the parameter and the curve.
+
+Across simulated groups of 25 rows sharing noise in both the mean and the spread (200 datasets per
+line, 100 for the quantile), `cluster=` cuts curve error against a fit without `cluster=` and
+brings 95% bands close to nominal coverage:
+
+| | 40 groups: error, 95% band (without) | 150 groups: error, 95% band (without) |
+|---|---|---|
+| Gaussian, mean curve of a column with one value per group | 0.74, 92.1% (49%) | 0.74, 95.6% (51%) |
+| Gaussian, spread curve of the same column | 0.60, 93.0% (49%) | 0.66, 96.0% (47%) |
+| 5% quantile, its 95% interval | 0.73, 90.9% (51%) | 0.76, 94.4% (53%) |
+| Student-t, mean and spread | 0.73 and 0.58, 94.2% and 95.4% (52%, 51%) | 0.78 and 0.63, 95.2% and 96.6% (56%, 51%) |
+
+Plan for at least 80 dates for a spread curve, and 150 where you can: across 200 simulated
+datasets each, a curve with no real effect on a column with one value per date is called real at
+the 5% level at 7.0% in the mean and 12.5% in the spread with 40 dates, 6.0% and 8.5% with 80
+dates, 4.5% and 7.0% with 150 dates, and 5.5% and 6.0% with 300 dates (against 92% to 97% without
+`cluster=`).
+
+- **Unrelated rows lose almost nothing.** Across 200 simulated datasets each for Gaussian, gamma
+  and negative binomial fits (40 or 150 groups), every curve's error is 1.00 to 1.01 times that of
+  a fit without `cluster=`. Giving each row its own label (`cluster="row_id"`) is also a way to
+  fit a family that only approximates the data: standard errors then follow what the rows show
+  rather than what the family assumes.
+- **`select=True` works in every parameter.** Both smoothing parameters of a double-penalised
+  curve adjust to the noise measured from the groups.
+- **Size, precision, shape, skew, tail and degrees-of-freedom curves are never smoothed less than
+  in `fit_reml`.** A curve of such a parameter that shared group noise hides from `fit_reml` stays
+  flat.
+- **Refitting finishes with one full solve at the chosen smoothing.** On 60,000 rows
+  (`discrete=True`), a fit takes about twice as long as one without `cluster=` with 300 groups,
+  and about 2.5 times as long with 3,000 groups.
+- **`fit()` with smoothing you give adjusts inference only.** Curves keep the smoothing you
+  supply, while standard errors, confidence bands and p-values use the groups.
+
+The following are refused before the fit, each with its own message:
+
+- families without expected curvature (`GB2LSS`, `GammaMixtureLSS`, `LogLogisticLSS`, `ZIP`,
+  `ZINB`, `ZIT`, `Hurdle`), and `TweedieLSS` with terms on `power`,
+- `truncation=` and `censored=`,
+- a random effect or factor smooth with any level inside one group (or, with `horizon=`, inside
+  one stretch of twice the horizon), including `sg.re("dealer")` with `cluster="dealer"`,
+- shape rules (held during the fit or applied after it) and estimated change points,
+- more coefficients across all parameters than fit in `max_memory` as one dense matrix,
+- a `Splice` with any piece made with `cluster=` (fit the piece alone as a `SuperLSS` instead).
+
+A factor smooth with one curve per level (`basis="fs"`) keeps its fitted curves and standard
+errors under `cluster=`, without a p-value.
+
 ## When to use `cluster=`, a random effect (`re()`), or both
 
 `re("day")` adds a random effect — a term giving every day a level of its own, pulled towards the overall average — and assumes that this level is all the rows of a day share. Passing `cluster="day"` assumes nothing about how the rows are related, estimates no levels, and costs less.
@@ -182,7 +282,6 @@ Each of the following is refused before the fit, with a message that says so:
 
 - [shape rules](constrain-a-smooth.md) — whether held during the fit or applied after it — and places the fit finds (`change_point()` and the like);
 - a selection penalty and `fit_path()`;
-- `SuperLSS`;
 - a factor smooth with `basis="sz"` that has a level inside one group, or with `horizon=` inside one stretch of twice the horizon.
 
 ## How it works

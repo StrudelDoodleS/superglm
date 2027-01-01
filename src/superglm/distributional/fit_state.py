@@ -58,6 +58,7 @@ from superglm.distributional.results.shape import ShapeFit, shape_disclosures
 from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
 from superglm.distributional.revision import HandEdit, check_hand_edit
+from superglm.distributional.shared_noise import JointNoise
 from superglm.distributional.smoothing.history import release_rows
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
@@ -329,6 +330,10 @@ class DistributionalFitState:
     at_limit: Mapping[str, Any] | None = None
     # Cached simulated ``"fs"`` tests (``terms._drawn_curves_test``) by qualified term; None until first queried.
     drawn_tests: Mapping[str, tuple[float, float, float]] | None = None
+    # Shared-noise state measured for a ``cluster=`` fit (None without ``cluster=`` or in older
+    # pickles). When present, ``result.covariance`` holds ``shared_noise.errors`` while
+    # ``inference`` retains the independent-row covariance.
+    shared_noise: JointNoise | None = None
 
     def know_spread(self, family: DistributionalFamily) -> tuple[float, ...]:
         """Compute and cache ``score_spread`` on first query from retained training rows, or return ``()``."""
@@ -338,7 +343,12 @@ class DistributionalFitState:
         return self.score_spread or ()
 
     def excess_spread(self, family: DistributionalFamily, index: int | None = None) -> str:
-        """Return the overdispersion warning for parameter ``index`` (or all parameters if ``None``), or ``""``."""
+        """Return the overdispersion warning for parameter ``index`` (or all parameters if ``None``), or ``""``.
+
+        Returns ``""`` under ``cluster=``, where standard errors already account for excess spread.
+        """
+        if self.shared_noise is not None:
+            return ""
         named = [
             f"{state.name}: about {math.sqrt(ratio):.1f} times too narrow"
             for at, (state, ratio) in enumerate(
@@ -520,7 +530,9 @@ class DistributionalFitState:
             raise ValueError("compact and solver exact-face components must agree")
         if not np.array_equal(self.result.coefficients, self.solver_result.coefficients):
             raise ValueError("compact and solver coefficients must agree")
-        if not same_matrix(kept(self.result, "covariance"), kept(self.inference, "covariance")):
+        shared = self.shared_noise
+        errors = kept(self.inference, "covariance") if shared is None else shared.errors
+        if not same_matrix(kept(self.result, "covariance"), errors):
             raise ValueError("compact and inference covariance must agree")
         if self.result.rank != self.inference.rank:
             raise ValueError("compact and inference rank must agree")
@@ -1434,6 +1446,7 @@ def prepare_distributional_fit_state(
     shape_fit: ShapeFit | None = None,
     rule_free: DenseSolverResult | None = None,
     change_points: Placements | None = None,
+    shared_noise: JointNoise | None = None,
 ) -> DistributionalFitState:
     """Finish every terminal calculation before returning a publishable candidate.
 
@@ -1504,7 +1517,7 @@ def prepare_distributional_fit_state(
         parameter_names=parameter_names,
         predictor_coefficients=predictor_coefficients,
         smoothing_parameters=lambdas,
-        covariance=kept(inference, "covariance"),
+        covariance=kept(inference, "covariance") if shared_noise is None else shared_noise.errors,
         total_effective_df=inference.total_edf,
         predictor_edf=inference.predictor_edf,
         intercept_edf=inference.intercept_edf,
@@ -1580,6 +1593,7 @@ def prepare_distributional_fit_state(
         censored_row_count=0 if bounds is None else len(bounds.censored_rows()),
         shape_fit=shape_fit,
         change_points=change_points,
+        shared_noise=shared_noise,
     )
 
 

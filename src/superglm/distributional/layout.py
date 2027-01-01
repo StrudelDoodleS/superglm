@@ -171,6 +171,16 @@ class StackedLayout:
             tilt += 0.5 * float((held - centre) @ bend @ (held - centre))
         return tilt
 
+    def tilt_slopes(self, coefficients: NDArray) -> NDArray[np.float64]:
+        """Return the gradient of ``tilt`` on the ``held`` columns, or zeros when no tilt is set."""
+        if self.held_slopes is None:
+            return np.zeros(len(self.held))
+        slopes = np.nan_to_num(self.held_slopes)
+        if self.held_bend is not None:
+            bend, centre = self.held_bend
+            slopes = slopes + bend @ (coefficients[list(self.held)] - centre)
+        return slopes
+
     def without_estimate(
         self,
         state: PredictorState,
@@ -384,7 +394,7 @@ def with_held(
     as the two-piece families) and for multi-response families without a scalar
     ``response_support``, whose parameters are all levels and carry user labels.
     """
-    if getattr(family, "response_support", None) is None or not getattr(
+    if labelled(family) or not getattr(
         getattr(family, "capabilities", None), "continuous_curvature", False
     ):
         return layout
@@ -413,6 +423,15 @@ def with_held(
         held_scales=tuple(held_scales),
         held_limits=tuple(at for at in held if at not in held_scales),
     )
+
+
+def labelled(family: Any) -> bool:
+    """Return whether ``family`` models user-named classes or shares rather than typed roles.
+
+    Such families have no scalar ``response_support``, so neither parameter position nor role
+    identifies a location, spread or power parameter.
+    """
+    return getattr(family, "response_support", None) is None
 
 
 def is_spread(parameter: Any) -> bool:

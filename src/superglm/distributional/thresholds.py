@@ -35,6 +35,7 @@ from superglm.distributional.inference import _identified
 from superglm.distributional.offsets import prediction_offsets, shape_fit_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows, map_design_blocks
 from superglm.distributional.rebuild import unfitted_clone
+from superglm.distributional.shared_noise import shared_of
 from superglm.distributional.splice import Splice, _aligned, _fit_piece
 from superglm.distributional.splice_levels import PieceLevels, factorised
 from superglm.distributional.surfaces import SCHEMA_VERSION, _json_frame, _json_scalar
@@ -43,6 +44,7 @@ from superglm.distributional.weights import (
     WeightContract,
     _weight_values,
 )
+from superglm.inference._term_types import critical_value
 
 __all__ = [
     "MeanExcessFigure",
@@ -358,7 +360,7 @@ class MeanExcessResult:
             model, "fit", pd.DataFrame(index=rows), self._losses[keep] - u, counts, None, rows, {}
         )
         _reemit(foreign)
-        fit = _estimates(model, u, _normal_quantile(self.level), None)
+        fit = _estimates(model, u, self.level, None)
         if not fit["converged"] or fit["wall"] is not None:
             warn_caller(
                 f"The tail fitted above {u:g} for the mean excess line did not converge or sits "
@@ -714,14 +716,17 @@ def _book_mean_shape(fitted: Any, state: Any, book: _Book) -> tuple[float, NDArr
     return float(mean), np.sum([part[1] for part in parts], axis=0)
 
 
-def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) -> dict[str, Any]:
+def _estimates(
+    model: SuperLSS, threshold: float, level: float, book: _Book | None
+) -> dict[str, Any]:
     """The shape, the scale and the threshold-free scale of one fitted tail, with bands and flags.
 
     The shape's band is a Wald interval on its link's scale, mapped back, so it stays inside
     the walls. A shape that varies by row is reported as its mean over ``book``, with the
     delta-method standard error of that mean carried to the link's scale. The threshold-free
     scale ``scale - shape * threshold`` is reported when both are one number, with a
-    delta-method band from the two links' derivatives at the fitted predictors.
+    delta-method band from the two links' derivatives at the fitted predictors. Under
+    ``cluster=`` both bands use Student's t on the clusters behind them.
     """
     fitted = model._require_fitted()
     result = fitted.fitted_result
@@ -734,7 +739,7 @@ def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) 
     if one_number["shape"]:
         eta = float(beta[j])
         xi = float(shape.link.inverse(eta))
-        se_eta = math.sqrt(covariance[j, j])
+        se_eta, z = math.sqrt(covariance[j, j]), _reach(fitted, level, [j])
     else:
         assert book is not None
         xi, gradient = _book_mean_shape(fitted, shape, book)
@@ -747,8 +752,11 @@ def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) 
         block = covariance[shape.coefficient_slice, shape.coefficient_slice]
         eta = float(shape.link.link(xi))
         se_eta = math.sqrt(max(gradient @ block @ gradient, 0.0)) * float(shape.link.deriv(xi))
-    ends = np.asarray(shape.link.inverse(np.array([eta - z * se_eta, eta + z * se_eta])))
+        z = _reach(fitted, level, np.flatnonzero(gradient) + shape.coefficient_slice.start)
     nan = float("nan")
+    ends = np.full(2, nan)
+    if math.isfinite(z):
+        ends = np.asarray(shape.link.inverse(np.array([eta - z * se_eta, eta + z * se_eta])))
     row = {
         "shape": xi,
         "shape_lower": float(ends.min()),
@@ -766,13 +774,27 @@ def _estimates(model: SuperLSS, threshold: float, z: float, book: _Book | None) 
             dtype=np.float64,
         )
         se = math.sqrt(max(gradient @ covariance[np.ix_([i, j], [i, j])] @ gradient, 0.0))
-        modified = row["scale"] - xi * threshold
+        modified, z = row["scale"] - xi * threshold, _reach(fitted, level, [i, j])
         row.update(
             modified_scale=modified,
             modified_scale_lower=modified - z * se,
             modified_scale_upper=modified + z * se,
         )
     return row
+
+
+def _reach(fitted: Any, level: float, columns: Any) -> float:
+    """Return the two-sided critical value at ``level`` for ``columns`` (``NaN`` if single-cluster).
+
+    Uses the standard normal quantile by default, or Student's t on ``shared.freedom(columns)``
+    under ``cluster=``.
+    """
+    shared = shared_of(fitted)
+    if shared is None:
+        return _normal_quantile(level)
+    if np.any(shared.silent[columns]):
+        return float("nan")
+    return critical_value(1.0 - level, shared.freedom(columns))
 
 
 @dataclass(frozen=True, eq=False)
@@ -966,7 +988,7 @@ def threshold_stability(
     with a link-scale delta-method band.
     """
     warn_experimental("threshold_stability")
-    z = _normal_quantile(level)
+    _normal_quantile(level)  # Checks it.
     tail = _splice_tail(tail)
     if tail is not None and not (
         isinstance(tail, SuperLSS) and isinstance(tail.family, GeneralizedParetoLSS)
@@ -1053,7 +1075,7 @@ def threshold_stability(
                 levels,
             )
             # The reference book can name a level this candidate's claims no longer reach.
-            estimates = _estimates(model, float(u), z, book)
+            estimates = _estimates(model, float(u), level, book)
         except ValueError as error:
             if lowest:
                 raise

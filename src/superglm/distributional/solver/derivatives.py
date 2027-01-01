@@ -19,9 +19,21 @@ from numpy.typing import NDArray
 
 from superglm._parallel import pooled_row_blocks
 from superglm._row_arrays import row_array, row_blocks
-from superglm.distributional.family import NaturalLikelihoodEvaluation
+from superglm.distributional.family import (
+    DistributionalFamily,
+    FamilyLikelihoodPlan,
+    NaturalLikelihoodEvaluation,
+    expected_information_provider,
+    family_label,
+    plan_observation,
+)
 from superglm.distributional.kernels._common import _NumericalEvaluationError
-from superglm.distributional.solver.packing import packed_pairs
+from superglm.distributional.solver.packing import (
+    LEAST_PIVOT,
+    congruent,
+    packed_pairs,
+    row_cholesky,
+)
 from superglm.links import Link, LogLink
 
 # The chain rule's row block; rows that fill four blocks or less stay on the calling thread,
@@ -437,3 +449,79 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
             )
     projected.setflags(write=False)
     return projected
+
+
+def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Project indefinite rows onto the semidefinite cone and rescale to preserve their total sum.
+
+    Whitens by the total curvature sum before calling ``nearest_semidefinite_curvature`` on rows
+    rejected by ``row_cholesky``, so the projection is invariant to invertible linear transforms of
+    the predictors (including response rescaling in Tweedie up to the power link's curvature).
+    Rescaling back restores the total along every positive direction while zeroing directions where
+    all rows have negative curvature.
+    """
+    width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
+    (left, right), total = np.array(packed_pairs(width)).T, np.zeros((width, width))
+    total[left, right] = total[right, left] = np.sum(curvature, axis=0)
+    size = np.sqrt(np.diag(total), out=np.ones(len(total)), where=np.diag(total) > 0.0)
+    values, axes = np.linalg.eigh(total / np.outer(size, size))
+    values = np.sqrt(np.maximum(values, LEAST_PIVOT))
+    found = np.array(congruent(curvature, (axes / values).T / size))
+    at = np.flatnonzero(~row_cholesky(found)[2])
+    found[at] = nearest_semidefinite_curvature(found[at])
+    total[left, right] = total[right, left] = np.sum(found, axis=0)
+    more, turn = np.linalg.eigh(total)
+    # Along a direction in which every row is negative nothing is left to move.
+    less = np.where(more > LEAST_PIVOT, 1.0 / np.sqrt(np.maximum(more, LEAST_PIVOT)), 0.0)
+    back = (size[:, None] * axes * values) @ (turn * less) @ turn.T
+    return congruent(found, back)
+
+
+def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
+    """Raise ``ValueError`` if ``family`` and ``plan`` lack valid curvature for ``cluster=``.
+
+    Requires complete observations and expected Fisher information, except for ``TweedieLSS``,
+    which uses rescaled observed curvature via ``_with_the_same_total``.
+    """
+    name = family_label(family)
+    if not plan_observation(plan).is_complete:
+        raise ValueError(
+            f"cluster= does not yet support truncated or censored rows in {name}, because it "
+            "requires expected curvature for every row. Fit without cluster=."
+        )
+    if expected_information_provider(family, plan) is None and name != "TweedieLSS":
+        raise ValueError(
+            f"cluster= does not yet support {name}, because this family has no expected curvature. "
+            "Fit without cluster=, or use a family with expected curvature."
+        )
+
+
+def cluster_curvature(
+    family: DistributionalFamily,
+    plan: FamilyLikelihoodPlan,
+    evaluation: PredictorLikelihoodEvaluation,
+    theta: NDArray,
+    eta: NDArray,
+    links: Sequence[Link],
+) -> NDArray[np.float64]:
+    """Return packed positive semidefinite per-row predictor curvature for ``cluster=``.
+
+    Uses expected Fisher information by default. Where every parameter after the first is a spread
+    (``is_spread``) and the family's parameters are not classes or shares (``labelled``), averages
+    it with the observed curvature in ``evaluation`` (Gilmour, Thompson and Cullis, *Biometrics*
+    51, 1995): the one step that leaves a cluster out then moves a constant log spread right to
+    second order, where either curvature alone is right to first order. Indefinite rows of that
+    average, or of ``TweedieLSS``'s observed curvature, go through ``_with_the_same_total``. Raises
+    as ``require_cluster_curvature``.
+    """
+    from superglm.distributional.layout import is_spread, labelled
+
+    require_cluster_curvature(family, plan)
+    provider = expected_information_provider(family, plan)
+    if provider is None:
+        return _with_the_same_total(evaluation.curvature_packed)
+    natural = provider.expected_information_natural(theta, plan)
+    expected = transform_natural_information(natural, eta, links)
+    if labelled(family) or not all(is_spread(each) for each in family.parameters[1:]):
+        return expected
+    return _with_the_same_total(0.5 * (expected + evaluation.curvature_packed))

@@ -6,10 +6,10 @@ degrees of freedom, and whether clusters can judge it at all. ``MeanFreedom``, `
 ``Slope`` compute degrees of freedom for predicted means, and ``SettledAlone`` tracks directions
 settled by one cluster.
 
-Not here: pre-fit checks and fit publication (``model.cluster_ops``), the smoothing search
-(``model.cluster_search``), the fitted mode (``reml.cluster_mode``), cluster noise and jackknife
-covariances (``reml.cluster_noise``), single-cluster level errors (``reml.cluster_inside``), and
-the smoothing uncertainty allowance (``reml.cluster_allowance``).
+Not here: pre-fit checks (``model.cluster_ops``), fit publication (``model.cluster_finish``), the
+smoothing search (``model.cluster_search``), the fitted mode (``reml.cluster_mode``), cluster noise
+and jackknife covariances (``reml.cluster_noise``), single-cluster level errors
+(``reml.cluster_inside``), and the smoothing uncertainty allowance (``reml.cluster_allowance``).
 """
 
 from __future__ import annotations
@@ -91,6 +91,9 @@ class Shares:
     pull: NDArray[np.float64]
     squares: NDArray[np.float64]
     alike: float
+    # Whether cluster shares of a predicted mean sum to one (true when the predictor has an
+    # intercept; false without an intercept, where shares are normalised by their sum).
+    whole: bool = True
 
     def clusters(self, rows: DesignRows) -> NDArray[np.float64]:
         """Return the equal clusters behind the mean at each of ``rows``.
@@ -99,20 +102,26 @@ class Shares:
         exact ``squares``, keeping single-level counts exact past 512 clusters),
         ``sum |s| / sum s^2`` (right when one cluster leads; Kish, *Survey Sampling*, 1965), and
         Satterthwaite's ``(sum s^2)^2 / sum s^4`` (right when several factors or extrapolation
-        produce shares of both signs), divided by ``alike``. When shares of opposite sign cancel
-        in a binned row of ``pull``, the ratio of binned to exact squared sums marks down the two
-        binned counts so an interval can only widen.
+        produce shares of both signs), divided by ``alike``. Without an intercept
+        (``whole=False``), shares are normalised by their sum before evaluating those counts. When
+        shares of opposite sign cancel in a binned row of ``pull``, the ratio of binned to exact
+        squared sums marks down the two binned counts so an interval can only widen. A row that no
+        cluster moves (such as zero in a predictor without an intercept) has infinitely many.
         """
-        share, exact = np.abs(rows @ self.pull.T), rows.quadratic_forms(self.squares)
+        moved = rows @ self.pull.T
+        share, exact = np.abs(moved), rows.quadratic_forms(self.squares)
+        whole = 1.0 if self.whole else np.abs(np.sum(moved, axis=1)) / np.sqrt(self.alike)
         total, fourth = np.sum(share**2, axis=1), np.sum(share**4, axis=1)
         # Shares of both signs may cancel in a row of ``pull`` that bins several clusters.
-        kept = np.minimum(total / exact, 1.0)
-        counts = (
-            1.0 / exact,
-            kept * np.sum(share, axis=1) / (np.sqrt(self.alike) * total),
-            kept * total**2 / (self.alike * fourth),
-        )
-        return np.max(counts, axis=0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            kept = np.minimum(total / exact, 1.0)
+            counts = (
+                whole**2 / exact,
+                kept * whole * np.sum(share, axis=1) / (np.sqrt(self.alike) * total),
+                kept * total**2 / (self.alike * fourth),
+            )
+        found = np.fmax.reduce(counts)  # The binned counts are NaN where every bin cancels.
+        return np.where(exact > 0.0, found, np.inf)
 
 
 @dataclass(frozen=True)
@@ -236,6 +245,17 @@ class SharedNoise:
     silent: NDArray[np.bool_]
     alone: SettledAlone
     steps: int = 0
+
+    def noise_of(self, group: str) -> tuple[float, float, float] | None:
+        """Return ``(min_factor, max_factor, min_equal_clusters)`` across ``group``'s components.
+
+        Returns ``None`` when no cluster judges any smoothing parameter of ``group``.
+        """
+        mine = [name for name in self.owned.get(group, ()) if self.carried[name] > 0.0]
+        if not mine:
+            return None
+        found = [self.factors[name] for name in mine]
+        return min(found), max(found), min(self.carried[name] for name in mine)
 
     def freedom(self, at: NDArray[np.intp] | int) -> float:
         """Return degrees of freedom for coefficients ``at`` of ``(intercept, slopes)``.

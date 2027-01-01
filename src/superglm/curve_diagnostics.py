@@ -116,6 +116,11 @@ NOT_RETAINED = (
     "{0} discarded the design and response that curve_check() reads; "
     "{1} before calling curve_check()."
 )
+_LABELS_LOST = (
+    "This model was fitted with cluster={!r}, and a restored model does not retain the training "
+    "frame holding its labels. Pass cluster= with one label per fitted row{}."
+)
+_ONE_A_RUN = ", and give every run of {} consecutive labels one shared label (horizon={})"
 EDITED = (
     "Model was edited by hand or rescored on other rows, so its scores are not those of a fit; "
     "refit before calling curve_check()."
@@ -1291,7 +1296,7 @@ def _asked(k: Any) -> int | None:
 def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributions import scale_is_known
     from superglm.model import fit_method
-    from superglm.model.cluster_ops import read_clusters
+    from superglm.model.cluster_ops import clusters_of
     from superglm.model.fit_state import fitted_lambda2, without_rows
     from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
@@ -1322,7 +1327,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     clusters, note = None, ""
     if cluster is None and model._fit_X_ref is not None:
         # Under cluster=, evaluate curves on those clusters (blocking by run length under horizon=).
-        own = read_clusters(model, model._fit_X_ref, rows.weight)
+        own = clusters_of(model, model._fit_X_ref, rows.weight)
         cluster = None if own is None else np.where(own.codes < 0, -1, own.codes // own.run)
     if cluster is not None:
         clusters = normalize_clusters(cluster, rows.weight)
@@ -1386,6 +1391,8 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 
 def _lss_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributional.smoothing.initialization import has_second_start
+    from superglm.model.cluster_ops import read_clusters
+    from superglm.reml.cluster_noise import Clusters
 
     fitted = model._require_fitted()
     state = fitted.fit_state
@@ -1409,6 +1416,17 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
     clusters = None
     if cluster is not None:
         clusters = retained_clusters(cluster, weights)
+    elif model._cluster is not None:
+        if model._training_frame is None:
+            horizon = model._horizon or 1
+            run = Clusters(np.empty(0, np.intp), state.shared_noise.labels, horizon).run
+            each = _ONE_A_RUN.format(run, horizon) if run > 1 else ""
+            raise RuntimeError(_LABELS_LOST.format(model._cluster, each))
+        # As ``_glm_book`` reads them.
+        frame = model._training_frame, weights.values
+        own = read_clusters(*frame, model._cluster, model._horizon)
+        assert own is not None
+        clusters = normalize_clusters(own.codes // own.run, weights.values)
 
     def predictor(index: int) -> _Predictor:
         layout, declared = state.layout.predictors[index], state.compiled_predictors[index]

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, cast
 
 import numpy as np
@@ -31,14 +32,17 @@ from superglm.distributional.fit_state import rows_at_walls
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import designs_of
+from superglm.distributional.shared_noise import shared_of
 from superglm.distributional.walls import LINK_TAIL, LOOSE_END
 from superglm.features.missing import blanks_pass, warn_blanks
 from superglm.inference.prediction_errors import (
     INTERCEPT,
     LinkPredictor,
+    Unjudged,
     fill,
     fill_parts,
     level_priors,
+    normal_quantile,
     reference_frame,
 )
 from superglm.inference.undetermined import (
@@ -90,15 +94,53 @@ def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkP
     return found
 
 
+def interval_reach(
+    fitted: Any, level: float, kind: str = "fixed"
+) -> list[Callable[[DesignRows], NDArray[np.float64]]]:
+    """Return one per-row critical-value callable per parameter at coverage ``level``.
+
+    Uses the standard normal quantile by default or under ``kind="robust"``, and Student's t on
+    each row's cluster degrees of freedom under ``cluster=``.
+    """
+    count, shared = len(fitted.layout.predictors), shared_of(fitted)
+    if shared is None or kind == "robust":
+        quantile = normal_quantile(level)
+        return [lambda rows: np.full(rows.shape[0], quantile)] * count
+    return [partial(shared.of(k).reach, alpha=1.0 - float(level)) for k in range(count)]
+
+
+def draw_stretch(fitted: Any, frame: EagerFrame, level: float) -> NDArray[np.float64] | None:
+    """Return per-row Student's t-to-normal quantile ratios, or ``None`` without ``cluster=``.
+
+    Used to stretch normal predictor draws so interval endpoints reflect row-level cluster df.
+    """
+    if shared_of(fitted) is None:
+        return None
+    names = [state.name for state in fitted.layout.predictors]
+    reaches, quantile = interval_reach(fitted, level), normal_quantile(level)
+    blocks = prediction_design.map_design_blocks(
+        frame,
+        fitted.compiled_predictors,
+        fitted.layout,
+        lambda _, local: np.column_stack([reach(local[n]) for n, reach in zip(names, reaches)]),
+    )
+    return np.concatenate([np.zeros((0, len(names))), *blocks]) / quantile
+
+
 def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]:
-    """Build between-level priors (``1 / lambda``) for one parameter's terms keyed by qualified group name."""
+    """Build between-level priors (``1 / lambda``) for one parameter's terms by group name.
+
+    Under ``cluster=``, scales each searched component by its noise factor ``c`` (``c / lambda``).
+    """
     from superglm.inference.random_effects import COLLAPSED_EDF
 
-    state = fitted.fit_state
+    state, shared = fitted.fit_state, shared_of(fitted)
+    parameters = () if shared is None else shared.parameters
+    factors = {name: c for own in parameters for name, c in own.priors.items()}
 
     def spread(component: Any) -> float:
         smoothing = state.lambdas[component.name]
-        return 1.0 / smoothing if smoothing else np.inf
+        return factors.get(component.name, 1.0) / smoothing if smoothing else np.inf
 
     def flat(component: Any) -> bool:
         found = state.smoothing is not None  # Smoothing parameters were user-supplied when None.
@@ -111,10 +153,17 @@ def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]
 def _with_directions(
     fitted: Any, predictors: list[LinkPredictor], robust: bool = False
 ) -> list[LinkPredictor]:
-    """Attach terminal curvature null directions and boundary-only-row directions to each predictor."""
-    found = []
+    """Attach terminal curvature null directions and boundary-only-row directions to each predictor.
+
+    Under ``cluster=``, also attaches the check withholding rows settled by a single cluster.
+    """
+    found, shared = [], None if robust else shared_of(fitted)
     predictors = with_aliases(fitted, predictors, robust)
     for predictor, unclaimed in zip(predictors, _unclaimed(fitted, predictors), strict=True):
+        own = None if shared is None else shared.of(predictor.state.parameter_index)
+        if own is not None and np.any(own.silent):
+            test = Unjudged(predictor.moved(own.silent[:, None].astype(float)), own.unjudged)
+            predictor = replace(predictor, unjudged=(test,))
         if unclaimed is not None:
             moved = predictor.moved(unclaimed[0])
             beside = Directions(moved, *unclaimed, cause="unclaimed")
@@ -203,6 +252,10 @@ def opened(
     if at.ndim == 2:
         rows, at = DesignRows(np.asarray(rows) @ at.T, np.arange(q), (), q), np.arange(q)
     found = np.zeros(rows.shape[0], dtype=np.bool_)
+    if not robust and (shared := shared_of(fitted)) is not None:
+        levels = tuple(np.where(level >= 0, at[level], -1) for level in rows.levels)
+        whole = replace(rows, columns=at[rows.columns], levels=levels, width=q)
+        found |= shared.unjudged(whole)
     for predictor in with_aliases(fitted, link_predictors(fitted), robust):
         for way in predictor.directions:
             null, size = np.zeros((q, way.null.shape[1])), np.zeros((q, *way.size.shape[1:]))
@@ -291,14 +344,19 @@ def _figures(
     index: int | None = None,
     drawn: Sequence[str] | None = None,
     robust: bool = False,
+    level: float | None = None,
 ) -> tuple[NDArray | None, NDArray | None, NDArray[np.bool_]]:
     """Evaluate per-parameter differences, standard errors and undetermined masks, emitting notices.
 
     Restricts evaluation to parameter ``index`` when supplied; ``drawn`` forwards to
     ``undetermined.warn_of``. Suppresses the excess-spread warning when ``robust=True``, as
-    robust errors already allow for dispersion mismatch.
+    robust errors already allow for dispersion mismatch. When ``level`` is supplied, returns
+    two-sided interval half-widths via ``interval_reach`` in place of standard errors.
     """
     predictors = _with_directions(fitted, link_predictors(fitted, covariance), robust)
+    if level is not None:
+        reaches = interval_reach(fitted, level, "robust" if robust else "fixed")
+        predictors = [replace(p, reach=its) for p, its in zip(predictors, reaches, strict=True)]
     if index is not None:
         predictors = predictors[index : index + 1]
     elif covariance is None and beside is None:
@@ -365,6 +423,12 @@ def _held_whole(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
     return np.concatenate([np.zeros(0, dtype=np.bool_), *blocks])
 
 
+def _drawn_covariance(fitted: Any) -> Matrix:
+    """Return the covariance used for posterior coefficient draws and loose-parameter checks."""
+    shared = shared_of(fitted)
+    return kept(fitted.inference, "covariance") if shared is None else shared.errors
+
+
 def open_at_an_end(
     fitted: Any, frame: EagerFrame, offsets: Mapping[str, NDArray] | None
 ) -> NDArray[np.bool_]:
@@ -379,7 +443,7 @@ def open_at_an_end(
     """
     loose = np.zeros((len(frame), len(fitted.layout.predictors)), dtype=np.bool_)
     if ends := getattr(fitted.family, "run_to", None):
-        predictors = link_predictors(fitted, kept(fitted.inference, "covariance"))
+        predictors = link_predictors(fitted, _drawn_covariance(fitted))
         with prediction_design.unseen_routing_quiet():
             theta = fitted._predicted_parameters(frame, offsets, warn=False)[0]
             for at, limits in ends.items():
@@ -394,9 +458,7 @@ def open_at_an_end(
     if tied and own[1].stop - own[0].start == 2:
         # Constant tied level and slope: hold both on rows where the tied probability lies
         # within LINK_TAIL of 0 or 1 and its log-odds standard error is missing or above LOOSE_END.
-        block = principal_block(
-            kept(fitted.inference, "covariance"), slice(own[0].start, own[1].stop)
-        )
+        block = principal_block(_drawn_covariance(fitted), slice(own[0].start, own[1].stop))
         with prediction_design.unseen_routing_quiet():
             chance, each = tied(fitted._predicted_parameters(frame, offsets, warn=False)[0])
         level, cross, slope = np.asarray(block @ np.eye(2))[[0, 0, 1], [0, 1, 1]]
@@ -491,7 +553,7 @@ def _loose_sizes(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
     for at, (parameter, predictor, state) in enumerate(parts):
         sized = parameter.role == "size" and predictor.compiled.groups
         if (sized or parameter.role == "tail") and type(state.link) is LogLink:
-            block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
+            block = principal_block(_drawn_covariance(fitted), state.coefficient_slice)
             blocks = prediction_design.map_design_blocks(
                 frame,
                 fitted.compiled_predictors,
@@ -597,7 +659,7 @@ def held_in_draws(
                 kept_at_fit.append(kept_at_the_end(n, parameter.name))
             held[:, at] |= sizes[:, at]
         elif parameter.role == "size" and type(state.link) is LogLink and predictor.intercept:
-            block = principal_block(kept(fitted.inference, "covariance"), state.coefficient_slice)
+            block = principal_block(_drawn_covariance(fitted), state.coefficient_slice)
             error = np.sqrt(block.diagonal()[0])  # 0 when the fit found no curvature in the size.
             if not 0.0 < error <= _LOOSE_SIZE:
                 held[:, at] = True
@@ -615,11 +677,19 @@ def held_in_draws(
 
 
 def link_errors(
-    fitted: Any, resolved: tuple[Matrix, str], frame: EagerFrame, index: int | None = None
+    fitted: Any,
+    resolved: tuple[Matrix, str],
+    frame: EagerFrame,
+    index: int | None = None,
+    level: float | None = None,
 ) -> NDArray[np.float64]:
-    """Return link-scale standard errors ``sqrt(x' V x)`` per row and parameter, emitting notices."""
+    """Return link-scale standard errors ``sqrt(x' V x)`` per row and parameter, emitting notices.
+
+    With ``level``, return the half-widths of two-sided intervals at that level instead.
+    """
     matrix, kind = resolved
-    found = _figures(fitted, frame, covariance=matrix, index=index, robust=kind == "robust")
+    robust = kind == "robust"
+    found = _figures(fitted, frame, covariance=matrix, index=index, robust=robust, level=level)
     return cast(NDArray, found[1])
 
 
@@ -776,12 +846,21 @@ class RowDraws:
     ``0`` (the Poisson limit, where the likelihood is regular), matching ``draw_the_tail_index``.
     A ``tail`` predictor whose log-scale SE exceeds ``_LOOSE_SIZE`` or is unavailable steps
     ``theta`` itself along its tangent, floored at ``0``.
+
+    When ``stretch`` (``draw_stretch``) is supplied, scales each row's draw deviation from its
+    fitted predictor to match Student's t interval endpoints.
     """
 
     def __init__(
-        self, fitted: Any, frame: EagerFrame, seed: int, held: NDArray[np.bool_] | None = None
+        self,
+        fitted: Any,
+        frame: EagerFrame,
+        seed: int,
+        held: NDArray[np.bool_] | None = None,
+        stretch: NDArray[np.float64] | None = None,
     ) -> None:
         self._seed, self._held, self._loose = seed, held, _loose_sizes(fitted, frame)
+        self._stretch = stretch
         self._links = [state.link for state in fitted.layout.predictors]
         # A tail parameter is regular at 0 itself, whereas a size parameter is regular in 1 / theta.
         roles = [parameter.role for parameter in fitted.family.parameters]
@@ -807,6 +886,9 @@ class RowDraws:
             eta[its] = link.link(between(eta[its], at_fit()[its]))
         for one in new:
             one.add(eta, rows, self._seed)
+        if self._stretch is not None:
+            fit = at_fit()
+            eta[...] = fit + self._stretch[rows, index, None] * (eta - fit)
         if (loose := self._loose[rows, index]).any():
             fit = at_fit()[loose]
             sign = self._sign[index]
