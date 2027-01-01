@@ -578,8 +578,10 @@ def test_a_lognormal_cv_reads_the_same_at_any_mean(form):
     assert [each["spread"] for each in moments] == pytest.approx([expected] * 3, rel=1e-14)
 
 
+@pytest.mark.pins_behaviour
 def test_a_lognormal_moment_past_float64_is_unknown_not_infinite():
-    """Every moment of a log-normal is finite: exp(722) is past float64, not a divergence."""
+    """Pin an unknown spread where a variance leaves float64: every moment of a log-normal, in one
+    piece or two, is finite, so exp(722) is past float64 and not a divergence."""
     family = LogNormalLS(parametrisation="location")
     past = law_moments(family, np.array([[0.0, 38.0]]), scale="log10")[0]
     assert past == {"mean": None, "spread": None}
