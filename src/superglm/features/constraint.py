@@ -144,7 +144,7 @@ class ConstraintSpec:
         return self.kind != "anchor" or cast(float, self.value) > least
 
     def on(self, link: str) -> ConstraintSpec:
-        """Return this rule bound to ``link`` (a :func:`link_name`).
+        """Return this rule bound to ``link`` (a ``link_name``).
 
         Raises ``ValueError`` when the rule's numeric values are invalid on ``link``.
         """
@@ -354,7 +354,7 @@ class ConstraintRules:
         return ConstraintRules(typed), ConstraintRules(found).at(positions)
 
     def on(self, link: str) -> ConstraintRules:
-        """Return a copy with each rule bound to ``link`` (a :func:`link_name`)."""
+        """Return a copy with each rule bound to ``link`` (a ``link_name``)."""
         return ConstraintRules(tuple(r.on(link) for r in self.rules))
 
     def describe(self) -> str:
@@ -614,7 +614,7 @@ def declared_rules(spec: Any) -> ConstraintRules:
 
 
 def read_on_link(specs: Mapping[Any, Any], link: str, parameter: str) -> None:
-    """Bind every rule on ``specs`` to ``link`` (a :func:`link_name`) before building rows.
+    """Bind every rule on ``specs`` to ``link`` (a ``link_name``) before building rows.
 
     Mutates specs in place (on the underlying spline for an ordered term) and raises
     ``ValueError`` naming the feature or interaction and ``parameter`` if any rule's values
