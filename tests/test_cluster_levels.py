@@ -208,6 +208,7 @@ def _same(monkeypatch, make, *rows, rtol=1e-8):
         assert own.factors == pytest.approx(want.factors, rel=rtol)
         assert own.carried == pytest.approx(want.carried, rel=rtol)
         np.testing.assert_allclose(own.clusters[1:], want.clusters[1:], rtol=rtol)
+        assert own.alone.null.shape == want.alone.null.shape
     assert np.array_equal(noise[0].silent, noise[1].silent)
     shown = ~noise[1].silent
     for name in ("errors", "tests", "scatter"):

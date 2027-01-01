@@ -252,6 +252,8 @@ def measure(
     before, after = np.zeros(count), np.zeros(count)
     spread, alone = Spread.empty(mode) if leave_out else None, np.zeros((0, len(mode.scale)))
     settled = np.zeros((mode.levels.count, *(mode.levels.size,) * 2))
+    # Settled directions are told apart on standardised columns, so no coefficient's units decide.
+    unit = mode.scale[mode.levels.columns].reshape(-1, mode.levels.size)
     for batch in (_by_run if cover > 1 else _by_cluster)(mode, clusters, directions, leave_out):
         its, gone = batch.carried / cover, batch.absorbed / cover
         shown += np.sum(batch.shown, axis=0)
@@ -266,13 +268,14 @@ def measure(
             alone = _spanned(np.vstack([alone, batch.alone * mode.scale]))
         if batch.settled is not None:
             level, its = batch.settled
+            its = its * unit[level]
             its = its / np.linalg.norm(its, axis=1, keepdims=True)
             np.add.at(settled, level, its[:, :, None] * its[:, None])
     values, axes = eigh(settled)
     level, a = np.nonzero(values > 1e-8)
     if len(level):
         still = np.zeros((len(level), len(mode.data)))
-        still = mode.every(still, level[:, None], axes[level, :, a][:, None])
+        still = mode.every(still, level[:, None], (axes[level, :, a] / unit[level])[:, None])
         alone = _spanned(np.vstack([alone, still * mode.scale]))
     left = np.maximum(expected - lost, 0.0)
     equal = np.minimum(_equal(expected, before), _equal(left, after)) / clusters.alike
