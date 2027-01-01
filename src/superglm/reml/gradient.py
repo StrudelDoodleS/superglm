@@ -80,20 +80,19 @@ def _derivative_cross_traces(
     dH_extra: Mapping[int, NDArray | CompactSymmetricOperator] | None,
 ) -> NDArray:
     """Return tr(H⁻¹ dHᵢ H⁻¹ dHⱼ) with dHᵢ = λᵢ Ωᵢ plus the weight correction."""
-    if isinstance(factor, DerivativeCrossTraceFactor):
-        directions = []
-        for i, pc in enumerate(penalties):
-            extra = None if dH_extra is None else dH_extra.get(i)
-            if isinstance(extra, np.ndarray):
-                raise TypeError("Structured Hessian correction received a dense operator.")
-            directions.append((pc, lambdas[pc.name], extra))
-        return factor.derivative_cross_traces(directions)
-
+    m = len(penalties)
+    extras: list[Any] = [None if dH_extra is None else dH_extra.get(i) for i in range(m)]
     products = None
     if isinstance(factor, DenseHessianFactor):
         products = _dense_derivative_products(factor, penalties, lambdas, group_matrices, dH_extra)
+    elif any(isinstance(extra, np.ndarray) for extra in extras):
+        raise TypeError("Structured Hessian correction received a dense operator.")
 
-    m = len(penalties)
+    if isinstance(factor, DerivativeCrossTraceFactor):
+        return factor.derivative_cross_traces(
+            [(pc, lambdas[pc.name], extra) for pc, extra in zip(penalties, extras, strict=True)]
+        )
+
     traces = np.empty((m, m))
     for i, j in itertools.combinations_with_replacement(range(m), 2):
         left, right = penalties[i], penalties[j]
@@ -102,16 +101,13 @@ def _derivative_cross_traces(
         else:
             lam_i, lam_j = lambdas[left.name], lambdas[right.name]
             trace = factor.penalty_cross_trace(left, right, lam_i, lam_j)
-            if dH_extra is not None:
-                left_extra, right_extra = dH_extra.get(i), dH_extra.get(j)
-                if isinstance(left_extra, np.ndarray) or isinstance(right_extra, np.ndarray):
-                    raise TypeError("Structured Hessian correction received a dense operator.")
-                if left_extra is not None:
-                    trace += factor.penalty_operator_cross_trace(right, lam_j, left_extra)
-                if right_extra is not None:
-                    trace += factor.penalty_operator_cross_trace(left, lam_i, right_extra)
-                if left_extra is not None and right_extra is not None:
-                    trace += factor.operator_cross_trace(left_extra, right_extra)
+            left_extra, right_extra = extras[i], extras[j]
+            if left_extra is not None:
+                trace += factor.penalty_operator_cross_trace(right, lam_j, left_extra)
+            if right_extra is not None:
+                trace += factor.penalty_operator_cross_trace(left, lam_i, right_extra)
+            if left_extra is not None and right_extra is not None:
+                trace += factor.operator_cross_trace(left_extra, right_extra)
         traces[i, j] = traces[j, i] = trace
     return traces
 
