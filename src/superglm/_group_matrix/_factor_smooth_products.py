@@ -82,14 +82,6 @@ def factor_rows_fit(group: object) -> TypeGuard[FactorSmoothGroupMatrix]:
     )
 
 
-def bin_cells(group: FactorSmoothGroupMatrix, n_bins: int) -> int:
-    """Count the level sums and, for SZ, the free blocks allocated beside them."""
-    width = group.n_levels * group.block_size
-    if group.factor_basis == "sz":
-        width += group.shape[1]
-    return int(n_bins) * width
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class FactorRows:
     """A factor smooth with one natural-basis row per observation, shared across levels."""

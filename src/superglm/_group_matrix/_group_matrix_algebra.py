@@ -12,7 +12,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from ._factor_smooth_products import FactorRows, bin_cells, factor_rows_fit, sparse_rows_fit
+from ._factor_smooth_products import FactorRows, factor_rows_fit, sparse_rows_fit
 from ._group_matrix_core import (
     DenseGroupMatrix,
     FactorSmoothGroupMatrix,
@@ -1139,12 +1139,15 @@ def _factor_by_bin(
     cache: _BlockWeightCache | None,
 ) -> NDArray | None:
     """Sum a factor smooth by partner bin or decline before either allocation."""
+    width = group.n_levels * group.block_size
+    if group.factor_basis == "sz":
+        width += group.shape[1]  # the free blocks are allocated beside the level sums
     if (
         type(W) is not np.ndarray
         or W.dtype != np.float64
         or W.shape != (group.shape[0],)
         or bins.shape != W.shape
-        or bin_cells(group, n_bins) > _MAX_AGGREGATE_CELLS
+        or int(n_bins) * width > _MAX_AGGREGATE_CELLS
         or not factor_rows_fit(group)
     ):
         return None
