@@ -83,7 +83,8 @@ a distribution function. Both set every offset to zero, whatever the training ro
 - A family without a distribution function gets one sentence in place of the plots, and the rest
   of the editor works.
 
-The rating table and its preview multiply factors, so they hold the terms on a log link.
+NEON: The rating table and its preview hold factors on a log link, odds ratios on a logit link and
+amounts that add up on any other.
 
 ### On Databricks and other hosted notebooks
 
@@ -697,8 +698,8 @@ the same data, so it shows what the workbook will hold: the same rows, number fo
 - Interaction terms are not shown.
 - When the export refuses the model, the table shows the reason instead.
 - In a SuperLSS session the table is the block for the term's own parameter. The note above it
-  says what the factors multiply: the Mean, the CV, σ above its floor (log-normal) or
-  overdispersion (1/θ). A parameter the export leaves out shows its reason; the others keep their
+  says what the numbers give: the Mean, the CV, σ above its floor (log-normal) or
+  overdispersion (1/θ). NEON: On a link that is not a log it states the whole rule. A parameter the export leaves out shows its reason; the others keep their
   tables.
 
 ## Undo, Redo and Revert

@@ -1,4 +1,4 @@
-"""Rating tables for a fitted SuperLSS: one multiplicative table per family parameter.
+"""Rating tables for a fitted SuperLSS: one set of tables per family parameter.
 
 A parameter whose inverse link is ``c + exp(eta)`` (a log link, ``c = 0``, or a floored log
 link, ``c`` the floor) is ``c + exp(intercept + sum of term effects + offset)``, so
@@ -8,6 +8,10 @@ way; Smyth and Jorgensen 2002 tabulate a mean as a base rate with multipliers). 
 multiplies the quantity the editor shows, and ``rule`` says how the model's parameter follows from
 the product: ``identity``, ``floor_plus_product`` or ``reciprocal`` (negative-binomial theta, whose
 table is the overdispersion ``1 / theta`` so a larger factor always means more variance).
+
+NEON: On a logit link the tables hold odds ratios (rule ``odds``). On any other link they hold
+amounts that add up: rule ``sum`` on an identity link, ``inverse_of_sum`` where the link's inverse
+turns the sum into the parameter (``_table_rule.table_rule``).
 
 The blocks reuse the SuperGLM export's generic pieces.  A spline is its exact piecewise
 polynomial, a categorical is one factor per level read against its reference level, a numeric
@@ -29,6 +33,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._link_display import RELATIVITY, DisplayTransform, transform_for_link
 from superglm.distributional.offsets import prediction_offsets, sources_of
 from superglm.distributional.prediction_design import require_columns
 from superglm.distributional.terms import (
@@ -43,6 +48,7 @@ from superglm.distributional.terms import (
     _term_kind,
     found_change_points,
 )
+from superglm.export._table_rule import link_floor, table_rule
 from superglm.export.rating_tables import (
     InteractionTableBlock,
     RatingTableBlock,
@@ -51,6 +57,7 @@ from superglm.export.rating_tables import (
     _offset_multiplier_block,
     _require_excel_format,
     _require_usable_relativities_export,
+    _row_key_header,
     _weights_array,
     as_cell,
     level_table,
@@ -73,7 +80,6 @@ from superglm.features.missing import numbers_of, valued
 from superglm.features.random_effect import RandomEffect
 from superglm.features.spline import _SplineBase
 from superglm.inference._term_helpers import _build_spline_metadata
-from superglm.links import _LOG_LINK_PROBE, _is_shifted_log_link
 
 _OFFSET_KINDS = ("auto", "discrete", "per_unit")
 
@@ -171,7 +177,10 @@ class ParameterRatingTable:
     ``rule`` says how the model's parameter follows from ``base_relativity`` times one relativity
     per block: ``"identity"`` (the parameter is the product), ``"floor_plus_product"`` (the
     parameter is ``floor`` plus the product) or ``"reciprocal"`` (the parameter is one over the
-    product). ``floor`` is zero unless the rule is ``"floor_plus_product"``. ``label`` is the
+    product). NEON: Three rules are for other links: ``"odds"`` (the product is the odds), ``"sum"``
+    (the base plus every amount is the parameter) and ``"inverse_of_sum"`` (the link's inverse of
+    that sum is). ``base_relativity`` is the base of the rule and ``note`` states it.
+    ``floor`` is zero unless the rule is ``"floor_plus_product"``. ``label`` is the
     family's display name for the parameter (falling back to the capitalised parameter name).
     """
 
@@ -232,33 +241,18 @@ def _link_name(link) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", " ", type(link).__name__.removesuffix("Link")).lower()
 
 
-def _a_link(link) -> str:
-    name = _link_name(link)
-    return f"{'an' if name[0] in 'aeiou' else 'a'} {name} link"
-
-
-def _log_floor(link) -> float:
-    """The floor ``c`` of a link whose inverse is ``c + exp(eta)``; refuse any other link."""
-    floor = float(getattr(link, "floor", 0.0))
-    if not _is_shifted_log_link(link) or not np.allclose(
-        link.inverse(_LOG_LINK_PROBE), floor + np.exp(_LOG_LINK_PROBE), rtol=1e-12, atol=0.0
-    ):
-        raise ValueError(
-            f"it is on {_a_link(link)}, so a term changes it by adding to it on that "
-            "link's scale, not by multiplying it; no multiplicative rating table exists for it."
-        )
-    return floor
-
-
 def _categorical_block(
-    prepared, name, frame, column, sample_weight, sign, model
+    prepared, name, frame, column, sample_weight, sign, model, shown: DisplayTransform
 ) -> RatingTableBlock:
     from superglm.model.separated_levels import separated_labels
 
     spec = model._specs[name]
     levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
-    spell, factors = as_cell if isinstance(spec, RandomEffect) else str, sign * prepared.effect
-    table = level_table(spec, name, values, levels, np.exp(factors), sample_weight, spell=spell)
+    spell = as_cell if isinstance(spec, RandomEffect) else str
+    factors = shown.to_display(sign * prepared.effect)
+    table = level_table(
+        spec, name, values, levels, factors, sample_weight, spell=spell, shown=shown
+    )
     note = None
     if prepared.separated is not None:
         marked = [
@@ -270,7 +264,7 @@ def _categorical_block(
             )
             if flag
         ]
-        note = separated_block_note(model, name, marked, parameter_effects=True)
+        note = separated_block_note(model, name, marked, shown, parameter_effects=True)
         if spec._base_level in separated_labels(spec):
             base_note = f"The reference level {spec._base_level!r} is separated. Choose a healthy base before rating."
             note = f"{note} {base_note}" if note else base_note
@@ -281,13 +275,17 @@ def _parameter_table(
     fitted, frame, weights, sample_weight, parameter, offset, family, offset_kind, max_levels
 ) -> ParameterRatingTable:
     state = fitted.layout.predictor(parameter)
-    floor = _log_floor(state.link)
+    shown = transform_for_link(state.link)
+    product = shown.column == RELATIVITY.column
+    floor = link_floor(state.link) if product else 0.0
     key = (family, parameter)
-    sign = -1.0 if key in _RECIPROCAL else 1.0
+    sign = -1.0 if product and key in _RECIPROCAL else 1.0
+    # NEON: with no factor to take one over, the parameter is tabulated as itself.
+    itself = key in _RECIPROCAL and not product
     if sign < 0 and floor != 0.0:
         raise ValueError("its link has a floor, so one over the parameter is not a product.")
-    rule = "reciprocal" if sign < 0 else ("floor_plus_product" if floor else "identity")
-    quantity = _QUANTITY.get(key, parameter.capitalize())
+    named = parameter if product else parameter.replace("_", " ")
+    quantity = named.capitalize() if itself else _QUANTITY.get(key, named.capitalize())
 
     beta = np.asarray(fitted.prediction_coefficients, dtype=np.float64)
     compiled = _compiled_predictor(fitted, parameter).compiled
@@ -321,7 +319,7 @@ def _parameter_table(
                 @ beta[_coefficient_columns(*blocks)]
             ) + drawn_at_base(spec)
             main_effects.append(
-                _categorical_block(prepared, name, frame, column, sample_weight, sign, read)
+                _categorical_block(prepared, name, frame, column, sample_weight, sign, read, shown)
             )
         elif isinstance(spec, _SplineBase):
             if _build_spline_metadata(spec).extrapolation == "extend":
@@ -332,7 +330,7 @@ def _parameter_table(
             values = on_table(spec, numbers_of(spec, frame.column_array(column)))
             rows = valued(spec, values)
             main_effects.append(
-                _continuous_ppform_block(curves, name, "native", weights[rows], values[rows])
+                _continuous_ppform_block(curves, name, "native", weights[rows], values[rows], shown)
             )
         elif kind == "numeric":
             prepared = _prepare_term_effect(
@@ -346,10 +344,10 @@ def _parameter_table(
                 + prepared.anchor @ beta[_coefficient_columns(*blocks)]
                 - slope * np.asarray(prepared.x, dtype=np.float64)[0]
             )
-            table = pd.DataFrame(
-                {name: ["per_unit"], "Relativity": [np.exp(sign * slope)], "Weight": [0.0]}
-            )
-            note = number_note(read, name, parameter_effects=True)
+            unit = [float(shown.to_display(sign * slope))]
+            header = _row_key_header(name, (shown.column, "Weight"))
+            table = pd.DataFrame({header: ["per_unit"], shown.column: unit, "Weight": [0.0]})
+            note = number_note(read, name, shown, parameter_effects=True)
             main_effects.append(RatingTableBlock(name=name, kind="numeric", table=table, note=note))
         else:
             raise ValueError(
@@ -359,8 +357,8 @@ def _parameter_table(
         if getattr(spec, "_blank", None) is not None:
             contrast = _blank_contrast(fitted, parameter, name, state, spec)
             value, values = sign * contrast.value(beta), frame.column_array(column)
-            main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights)
-        main_effects[-1] = with_new_level_note(main_effects[-1], spec)
+            main_effects[-1] = with_blanks(main_effects[-1], spec, value, values, weights, shown)
+        main_effects[-1] = with_new_level_note(main_effects[-1], spec, shown)
 
     interactions: list[InteractionTableBlock] = []
     for name in compiled.interaction_order:
@@ -381,8 +379,8 @@ def _parameter_table(
                 "back to the original levels; ungroup the parents to export."
             )
         raw = ispec.reconstruct(beta[fitted.layout.term_slices[f"{parameter}:{name}"]])
-        block = pair_block(name, raw, ispec.parent_names[0], sign)
-        interactions.append(with_blank_cells(block, ispec, compiled.specs, str))
+        block = pair_block(name, raw, ispec.parent_names[0], shown, sign)
+        interactions.append(with_blank_cells(block, ispec, compiled.specs, str, shown))
 
     if offset is not None:
         block = _offset_multiplier_block(
@@ -393,24 +391,25 @@ def _parameter_table(
             bin_strategy="exposure_quantile",
             offset_kind=offset_kind,
             offset_max_exact_levels=max_levels,
+            shown=shown,
         )
         if block is not None:
             main_effects.append(block)
-    _require_usable_relativities_export(main_effects, interactions)
+    _require_usable_relativities_export(main_effects, interactions, shown)
 
-    note = {
-        "identity": f"{quantity} = base x product of the relativities.",
-        "floor_plus_product": (
-            f"{quantity} = floor + base x product of the relativities; the floor is {floor:g}."
-        ),
-        "reciprocal": (
-            f"{quantity} = base x product of the relativities; the model's {parameter} is "
-            f"1 / {quantity}."
-        ),
-    }[rule] + _NOTES.get(
-        # Apply the group-CV note when GammaMixtureLSS sits inside a Hurdle as well.
-        key if key in _GROUP_CVS else (type(fitted.family).__name__, parameter),
-        "",
+    rule, said = table_rule(state.link, quantity)
+    if sign < 0:
+        rule = "reciprocal"
+        said = f"{said.removesuffix('.')}; the model's {parameter} is 1 / {quantity}."
+    note = (
+        said
+        if itself
+        else said
+        + _NOTES.get(
+            # Apply the group-CV note when GammaMixtureLSS sits inside a Hurdle as well.
+            key if key in _GROUP_CVS else (type(fitted.family).__name__, parameter),
+            "",
+        )
     )
     label = next(spec.label for spec in fitted.family.parameters if spec.name == parameter)
     return ParameterRatingTable(
@@ -420,7 +419,7 @@ def _parameter_table(
         link=_link_name(state.link),
         rule=rule,
         floor=floor,
-        base_relativity=_base_relativity(sign * log_base),
+        base_relativity=_base_relativity(sign * log_base, shown),
         main_effects=main_effects,
         interactions=interactions,
         note=note,
@@ -466,6 +465,8 @@ def _constant_sentence(fitted, parameter: str) -> str:
     )
 
 
+# NEON: an ``exp`` outside float64's range is refused by name, or is one no table of amounts reads.
+@np.errstate(over="ignore", under="ignore")
 def build_lss_rating_table_payload(
     model,
     X: FrameLike | EagerFrame,
@@ -483,20 +484,21 @@ def build_lss_rating_table_payload(
 
     The contract is per row and per parameter: ``base_relativity`` times one relativity per
     block, interaction and offset blocks included, gives the quantity the table is for, and
-    ``rule`` turns that into the model's parameter.  It reproduces ``predict_parameters`` to
+    ``rule`` turns that into the model's parameter. NEON: Where the numbers are amounts the base and
+    the blocks add up instead.  It reproduces ``predict_parameters`` to
     round-off wherever the linear predictor stays inside float64's exponent range.  The tables
     follow the coefficients the model predicts with, so a hand-edited model is tabulated as
     edited, and a term repaired after the fit (``SuperLSS.apply_shape_postfit``) as repaired,
     with a note saying so; a note also names each ``Constraint.postfit`` rule whose curve still
     breaks it.
 
-    A parameter whose link is not a log or a floored log is left out, with a sentence in
-    ``omitted`` that gives its value where it has no terms; so is one holding a term that has
+    NEON: A parameter with no terms on a link that is not a log or a floored log is left out, with a
+    sentence in ``omitted`` that gives its value; so is one holding a term that has
     no exact table (a ``Polynomial`` or ``Piecewise`` term, a surface interaction, a
     spline-by-categorical interaction, a ``FactorSmooth``, or a grouped categorical). A
     A ``Categorical`` exports its fitted levels (and interaction headings) as text
     (``str(level)``); a ``RandomEffect`` keeps its raw values (converting worksheet-unsafe
-    values via ``as_cell``) with a trailing ``ANY_OTHER`` row at ``1.0`` for unlisted levels
+    values via ``as_cell``) with a trailing ``ANY_OTHER`` row of no effect for unlisted levels
     (omitted under ``unseen="error"``). Any factor whose exported keys collide (including a
     fitted level named ``ANY_OTHER``) leaves that parameter out. Splines always use the exact
     piecewise-polynomial form. A model with no qualifying parameter raises ``ValueError`` with
@@ -520,6 +522,11 @@ def build_lss_rating_table_payload(
     for parameter in model.parameter_names_:
         template = templates[parameter]
         has_offset = bool(sources_of(template)) or (offsets is not None and parameter in offsets)
+        constant = not (template.features or template.interactions or has_offset)
+        shown = transform_for_link(fitted.layout.predictor(parameter).link)
+        if constant and shown.column != RELATIVITY.column:
+            omitted[parameter] = _constant_sentence(fitted, parameter)
+            continue
         try:
             tables.append(
                 _parameter_table(
@@ -535,7 +542,6 @@ def build_lss_rating_table_payload(
                 )
             )
         except (ValueError, OverflowError) as error:
-            constant = not (template.features or template.interactions or has_offset)
             omitted[parameter] = (
                 _constant_sentence(fitted, parameter)
                 if constant

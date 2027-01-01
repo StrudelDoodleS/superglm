@@ -88,6 +88,23 @@ class DisplayTransform:
         return 0.0 if self.kind == "additive" else 1.0
 
     @property
+    def adds(self) -> bool:
+        """NEON: Whether the shown values add up (any link but log and logit) and do not multiply."""
+        return self.kind == "additive"
+
+    @property
+    def column(self) -> str:
+        """NEON: The heading over these values in a rating table: what one cell holds."""
+        if self.adds:
+            return "Amount"
+        return "Odds ratio" if self.link == "logit" else "Relativity"
+
+    @property
+    def log_column(self) -> str:
+        """NEON: The heading over the logs of these values, which a line is drawn through."""
+        return f"Log {self.column.lower()}"
+
+    @property
     def number(self) -> str:
         """Describe the displayed quantity in prose (factor, odds ratio, or additive amount)."""
         if self.kind == "additive":
@@ -156,3 +173,8 @@ def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransf
     """
     shown = transform_named(link_name(link))
     return INVERSE_THETA if reciprocal and shown is RELATIVITY else shown
+
+
+def shown_on(model) -> DisplayTransform:
+    """NEON: How a term of a fitted ``SuperGLM`` is shown: ``transform_for_link`` of its link."""
+    return transform_for_link(model._link)

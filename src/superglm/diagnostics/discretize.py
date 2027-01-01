@@ -22,6 +22,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
+from superglm._link_display import shown_on
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import SplineCategorical, SplineNumeric
@@ -81,6 +82,8 @@ class DiscretizationResult:
         Comparison metrics between original and discretized predictions. Joint
         over everything discretized in the call, main effects and interactions
         alike, since that is the prediction a consumer of the whole table gets.
+        NEON: the change in the prediction is given as a percentage (``..._pct``) and in the
+        prediction's own unit (``mean_abs_prediction_change``, ``max_abs_prediction_change``).
     band_diagnostics : dict[str, dict[str, float]]
         Per main effect banded with ``bin_strategy="exact"``: ``bands``,
         ``tolerance_factor`` (1.0 unless ``n_bins`` forced a wider limit),
@@ -99,7 +102,8 @@ class DiscretizationResult:
         positive weight, and when a level was dropped, the main effect's
         curve, which is that level's total.  The worst and mean are taken
         over all of those curves.  The covariate's entries share one
-        ``bands`` and one ``tolerance_factor``.
+        ``bands`` and one ``tolerance_factor``. NEON: On a link where terms add up
+        (any but log and logit) the worst and mean error are amounts on the link's scale.
     """
 
     tables: dict[str, pd.DataFrame]
@@ -693,7 +697,11 @@ def _joint_exact_bands(
     # A band_se near the largest double overflows once SE passes 1; that inf is
     # above the finite relative cap, so the minimum is the cap either way.
     with np.errstate(over="ignore"):
-        tol = np.minimum(band_se * all_errors, np.log1p(band_max_error))
+        tol = band_se * all_errors
+    # NEON: a relative error is one of a factor or odds ratio; an amount keeps its error limit alone.
+    adds = shown_on(model).adds
+    if not adds:
+        tol = np.minimum(tol, np.log1p(band_max_error))
     # Only the weights' ratios set the bands, and exact_bands divides by the
     # largest itself, so this changes no band; it keeps the banding's squared
     # error, which no export reads, from refusing weights near the largest double.
@@ -724,7 +732,7 @@ def _joint_exact_bands(
             }
         term_gap = gap[:, term_columns]
         term_se = all_errors[:, term_columns]
-        relative = np.abs(np.expm1(term_gap))
+        relative = np.abs(term_gap if adds else np.expm1(term_gap))
         in_se = np.divide(
             np.abs(term_gap), term_se, out=np.zeros_like(term_gap), where=term_se > 0.0
         )
@@ -929,7 +937,7 @@ def unpositionable_grid_parent(ispec, specs: dict) -> str | None:
 
 
 def _grid_log_surface(
-    name: str, axis1: NDArray, axis2: NDArray, grid: dict, relativity: NDArray
+    name: str, axis1: NDArray, axis2: NDArray, grid: dict, relativity: NDArray, *, amounts: bool
 ) -> NDArray:
     """The log surface, taking the printed factor wherever it is one.
 
@@ -951,11 +959,13 @@ def _grid_log_surface(
     used exactly where it is the only thing left, and a caller who supplied a
     factor the log contradicts is still refused.
 
-    ``log_relativity`` is not part of the grid contract -- the exporter reads
-    ``x1``/``x2``/``relativity`` and nothing else -- so a field that will not
-    even normalise is treated as absent rather than allowed to refuse an
-    interaction the exporter accepts.
+    NEON: With ``amounts`` the workbook prints the log surface itself, so it is
+    read directly where there is one. Otherwise ``log_relativity`` is not part
+    of the grid contract, and a field that will not even normalise is treated as
+    absent rather than allowed to refuse an interaction the exporter accepts.
     """
+    if amounts and "log_relativity" in grid:
+        return orient_grid_surface(name, axis1, axis2, grid["log_relativity"])
     usable = np.isfinite(relativity) & (relativity > 0.0)
     if np.all(usable):
         return np.log(relativity)
@@ -1109,6 +1119,7 @@ def rating_edges(
     """
     edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
     whole, limit = ends.whole, None
+    adds = shown_on(model).adds
     while True:
         lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
         if ends.circle is None:
@@ -1119,7 +1130,11 @@ def rating_edges(
         curves = _curves_on_bands(model, covariate, ends.on_curve(inside.ravel()))
         moves = np.ptp(curves.reshape(*inside.shape, -1), axis=0)
         if limit is None:
-            limit = np.maximum(np.log1p(band_max_error), _STARVED * moves.sum(axis=0) / n_bins)
+            # NEON: amounts have a unit, so the share of the curve's own movement limits them. A
+            # move in the second half of the curve's digits is rounding, which halving never ends.
+            rounding = np.sqrt(np.finfo(np.float64).eps) * np.abs(curves).max()
+            least = rounding if adds else np.log1p(band_max_error)
+            limit = np.maximum(least, _STARVED * moves.sum(axis=0) / n_bins)
         cut = np.any(moves > limit, axis=1) & (middle > lower) & (middle <= top)
         if not np.any(cut):
             return edges
@@ -1573,6 +1588,9 @@ def discretization_impact(
         the curve. Under other strategies: the relative curve variation across a
         band above which the band is split, provided it also exceeds four times
         an even share of the curve's total variation over ``n_bins``.
+        NEON: It is a relative error of a factor or an odds ratio. On any other link terms add
+        up and have a unit, so it is not read: ``band_se`` alone limits ``"exact"``, and the
+        even share alone splits a band.
 
     Returns
     -------
@@ -1610,6 +1628,7 @@ def discretization_impact(
     from superglm.links import is_multiplicative, outside_eta_domain, stabilize_eta
     from superglm.model import base
 
+    adds = shown_on(model).adds
     plan = base._prediction_plan(model)
     terms_by_name = {term["name"]: term for term in plan["features"]}
     interaction_terms = {term["name"]: term for term in plan["interactions"]}
@@ -1893,7 +1912,7 @@ def discretization_impact(
         axis1 = np.asarray(grid["x1"], dtype=np.float64)
         axis2 = np.asarray(grid["x2"], dtype=np.float64)
         relativity = orient_grid_surface(name, axis1, axis2, grid["relativity"])
-        surface = _grid_log_surface(name, axis1, axis2, grid, relativity)
+        surface = _grid_log_surface(name, axis1, axis2, grid, relativity, amounts=adds)
         # Ascending, because the nearest-node search is a binary search and the
         # exporter applies no monotonicity gate to a supplied axis. Sorting the
         # surface with its axes leaves the set of cells -- and so every factor a
@@ -1902,7 +1921,7 @@ def discretization_impact(
         # applied to the log surface, so the exporter and the sweep refuse the
         # same grids rather than the sweep deciding on a logarithm that is
         # coarser than the factor it came from.
-        index1, index2 = _grid_lookup_index(axis1, axis2, relativity)
+        index1, index2 = _grid_lookup_index(axis1, axis2, surface if adds else relativity)
         axis1, axis2 = axis1[index1], axis2[index2]
         surface = surface[np.ix_(index1, index2)]
 
@@ -2081,6 +2100,7 @@ def discretization_impact(
         nan = float("nan")
         deviance_discretized = deviance_change = deviance_change_pct = nan
         max_abs_prediction_change_pct = mean_abs_prediction_change_pct = nan
+        max_abs_prediction_change = mean_abs_prediction_change = nan
         prediction_correlation = nan
     else:
         deviance_discretized = weighted_row_sum(
@@ -2096,8 +2116,13 @@ def discretization_impact(
         # Prediction-only summaries follow the geometry mass: replication rows
         # under the frequency contract, physical rows under the prior one.
         safe_orig = np.maximum(np.abs(original_predictions), 1e-300)
-        abs_pct_change = np.abs(predictions - original_predictions) / safe_orig * 100.0
+        abs_change = np.abs(predictions - original_predictions)
+        abs_pct_change = abs_change / safe_orig * 100.0
         summary_weight = geometry_weight[summary_active]
+        mean_abs_prediction_change = float(
+            summary_weight @ abs_change[summary_active] / summary_weight.sum()
+        )
+        max_abs_prediction_change = float(np.max(abs_change[summary_active]))
         mean_abs_prediction_change_pct = float(
             np.average(abs_pct_change[summary_active], weights=summary_weight)
         )
@@ -2113,6 +2138,8 @@ def discretization_impact(
         "deviance_change_pct": deviance_change_pct,
         "max_abs_prediction_change_pct": max_abs_prediction_change_pct,
         "mean_abs_prediction_change_pct": mean_abs_prediction_change_pct,
+        "max_abs_prediction_change": max_abs_prediction_change,
+        "mean_abs_prediction_change": mean_abs_prediction_change,
         "prediction_correlation": prediction_correlation,
     }
     if np.any(unpriced):

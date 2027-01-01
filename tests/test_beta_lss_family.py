@@ -740,6 +740,7 @@ def test_rating_tables_say_how_the_overall_mean_is_formed(fitted):
     model, X, _ = fitted
     tables = model.rating_table_payload(X)
     assert [table.parameter for table in tables.parameters] == [
+        "mean",
         "precision",
         "zero_odds",
         "one_odds",

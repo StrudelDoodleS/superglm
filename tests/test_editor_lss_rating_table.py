@@ -282,7 +282,7 @@ def test_a_model_with_no_table_at_all_says_why_in_the_librarys_sentences():
     assert preview["available"] is False and preview["rows"] == []
 
 
-def test_rating_table_of_an_additive_parameter_gives_the_library_s_reason():
+def test_rating_table_of_an_additive_parameter_holds_amounts_and_states_the_rule():
     case = scalar_family_case("GaussianLS")
     session = open_case(case)
     widget = session.widget()
@@ -293,8 +293,10 @@ def test_rating_table_of_an_additive_parameter_gives_the_library_s_reason():
         widget.close()
 
     library = lss_rating_tables.build_lss_rating_table_payload(case.model, case.X, None)
-    assert location["available"] is False and location["rows"] == []
-    assert location["reason"] == library.omitted["location"]
-    assert "identity link" in location["reason"]
+    table = next(each for each in library.parameters if each.parameter == "location")
+    block = next(each for each in table.main_effects if each.name == "age")
+    assert location["available"] is True and location["columns"][1] == "Amount"
+    assert [row[1] for row in location["rows"]] == block.table["Amount"].tolist()
+    assert location["note"].startswith("Location = base + every amount.")
     # The scale, on a floored log link, keeps its table.
     assert scale["available"] is True and scale["rows"]

@@ -2081,31 +2081,6 @@ def test_fit_offset_export_with_released_fit_state_requires_explicit_offset():
         )
 
 
-def test_fit_offset_export_rejects_non_log_link_model():
-    rng = np.random.default_rng(989)
-    n = 80
-    X = pd.DataFrame({"score": rng.normal(size=n)})
-    offset = np.resize(np.array([0.0, 1.0]), n)
-    y = 1.0 + 0.5 * X["score"].to_numpy() + offset
-    model = SuperGLM(
-        family="gaussian",
-        link="identity",
-        selection_penalty=0.0,
-        features={"score": Numeric()},
-    )
-    model.fit(X, y, offset=offset)
-
-    with pytest.raises(ValueError, match="log-link models"):
-        build_rating_table_payload(
-            model,
-            X,
-            y,
-            offset=offset,
-            offset_source=np.exp(offset),
-            offset_name="Offset Source",
-        )
-
-
 def test_rating_table_payload_passes_offset_to_discretization_impact(monkeypatch):
     model, X, y, w = _fit_export_model()
     offset = np.full(len(X), np.log(2.0), dtype=np.float64)

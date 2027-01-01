@@ -72,8 +72,10 @@ _PPFORM_NUMBER_FORMAT = "0.00000000000000E+00"
 
 # Formats keyed by a column's role, read from the header the block declares, because
 # blocks differ in width and a position rule like ``column % 3`` misfires on a wider block.
+# NEON: the three headings a block's values can have (``DisplayTransform.column``).
+_VALUE_COLUMNS = ("Relativity", "Odds ratio", "Amount")
 _MAIN_EFFECT_ROLE_FORMATS = {
-    "Relativity": "0.000000",
+    **dict.fromkeys(_VALUE_COLUMNS, "0.000000"),
     "Weight": "#,##0.00",
 }
 
@@ -248,9 +250,10 @@ def _piecewise_interpolation_note(
     """
     table = table[[label != LEVEL for label in table.iloc[:, 0]]]
     knots = [float(value) for value in table.iloc[:, 0]]
-    interpolate = (
-        "Interpolate linearly on Log relativity (equivalently, geometrically on Relativity). "
-    )
+    # NEON: the line runs through the last column: the log of a factor, or the amount itself.
+    value, line = table.columns[1], table.columns[-1]
+    interpolate = f"Interpolate linearly on {line}"
+    interpolate += f" (equivalently, geometrically on {value}). " if value != line else ". "
     # The exactness claim, stated in the sheet itself, with the centering
     # constant named so a reader can check the two exports against each other.
     # Printed at full round-trip precision for the same reason the boundary
@@ -260,12 +263,12 @@ def _piecewise_interpolation_note(
         if centering_shift == 0.0
         else (
             " Exact reproduction of the fitted model holds in either centering: "
-            f"these Log relativity values are the fitted ones less {centering_shift}, "
-            "and the base relativity carries that constant back."
+            f"these {line} values are the fitted ones less {centering_shift}, "
+            f"and the base{' relativity' if value == 'Relativity' else ''} carries that constant back."
         )
     )
     if extrapolation == "extend":
-        log_relativity = [float(value) for value in table["Log relativity"]]
+        log_relativity = [float(value) for value in table[line]]
         slope_low = (log_relativity[1] - log_relativity[0]) / (knots[1] - knots[0])
         slope_high = (log_relativity[-1] - log_relativity[-2]) / (knots[-1] - knots[-2])
         return (
@@ -305,8 +308,8 @@ def _main_effect_number_format(block, column_name: str, offset: int) -> str | No
     mandatory three-column prefix is the exact form and gets significant digits. Keyed on the
     block's ``kind``, so a column renamed in ``rating_tables`` cannot fall back to the default.
     """
-    role = _MAIN_EFFECT_ROLE_FORMATS.get(column_name)
-    if column_name == "Relativity" and block.kind in _PER_UNIT_KINDS:
+    role = _MAIN_EFFECT_ROLE_FORMATS.get(column_name) if offset else None
+    if column_name in _VALUE_COLUMNS and block.kind in _PER_UNIT_KINDS:
         return _PER_UNIT_NUMBER_FORMAT
     if role is not None:
         return role
@@ -348,7 +351,7 @@ def _annotate_piecewise_blocks(ws, main_effects) -> None:
         start_col = starts[idx]
         first_row = _MAIN_EFFECT_HEADER_ROW + 1
         for row in range(first_row, first_row + len(block.table)):
-            for offset in (1, 2):
+            for offset in range(1, len(block.table.columns)):
                 cell = ws.cell(row=row, column=start_col + offset)
                 cell.number_format = _PIECEWISE_NUMBER_FORMAT
         # Row 6 sits between the block title and the dataframe header and is
@@ -364,7 +367,7 @@ def _annotate_piecewise_blocks(ws, main_effects) -> None:
         )
 
 
-def _per_unit_offset_note(name: str) -> str:
+def _per_unit_offset_note(name: str, value: str) -> str:
     """The multiply rule for one per-unit offset block, stated on the sheet.
 
     A ``Numeric`` block and a per-unit offset block have the same shape (one row keyed
@@ -376,10 +379,12 @@ def _per_unit_offset_note(name: str) -> str:
     consumer computes; ``Relativity`` is exactly 1.0) forms. It states that no rated range
     exists, since nothing is estimated and there is no extrapolation rule.
     """
+    if value == "Amount":
+        return f"NEON: amount = {name} x Amount. Nothing here is estimated: the relation is exact."
     return (
-        f"Multiply this risk's {name} by the Relativity below: "
-        f"factor = {name} x Relativity. "
-        f"NOT Relativity to the power of {name} -- a Numeric term exports an "
+        f"Multiply this risk's {name} by the {value} below: "
+        f"factor = {name} x {value}. "
+        f"NOT {value} to the power of {name} -- a Numeric term exports an "
         "identically shaped per_unit row that does take the power rule, and the "
         "block's kind is not written to this sheet, so this note is what "
         "separates them. "
@@ -390,7 +395,7 @@ def _per_unit_offset_note(name: str) -> str:
 
 
 def _ppform_evaluation_note(
-    name: str, extrapolation: str | None, one_turn: str | None = None
+    name: str, extrapolation: str | None, one_turn: str | None = None, value: str = "Relativity"
 ) -> str:
     """Return the sheet note explaining how to evaluate one ppform block.
 
@@ -398,9 +403,10 @@ def _ppform_evaluation_note(
     infinite bounds make ``u`` NaN. Under ``extrapolation="error"`` there are no tail rows. For a
     closed curve, ``one_turn`` (from ``one_turn_note``) replaces the tail sentence.
     """
+    cubic = "a + u*(b + u*(c + u*d))"
     formula = (
         f"Evaluate this block: u = ({name} - lower) / (upper - lower) from the "
-        "interval key, then factor = EXP(a + u*(b + u*(c + u*d)))."
+        f"interval key, then {f'amount = {cubic}' if value == 'Amount' else f'factor = EXP({cubic})'}."
     )
     if one_turn is not None:
         return f"{formula} {one_turn}"
@@ -413,7 +419,7 @@ def _ppform_evaluation_note(
         )
     return formula + (
         " EXCEPT on the first and last rows, whose interval is unbounded (-inf "
-        "or inf): those are CONSTANT pieces, so read Relativity and stop. Do "
+        f"or inf): those are CONSTANT pieces, so read {value} and stop. Do "
         "not apply the formula to them -- u is not a number on an infinite "
         "width, and the zero coefficients do not make it one."
     )
@@ -434,7 +440,8 @@ def _annotate_ppform_blocks(ws, main_effects) -> None:
             continue
         note = block.note or ""
         one_turn = note if note.startswith(ONE_TURN) else None
-        said = _ppform_evaluation_note(block.name, block.extrapolation, one_turn)
+        value = block.table.columns[1]
+        said = _ppform_evaluation_note(block.name, block.extrapolation, one_turn, value)
         # Append any non-periodic block note (such as blank-row guidance) after the tail note.
         said = said if one_turn else f"{said} {note}".rstrip()
         ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=starts[idx], value=said)
@@ -456,7 +463,7 @@ def _annotate_per_unit_offset_blocks(ws, main_effects) -> None:
         ws.cell(
             row=_MAIN_EFFECT_NOTE_ROW,
             column=starts[idx],
-            value=_per_unit_offset_note(block.name),
+            value=_per_unit_offset_note(block.name, block.table.columns[1]),
         )
 
 
@@ -549,7 +556,10 @@ def write_rating_table_workbook(
     summary_sheet_name: str,
     impact_sheet_name: str,
 ) -> None:
-    """Write an exported rating table to an Excel workbook."""
+    """Write an exported rating table to an Excel workbook.
+
+    NEON: The base is in ``C2``. On any link but the log, ``A4`` states the rule.
+    """
 
     from openpyxl import Workbook
     from openpyxl.styles import Font
@@ -563,6 +573,8 @@ def write_rating_table_workbook(
     ws["A2"] = "Base"
     ws["A2"].font = Font(bold=True)
     ws[_BASE_RELATIVITY_CELL] = float(payload.base_relativity)
+    if payload.rule != "identity":
+        ws["A4"] = payload.note
 
     _write_rating_blocks(ws, payload.main_effects, payload.interactions)
 
@@ -635,6 +647,8 @@ def write_lss_rating_table_workbook(
 
     # Only a floored log link has a floor to read: the column is left out when no parameter has one.
     has_floor = any(t.floor for t in payload.parameters)
+    products = {"identity", "floor_plus_product", "reciprocal"}
+    source = "product" if {t.rule for t in payload.parameters} <= products else "tables"
     summary = pd.DataFrame(
         [
             {
@@ -642,7 +656,7 @@ def write_lss_rating_table_workbook(
                 "Name in code": t.parameter,
                 "Table": t.quantity,
                 "Link": t.link,
-                "Parameter follows from the product by": t.rule,
+                f"Parameter follows from the {source} by": t.rule,
                 **({"Floor": t.floor} if has_floor else {}),
                 "Base": t.base_relativity,
                 "How to read it": t.note,

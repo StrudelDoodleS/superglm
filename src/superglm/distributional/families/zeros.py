@@ -245,8 +245,8 @@ class _ZeroFamily(
         cut = " / P(Y > 0 under the base count law)" if self._law.cut else ""
         return (
             f"These rating tables describe {type(self.base).__name__}() alone. Each row's expected "
-            f"value is {kept} times that distribution's mean{cut}; {zero} has no rating table and "
-            "can be read with predict_parameters().",
+            f"value is {kept} times that distribution's mean{cut}. NEON: read {zero} from its own "
+            "table, or with predict_parameters() where it has none.",
         )
 
     def response_boundaries(self, links: Sequence[Link]) -> tuple[tuple[str, ...], ...]:

@@ -36,9 +36,9 @@ class RatingTables:
     """One revision's rating tables as the editor reads them, whichever model built them.
 
     ``blocks`` holds each table by its term key; ``write`` writes the workbook
-    to a path or buffer. For a SuperLSS, ``lines`` says which quantity a term's
-    factors multiply and ``reasons`` gives the library's sentence for each term
-    of a parameter it left out.
+    to a path or buffer. ``lines`` says how a term's numbers combine (NEON: for a
+    SuperGLM on any link but the log). For a SuperLSS, ``reasons`` gives the
+    library's sentence for each term of a parameter it left out.
     """
 
     blocks: Mapping[str, Any]
@@ -51,8 +51,9 @@ def glm_rating_tables(payload) -> RatingTables:
     """A SuperGLM payload's main effects, written to the workbook the export names."""
     from superglm.export.excel import write_rating_table_workbook
 
+    rated = {block.name: block for block in payload.main_effects}
     return RatingTables(
-        {block.name: block for block in payload.main_effects},
+        rated,
         lambda target: write_rating_table_workbook(
             payload,
             target,
@@ -60,6 +61,8 @@ def glm_rating_tables(payload) -> RatingTables:
             summary_sheet_name="Model Summary",
             impact_sheet_name="Discretization Impact",
         ),
+        # NEON: the rule of a log link is not written in its workbook either.
+        lines={name: payload.note for name in rated if payload.rule != "identity"},
     )
 
 
@@ -147,9 +150,7 @@ def _block_formats(block) -> list[str | None]:
         for offset, column in enumerate(block.table.columns)
     ]
     if block.kind == "piecewise":
-        for offset in (1, 2):
-            if offset < len(formats):
-                formats[offset] = _PIECEWISE_NUMBER_FORMAT
+        formats[1:3] = [_PIECEWISE_NUMBER_FORMAT] * len(formats[1:3])
     return formats
 
 
@@ -162,7 +163,8 @@ def _block_note(block) -> str | None:
             block.table, block.extrapolation or "clip", block.centering_shift
         )
     if block.kind == "continuous_ppform":
-        return _ppform_evaluation_note(block.name, block.extrapolation, block.note)
+        value = block.table.columns[1]
+        return _ppform_evaluation_note(block.name, block.extrapolation, block.note, value)
     return block.note
 
 

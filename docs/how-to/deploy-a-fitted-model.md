@@ -76,6 +76,10 @@ header with `to_c()` (see [Score a fitted model in C](score-a-model-in-c.md)).
 For a fitted `SuperLSS`, see [Export rating tables for a distributional
 model](export-distributional-rating-tables.md).
 
+NEON: The tables work on every link. What a table holds, and how the numbers combine, depends on
+the link: see [Tables on every link](#tables-on-every-link). This section and the next one show a
+log link, where the numbers are factors.
+
 For rating-table deployment, offsets are exported as an applied multiplier
 when the model was fitted with an offset. This is useful for policy-term
 adjustments such as a 36-month policy costing three times a 12-month policy.
@@ -165,6 +169,67 @@ to `offset_max_exact_levels`, and a single `per_unit` row above that. Neither is
 an approximation. Binning is opt-in — `offset_kind="binned"` writes the
 sample-weighted average multiplier per bin into the selected rating-table bin
 count, as a summary of the fitted exposure rather than something to rate from.
+
+### Tables on every link
+
+NEON: The heading over the numbers says what they are. The workbook states the rule in cell `A4` on
+every link but the log. In code it is `payload.note`, and its short name is `payload.rule`.
+
+| Link | NEON: the heading | NEON: the base | NEON: the rule | `payload.rule` |
+| --- | --- | --- | --- | --- |
+| log | `Relativity` | a factor | base × every factor | `identity` |
+| logit | `Odds ratio` | the odds | odds = base × every odds ratio; prediction = odds / (1 + odds) | `odds` |
+| identity | `Amount` | an amount | prediction = base + every amount | `sum` |
+| any other | `Amount` | an amount | sum = base + every amount; the prediction is the link's inverse of the sum | `inverse_of_sum` |
+
+NEON: For the last row the sentence writes the inverse as a spreadsheet formula. A probit model says
+`Prediction = NORM.S.DIST(sum, TRUE)`, a square-root link `sum ^ 2`, an inverse link `1 / sum`.
+
+NEON: A yes/no model. The table of a model of plants that survived, with `soil` and `feed`:
+
+```text
+base 0.736680
+soil  Odds ratio            feed  Odds ratio
+clay    1.000000        per_unit    1.111795    factor = Odds ratio ^ feed
+loam    2.105121
+sand    0.584688
+```
+
+NEON: A plant in loam with a feed of 4 has odds 0.736680 × 2.105121 × 1.111795⁴ = 2.36949, so its
+chance is 2.36949 / 3.36949 = 0.703219, which is what `predict()` gives.
+
+NEON: A Gaussian model. The height of the same plants in centimetres:
+
+```text
+base 39.462526
+soil     Amount             feed    Amount
+clay   0.000000         per_unit  1.801589    amount = Amount * feed
+loam  10.279690
+sand  -6.863576
+```
+
+NEON: The same plant is 39.462526 + 10.279690 + 1.801589 × 4 = 56.948572 cm high.
+
+NEON: What else changes where amounts add up:
+
+- NEON: A number's row is a multiple, `Amount * feed`, not a power.
+- NEON: An exact curve is `amount = a + u*(b + u*(c + u*d))`, with no `exp`.
+- NEON: A `Piecewise` table has one column of numbers, and the line runs straight through `Amount`.
+- NEON: No effect is `0`, not `1`: the base level, `(any other level)` of a random effect, and a
+  blank in an interaction.
+- NEON: An offset adds. With no `offset_source` the block is called `Offset` and not
+  `Offset Multiplier`. A declared source must be a multiple of the offset, or give one amount a level.
+- NEON: `band_max_error` is not read, because an amount has a unit: `band_se` alone limits
+  `bin_strategy="exact"`.
+
+NEON: On every link but the log the impact sheet gives the change in the prediction in the
+prediction's own unit (`mean_abs_prediction_change`, `max_abs_prediction_change`), not as a
+percentage.
+
+NEON: A level where no row says yes has an odds ratio close to 0, such as 0.000000001. It is where the
+fit stopped and not an estimate, and the note above the block names the level.
+
+NEON: A yes/no model on a **log** link has no tables. Fit it on the logit link.
 
 ### Exact Smooth Terms: `continuous_kind="ppform"`
 

@@ -2744,14 +2744,14 @@ class SuperLSS:
         offset_kind: str = "auto",
         offset_max_exact_levels: int = 20,
     ):
-        """Build one multiplicative rating table per parameter on a log or floored log link.
+        """NEON: Build one set of rating tables per parameter, on any link.
 
         Each parameter's table is a base and one block per term, interaction and offset, and its
         product is the quantity the editor shows: the mean, a Gamma CV, a log-normal sigma
         (``floor + base x product``) or a negative-binomial overdispersion ``1 / theta``.
-        ``rule`` on each table says how the parameter follows from the product. A parameter on
-        any other link, or holding a term with no exact table, is left out with a sentence in
-        ``omitted``. ``X`` supplies each level's exposure and column offsets; ``offsets`` is
+        ``rule`` on each table says how the parameter follows from the product. NEON: On a logit
+        link the numbers are odds ratios; on any other they are amounts that add up. A parameter
+        holding a term with no exact table is left out with a sentence in ``omitted``. ``X`` supplies each level's exposure and column offsets; ``offsets`` is
         what ``predict_parameters`` takes. :meth:`export_rating_tables` writes it as a workbook.
         """
         from superglm.export.lss_rating_tables import build_lss_rating_table_payload
