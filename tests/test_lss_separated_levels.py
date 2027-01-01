@@ -1100,22 +1100,36 @@ def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, b
         fitted(slice(None), base, separation="error")
 
 
-@pytest.mark.parametrize("amounts", ["a level", "the same curves"])
-@pytest.mark.parametrize("link", ["logit", "cloglog"])
-def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(link, amounts):
+@pytest.mark.parametrize(
+    ("link", "amounts", "base", "ordered"),
+    [
+        ("logit", "a level", "a", False),
+        ("logit", "the same curves", "c", False),
+        ("cloglog", "a level", "c", True),
+        ("cloglog", "the same curves", "a", True),
+    ],
+)
+def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
+    link, amounts, base, ordered
+):
     """NEON: Pin a hurdle's chance of a zero over a range where one level has only zeros, or none.
 
     Held there at its last value, as a count's curve is, it gave a mean of 1.5 to rows that are all
-    0. A curve of the amounts is still held, but its rows stay in the fit for the zero part.
+    0. A curve of the amounts is still held, but its rows stay in the fit for the zero part. The
+    warning and ``summary()`` name the range, also where the level is the factor's base.
     """
     rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
     X = pd.DataFrame({"age": rng.uniform(20, 80, 900), "g": np.repeat(["a", "b", "c"], 300)})
     counts, past = 1.0 + rng.poisson(2.0, 900), (X.g == "c") & (X.age > 45)
     healthy, near = np.where(rng.random(900) < 0.5, 0.0, counts), (X.g == "c") & (X.age < 40)
-    age, g = s("age", k=10), cat("g", base="a")
-    curves = [age, g, interaction(age, g)]
+    age, g = s("age", k=10), cat("g", base=base)
+    if ordered:
+        X["age"] = (X.age // 3 * 3).astype(int).astype(str)
+        bands = OrderedCategorical(order=sorted(X.age.unique()), basis=Spline(kind="ps", k=10))
+        age = term("age", bands)
+    curves = [age, g, interaction(SplineCategorical("age", "g"))]
     mean = family.mean(*(curves if amounts == "the same curves" else [cat("g")]))
-    told = r"'zero:age:g', level 'c': age \S+ to 7\S+ \(\d+ rows, .*, {}\): driven to"
+    told = r"'zero:age:g', level 'c'.*: age \S+ to '?7\S+ \(\d+ rows, .*, {}\): driven to"
     for y, right, said in ((0.0, 1.0, "every response 0"), (counts, 0.0, "no response 0")):
         with pytest.warns(SeparationWarning, match=told.format(said)):
             model = SuperLSS(family, mean, family.zero(*curves, link=link)).fit_reml(
@@ -1123,6 +1137,7 @@ def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(link
             )
         chance = model.predict_parameters(X)["zero"]
         assert abs(chance[past].mean() - right) < 0.05 and abs(chance[near].mean() - 0.5) < 0.15
+        assert model.summary()["note"].str.contains(rf"age .*{said}\): driven to").sum() == 1
 
 
 def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():

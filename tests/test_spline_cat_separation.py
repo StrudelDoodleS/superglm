@@ -1014,7 +1014,10 @@ def by_area_fit(X, y, method="fit_reml", **options):
     """A DrivAge curve for each level of Area, and the warnings its fit raises."""
     model = SuperGLM(
         family=options.pop("family", "poisson"),
-        features={"DrivAge": Spline(n_knots=10), "Area": Categorical(base="A")},
+        features={
+            "DrivAge": options.pop("axis", Spline(n_knots=10)),
+            "Area": Categorical(base="A"),
+        },
         interactions=[("DrivAge", "Area")],
         **options,
     )
@@ -1268,15 +1271,28 @@ def test_a_driven_range_of_a_covariate_with_many_values_is_named():
     )
 
 
-@pytest.mark.parametrize("levels", ["A", "AC"], ids=["base", "base-and-another"])
-def test_a_base_level_the_fit_drives_to_almost_nothing_is_named(levels):
+@pytest.mark.parametrize(
+    ("levels", "ordered"),
+    [("A", False), ("AC", False), ("A", True)],
+    ids=["base", "base-and-another", "ordered"],
+)
+def test_a_base_level_the_fit_drives_to_almost_nothing_is_named(levels, ordered):
     """A's curve is the main effect's: B's rises over the range A falls on, and C's does not
-    where C has no response on it either."""
+    where C has no response on it either. NEON: The axis may be an ordered factor's."""
+    from superglm import OrderedCategorical
+
     X, y = emptied_book(80, 90, levels)
-    model, (message,) = by_area_fit(X, y)
-    (line,) = level_lines(message)
-    assert "level 'A' (the factor's base, whose curve every level shares): DrivAge 80 to 90" in line
     grid = pd.DataFrame({"DrivAge": [79.0, 90.0] * 2, "Area": ["A", "A", "B", "B"]})
+    axis = Spline(n_knots=10)
+    if ordered:
+        order = [f"{age:g}" for age in np.unique(X["DrivAge"])]
+        axis = OrderedCategorical(order=order, basis=axis)
+        for frame in (X, grid):
+            frame["DrivAge"] = frame["DrivAge"].map("{:g}".format)
+    model, (message,) = by_area_fit(X, y, axis=axis)
+    (line,) = level_lines(message)
+    said = "level 'A' (the factor's base, whose curve every level shares): DrivAge 80 to 90"
+    assert said in line.replace("'80' to '90'", "80 to 90")
     near, far, near_b, far_b = model.predict(grid)
     assert (far / near) / (far_b / near_b) < 0.01
 

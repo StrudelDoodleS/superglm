@@ -1276,6 +1276,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
+    # NEON: An ordered factor's curve is a spline too.
+    spline = getattr(spline, "_basis_spline", spline)
     factor = rules_of(build.specs.get(ispec.cat_name))
     caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
     return (
