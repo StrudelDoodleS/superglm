@@ -332,7 +332,7 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
-        lambda: influence_diagonals(
+        lambda sharp=False: influence_diagonals(
             profile_rank,
             profile_inverse,
             centered.data_gram,
@@ -340,19 +340,49 @@ def _legacy_active_state(model, solver, W: NDArray):
             design.n,
             lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
             partial(centered_penalty_factor, centered),
+            sharp=sharp,
         ),
         data_rank,
     )
 
 
-def face_record_at(model, W: NDArray):
-    """The fit's rank record formed again at the weights ``W``, on the face it recorded.
+# Widest block-solved (structured) fit expanded densely to re-read EDF from the training rows
+# (expanding takes about 1.5 s at 1,000 columns and 14 s at 2,000).
+_WIDEST_EXPANDED = 1_000
 
-    The face and its rows are the fit's: a revision that leaves every
-    constrained term's coefficients where its QP put them leaves the rows the
-    QP held binding. Each decomposition, on the face and off it, the EDF and
-    the centre are formed at ``W`` as the fit forms them; the data Gram is
-    left for the first inference at ``W`` to take.
+
+def slope_total_from_rows(model) -> tuple[float, float] | None:
+    """Return ``(slope_edf, edf_rounding)`` re-read from ``model``'s training rows, or ``None``.
+
+    Forces the row route (``sharp=True``) on the active constraint face when one is recorded,
+    else over the active slope columns, regardless of the fit's own rounding. Returns ``None``
+    when the design matrix was released, the fit has no active slopes, or a block-solved fit
+    exceeds ``_WIDEST_EXPANDED`` columns.
+    """
+    solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
+    if design is None:
+        return None
+    if solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
+        return None
+    W, record = _solver_space_working_weights(model), solver.rank_info
+    if record is not None and record.face is not None:
+        record = face_record_at(model, W, sharp=True)
+        return record.slope_edf, record.edf_rounding
+    influence = _legacy_active_state(model, solver, W)[6]
+    if influence is None:
+        return None
+    *_, total, rounding = influence(sharp=True)
+    return total, rounding
+
+
+def face_record_at(model, W: NDArray, *, sharp: bool = False):
+    """Return the fit's rank record re-formed at working weights ``W``, on its recorded face.
+
+    The active constraint face and its binding rows are the fit's: a revision leaving every
+    constrained term's coefficients unchanged keeps the same binding rows. Each decomposition
+    (on and off the face), the EDF and the centre are formed at ``W`` as the fit forms them;
+    ``sharp=True`` forces the row route for EDF on penalised fits, and ``data_gram`` is stored
+    for the first inference pass at ``W`` to take.
     """
     from superglm.solvers.centered_system import (
         centered_penalty_factor,
@@ -405,6 +435,7 @@ def face_record_at(model, W: NDArray):
         face,
         data_rows=lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
         n=design.n,
+        sharp=sharp,
     )
     feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
     feature_edf.setflags(write=False)
@@ -1144,10 +1175,10 @@ def _structured_own_influence(state: StructuredLinearSystemState, columns: slice
 
 
 def fit_inference_info(model):
-    """All coefficient-space inference quantities for model.summary().
+    """Return coefficient-space inference quantities for ``model.summary()``.
 
     Forms the working weights W and per-group Gram blocks rather than the
-    n×p active design, so model.summary() is O(n + p³).
+    n×p active design, so ``model.summary()`` is O(n + p³).
 
     Returns a dict with:
         W : (n,) working weights
@@ -1157,8 +1188,10 @@ def fit_inference_info(model):
         R_a : rectangular factor whose Gram is the required centred X'WX block
         edf : per-coefficient EDF vector
         edf1 : Wood's alternative EDF vector
-        slope_edf : total slope EDF scalar incl. held levels; absent on structured/SCOP (sum edf)
-        edf_rounding : rounding error in slope_edf; absent on structured/SCOP and empty fits
+        slope_edf : total slope EDF incl. held levels; absent on structured, SCOP and empty
+            fits (sum ``edf``)
+        edf_rounding : rounding error in ``slope_edf``; absent on structured, SCOP and empty
+            fits (structured fits carry theirs on ``PIRLSResult.edf_rounding``)
         group_edf_map : per-group summed EDF dict
     """
     info = _free_inference_info(model)

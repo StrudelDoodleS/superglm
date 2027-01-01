@@ -292,14 +292,15 @@ def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
     )
 
 
-def _face_influence(profile: tuple, root: NDArray, W: NDArray):
+def _face_influence(profile: tuple, root: NDArray, W: NDArray, scale: NDArray):
     """Return :class:`Influence` on an active constraint face for a re-formed face profile.
 
     ``profile`` is ``(rows, face, decomposition, data_gram)`` from
     ``ModelMetrics._reformed_ranks``, with full-coordinate quadratic penalty root ``root``
-    (``P'P = S``) and working weights ``W``. Forms the projected penalty ``(PZ)'(PZ)`` and
-    calls :func:`influence_on_face` with lazy projected rows from :func:`_centred_rows`.
-    Evaluated while re-forming covariance so ``ModelMetrics`` stores no unpicklable closure.
+    (``P'P = S``), working weights ``W`` and full-coordinate column scale ``scale``
+    (``sqrt(diag(D + S))``). Projects ``root`` onto the face and calls :func:`influence_on_face`
+    with lazy projected rows from :func:`_centred_rows`. Evaluated while re-forming covariance
+    so ``ModelMetrics`` stores no unpicklable closure.
     """
     rows, face, decomposition, data_gram = profile
     projected = root @ face
@@ -311,6 +312,7 @@ def _face_influence(profile: tuple, root: NDArray, W: NDArray):
         len(W),
         partial(_centred_rows, rows, W),
         lambda: root,
+        scale,
     )
 
 
@@ -1023,7 +1025,7 @@ class ModelMetrics:
 
     @cached_property
     def _counted(self) -> CountedParameters:
-        return counted_parameters(self._model)
+        return counted_parameters(self._model, self._likelihood_size)
 
     @property
     def aic_df(self) -> float:
@@ -1824,7 +1826,12 @@ class ModelMetrics:
                 root,
             )
             if face is None
-            else _face_influence(self.__dict__["_face_profile"], root(), W)
+            else _face_influence(
+                self.__dict__["_face_profile"],
+                root(),
+                W,
+                np.sqrt(np.diag(centered_data_gram) + np.diag(S_active)),
+            )
         )
         return inverse, augmented
 

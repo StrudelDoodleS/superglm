@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -22,6 +22,7 @@ from superglm.distributions import scale_is_known
 from superglm.model import fit_method
 from superglm.model.fit_state import fitted_lambda2
 from superglm.model.reml_setup import fitted_penalties
+from superglm.model.state_ops import slope_total_from_rows
 from superglm.types import LambdaPolicy
 
 
@@ -102,8 +103,22 @@ def ebic_term(groups: int, active: int, gamma: float = 0.5) -> float:
 _PROFILED = {"p": "_tweedie_profile_result", "theta": "_nb_profile_result"}
 
 
-def counted_parameters(model) -> CountedParameters:
-    """Return the parameter count for ``model``, including carried source estimates."""
+# AICc divides its finite-sample correction by the spare room ``size - aic_df - 1``, so the
+# count's rounding over ``|spare|`` sets that term's relative error; above this threshold the
+# slopes' total is read again from the training rows.
+_AICC_PRECISION = 1e-6
+
+
+def counted_parameters(model, size: float | None = None) -> CountedParameters:
+    """Return the parameter count for ``model``, including carried source estimates.
+
+    When ``size`` (the observation count AICc divides by) is given and the fit's own EDF
+    rounding exceeds ``_AICC_PRECISION`` times ``|size - aic_df - 1|``, re-reads the slopes'
+    total from the training rows via :func:`slope_total_from_rows`, keeping the whole-number
+    non-slope part (intercept and held levels). If ``size`` is ``None`` or the rows cannot be
+    read (released design, intercept-only fit, or block-solved fit wider than
+    ``_WIDEST_EXPANDED``), keeps the fit's own count and rounding.
+    """
     carried = fit_method.carried_estimates(model)
     family = () if scale_is_known(model._distribution) else ("dispersion",)
     family += tuple(
@@ -111,13 +126,22 @@ def counted_parameters(model) -> CountedParameters:
         for name, result in _PROFILED.items()
         if getattr(model, result, None) is not None or name in carried.get("family", ())
     )
-    return CountedParameters(
+    own, held = getattr(model.result, "edf_rounding", 0.0), carried.get("rounding", 0.0)
+    counted = CountedParameters(
         float(model.result.effective_df),
         _smoothing_shares(model, carried),
         family,
         carried.get("held", None if hasattr(model, "_editor_offset") else 0.0),
-        getattr(model.result, "edf_rounding", 0.0) + carried.get("rounding", 0.0),
+        own + held,
     )
+    unclear = size is not None and own > _AICC_PRECISION * abs(size - counted.aic_df - 1.0)
+    read = slope_total_from_rows(model) if unclear else None
+    if read is None:
+        return counted
+    total, rounding = read
+    # Preserve the whole-number non-slope count (intercept and any held levels).
+    fit = total + float(np.rint(counted.fit - total))
+    return replace(counted, fit=fit, rounding=rounding + held)
 
 
 def _smoothing_shares(model, carried: Mapping) -> dict[str, float] | None:

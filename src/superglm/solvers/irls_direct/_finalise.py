@@ -249,31 +249,35 @@ def _feature_edf(
     data_rows: Callable[[], NDArray] | None = None,
     *,
     n: int,
+    sharp: bool = False,
 ) -> Influence:
     """Return per-coefficient EDF, optional ``edf1``, slope total and rounding for ``centered``.
 
-    ``n`` is the number of data rows. Off an active constraint face, calls
-    :func:`influence_diagonals` (reusing ``inverse`` if given, with lazy ``data_rows()`` for
-    ``R'R = D``). On a face ``Z``, applies sparse ``Z`` to ``D`` and ``S`` and calls
-    :func:`influence_on_face`, which delegates to :func:`influence_on_basis` when ``qr_svd``
-    decided the face or :func:`edf_needs_rows` triggers. Non-finite entries under subnormal
-    working weights recompute scaled, by ``J = diag(2^k_j)`` off a face (van der Sluis 1969) or
-    one power of two on one. ``factor(exponent)`` returns the augmented factor off a face or
-    projected rows on one at scale ``2^-exponent``.
+    ``n`` is the number of data rows; ``sharp=True`` forces the row route on penalised fits.
+    Off an active constraint face, calls :func:`influence_diagonals` (reusing ``inverse`` if
+    given, with lazy ``data_rows()``). On a face ``Z``, projects ``D`` and ``S`` with sparse
+    ``Z`` and calls :func:`influence_on_face` with full-coordinate ``sqrt(diag(H))``. Non-finite
+    entries rescale by ``diag(2^k_j)`` off a face (van der Sluis 1969, scaling ``data_rows``
+    and penalty root by the same powers of two) or one power of two on a face.
+    ``factor(exponent)`` returns the augmented factor off a face or projected rows on one at
+    scale ``2^-exponent``.
     """
     root = partial(centered_penalty_factor, centered)
+    scale = np.sqrt(np.maximum(np.diag(centered.hessian), 0.0))
     parts = centered.data_gram, centered.penalty
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         if face is None:
             inverse = decomposition.pseudo_inverse() if inverse is None else inverse
             found = influence_diagonals(
-                decomposition, inverse, *parts, n=n, data_rows=data_rows, root=root
+                decomposition, inverse, *parts, n=n, data_rows=data_rows, root=root, sharp=sharp
             )
         else:
             basis = sp.csr_array(face)  # nearly all unit vectors
             data, penalty = (basis.T @ part @ basis for part in parts)
             rows = partial(factor, 0)
-            found = influence_on_face(decomposition, data, penalty, face, n, rows, root)
+            found = influence_on_face(
+                decomposition, data, penalty, face, n, rows, root, scale, sharp=sharp
+            )
     if np.all(np.isfinite(found.edf)):
         return found
     hessian = centered.hessian
@@ -289,17 +293,26 @@ def _feature_edf(
         )
         if equilibrated is None:
             equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
-        scaled_parts = (np.ldexp(part, pair) for part in parts)
-        return influence_diagonals(equilibrated, equilibrated.pseudo_inverse(), *scaled_parts, n=n)
+        scaled = tuple(np.ldexp(part, pair) for part in parts)
+        return influence_diagonals(
+            equilibrated,
+            equilibrated.pseudo_inverse(),
+            *scaled,
+            n=n,
+            data_rows=data_rows and (lambda: np.ldexp(data_rows(), shift)),
+            root=lambda: np.ldexp(root(), shift),
+            sharp=sharp,
+        )
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
     )
+    scale = np.sqrt(np.ldexp(np.maximum(np.diag(hessian), 0.0), -exponent))
     if scaled is None:
-        return influence_on_basis(factor(exponent), root(exponent), face, n)
+        return influence_on_basis(factor(exponent), root(exponent), face, scale, n)
     data, penalty = (np.ldexp(part, -exponent) for part in (data, penalty))
     rows, root = partial(factor, exponent), partial(root, exponent)
-    return influence_on_face(scaled, data, penalty, face, n, rows, root)
+    return influence_on_face(scaled, data, penalty, face, n, rows, root, scale, sharp=sharp)
 
 
 def _retained_rank_info(

@@ -9,17 +9,18 @@ These tests check that direct IRLS (including its rescaled fallback) and proxima
 forming dense p-by-p products with ``D`` or ``S``. Unpenalised fits yield whole-number EDF,
 matching ``edf1``, zero rounding and infinite AICc when no row is spare. Penalised fits try
 three readings in order: formed matrices (reading each entry from the smaller of ``D`` and
-``S``), through the penalty (``G = H^+ S``, recording ``edf1`` and keeping unpenalised columns
-at 1 beside high-VIF free columns such as a claimless reference level), and the data rows and
-penalty root when ``edf_needs_rows`` still flags ``found.rounding`` (above ``1e-5`` past 1,000
-data rows, or above ``1e-9`` or within ``found.rounding`` of a whole number up to 1,000 rows).
-Row routes read the slope total and its rounding from generalised singular values so inactive
-penalties keep whole-number totals and tight AICc denominators stay accurate;
-``information_criteria`` treats spare room at or below the carried rounding as zero, while any
-sliver above it keeps a finite AICc. The suite also covers active constraint faces, face
-``edf1`` coordinates, copies solved together, post-fit shape repairs, editor offset refits,
-REML level holds, picklable ``metrics()`` and summary rows on new data, and
-``SparseGroupLasso`` smooth-term tests.
+``S``), through the penalty via ``M = H^+ P'`` (recording ``edf1``, keeping unpenalised
+columns at 1 beside high-VIF free columns such as a claimless reference level, inflating error
+by ``1 / (1 - formed)``, and skipping when ``formed >= 1`` or for copies solved together), and
+the data rows and penalty root when ``edf_needs_rows`` flags ``found.rounding > 1e-5`` on a
+finite total. Row routes estimate their error from their own factors (using
+``RankDecomposition.inflation()`` and full-coordinate column scale on bases) and read the slope
+total from generalised singular values; ``counted_parameters`` re-reads the training rows when
+a fit's own rounding exceeds ``1e-6`` of AICc's spare room, and ``information_criteria`` treats
+spare room at or below the carried rounding as zero. The suite also covers block-solved
+(structured) fits, active constraint faces, face ``edf1`` coordinates, copies solved together,
+post-fit shape repairs, editor offset refits, REML level holds, picklable ``metrics()`` and
+summary rows on new data, and ``SparseGroupLasso`` smooth-term tests.
 """
 
 import copy
@@ -38,15 +39,17 @@ from superglm import (
     LambdaPolicy,
     Numeric,
     Piecewise,
+    PSpline,
     RandomEffect,
     Spline,
     SuperGLM,
 )
 from superglm.distributions import Gaussian
+from superglm.editor.metrics import _compute_metrics
 from superglm.editor.session import EditorSession
 from superglm.inference.information import carry_estimates, counted_parameters
 from superglm.links import IdentityLink
-from superglm.model.state_ops import face_record_at
+from superglm.model.state_ops import face_record_at, slope_total_from_rows
 from superglm.penalties.ridge import Ridge
 from superglm.solvers.centered_system import penalty_factor
 from superglm.solvers.irls_direct import _build_penalty_matrix
@@ -56,6 +59,7 @@ from superglm.solvers.rank import (
     decompose_gram_if_authoritative,
 )
 from superglm.types import GroupSlice
+from tests._exact_reference import rational_gram
 
 U = np.finfo(np.float64).eps / 2
 
@@ -77,16 +81,17 @@ class _RefusesProducts(np.ndarray):
 @pytest.mark.parametrize("on_face", [False, True], ids=["free", "on a face"])
 @pytest.mark.parametrize("exponent", [0, -1030], ids=["ordinary", "inverse overflows"])
 def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_face):
-    """Check that ``_feature_edf`` reads EDF without dense products on ``D`` or ``S``.
+    """Check that ``_feature_edf`` reads EDF and rounding without dense products on ``D`` or ``S``.
 
     The entries are short binary fractions, so scaling by ``2**-1030`` adds no rounding error. At
     ``2**-1030`` the unscaled inverse overflows float64, exercising the rescaled fallback off
     and on an active constraint face. The reference is the scale-1 closed-form influence diagonal
-    within ``64 * U * cond(on_basis)``, with ``edf[0] == 1.0`` off a face and ``edf1 is None``.
+    within ``64 * U * cond(on_basis)``, scale-1 Gram ``rounding`` within ``rel=1e-6``,
+    ``edf[0] == 1.0`` off a face and ``edf1 is None``.
 
     Mutation: replacing ``diagonal_of_product`` with ``@`` in ``influence_diagonals`` raises
-    off a face, and replacing sparse ``basis.T @ part @ basis`` in ``_feature_edf`` with a
-    dense ``face.T @ part @ face`` raises on a face.
+    off a face, replacing sparse ``basis.T @ part @ basis`` in ``_feature_edf`` with dense
+    ``face.T @ part @ face`` raises on a face, and omitting rescaled ``scale`` breaks rounding.
     """
     from superglm.solvers.irls_direct._finalise import _feature_edf
 
@@ -107,7 +112,7 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
         hessian=hessian,
         penalty=scaled_penalty.view(_RefusesProducts),
     )
-    edf, edf1, *_ = _feature_edf(
+    edf, edf1, _, rounding = _feature_edf(
         centered, decomposition, lambda scale: pytest.fail("the Gram decides"), face, inverse, n=3
     )
 
@@ -116,8 +121,51 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
     exact = np.diag(basis @ np.linalg.solve(on_basis, basis.T @ data))
     # an inverse's forward error, kappa u, on entries of order one
     np.testing.assert_allclose(edf, exact, rtol=0, atol=64 * U * np.linalg.cond(on_basis))
+    solved = decompose_gram(on_basis)
+    ordinary = solved.rounding(np.diag(solved.pseudo_inverse()), 3)
+    assert rounding == pytest.approx(ordinary, rel=1e-6, abs=0)
     assert on_face or edf[0] == 1.0  # unpenalised column reads 1 from S with no rounding
     assert edf1 is None
+
+
+@pytest.mark.parametrize(
+    ("gap", "share", "exponent"),
+    [(1e-4, 0.1, -503), (1e-7, 1.0, -490)],
+    ids=["through the penalty", "from the rows"],
+)
+def test_an_overflowing_inverse_beside_a_near_copy_keeps_its_edf(gap, share, exponent):
+    """Check that ``_feature_edf`` keeps accurate EDF when rescaling an overflowing inverse.
+
+    Builds a three-column triangular factor from a 50-by-3 orthonormal matrix with a near-copy
+    (gap ``1e-4`` or ``1e-7``) and diagonal penalty root, scaled by ``2**-503`` or ``2**-490``
+    so ``pseudo_inverse()`` overflows and triggers the off-face rescaled fallback at ``n = 2000``
+    through the penalty and from the rows. The reference is ``_exact_total`` at scale 1, with
+    ``edf1`` populated and ``abs(total - exact) <= rounding < 1e-5``.
+
+    Mutation: leaving ``data_rows`` out of the rescaled fallback in ``_feature_edf``, or passing
+    ``root`` unscaled, fails its case.
+    """
+    from superglm.solvers.irls_direct._finalise import _feature_edf
+
+    rows = np.linalg.qr(np.random.default_rng(0).normal(size=(50, 3)))[0]
+    rows[:, 1] = rows[:, 0] + gap * rows[:, 1]
+    rows = np.linalg.qr(rows, mode="r")
+    root = np.diag([0.0, share * gap, 2.0])
+    exact = _exact_total(rows, root)
+    rows, root = np.ldexp(rows, exponent), np.ldexp(root, exponent)
+    data, penalty = rows.T @ rows, root.T @ root
+    centered = SimpleNamespace(
+        data_gram=data, penalty=penalty, hessian=data + penalty, penalty_rows=lambda: root
+    )
+    solved = decompose_factor(np.vstack((rows, root)))
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        inverse = solved.pseudo_inverse()
+    assert not np.all(np.isfinite(inverse))
+
+    stacked = np.vstack((rows, root))
+    read = _feature_edf(centered, solved, lambda _: stacked, None, inverse, lambda: rows, n=2000)
+    assert read.edf1 is not None
+    assert abs(read.total - exact) <= read.rounding < 1e-5
 
 
 def test_coordinate_descent_reads_the_edf_without_the_full_product(monkeypatch):
@@ -229,8 +277,8 @@ def test_a_fit_with_no_row_to_spare_has_an_infinite_aicc(book):
     a Gaussian fit with a copied column under a ``Ridge`` selection penalty, a Gaussian fit
     with a binding increasing shape rule beside a ``1e-6`` near-copy, and a Gamma fit with a
     binding relativity cap. The reference is ``1 + slopes`` for ``effective_df``, ``slopes``
-    for summed ``feature_edf`` (within ``1e-5``), and ``inf`` for ``aicc`` on more than ten
-    matching seeds.
+    for summed ``feature_edf`` (within ``1e-5``), ``inf`` for ``aicc``, and ``edf_rounding == 0``
+    only on the two unpenalised binding-face books, across more than ten matching seeds.
 
     Mutation: omitting the lazy row factors in ``solvers/pirls.py`` fails the ridge copy case,
     and reading face EDF from ``Z (Z' D Z)^+ Z' D`` instead of ``influence_on_face`` fails the
@@ -254,6 +302,7 @@ def test_a_fit_with_no_row_to_spare_has_an_infinite_aicc(book):
         assert model.result.effective_df == pytest.approx(1 + slopes, abs=1e-5)
         assert model.metrics(X, y).aicc == np.inf
         assert np.sum(record.feature_edf) == pytest.approx(slopes, abs=1e-5)
+        assert book is _copy_under_a_ridge or model.result.edf_rounding == 0.0
     assert fits > 10
 
 
@@ -297,11 +346,12 @@ def test_a_penalty_that_changes_nothing_leaves_a_whole_number_of_parameters(book
     that shrinks no retained direction: a fixed random effect copied by an unpenalised
     indicator beside a binding increasing piecewise line, a smoothed spline held flat by an
     increasing rule, and a ridge-penalised copy beside a two-value spline. The reference is
-    ``effective_df == 3.0`` (intercept plus two slopes, leaving ``n - df - 1 = 0``) and
-    ``aicc == inf``.
+    ``3.0`` for ``effective_df`` within ``1e-5``, ``4.0`` for ``aic_df`` within ``1e-12``
+    (intercept, two slopes and dispersion) and ``inf`` for ``aicc``.
 
     Mutation: setting ``Influence.total`` to ``sum(edf)`` in ``_influence_from_rows`` or
-    ``influence_on_basis`` fails this test.
+    ``influence_on_basis``, or skipping ``slope_total_from_rows`` in ``counted_parameters``,
+    fails this test.
     """
     fits = 0
     for seed in range(20):
@@ -313,7 +363,8 @@ def test_a_penalty_that_changes_nothing_leaves_a_whole_number_of_parameters(book
         if free and (record.face is None or record.face_augmented.rank != free):
             continue
         fits += 1
-        assert fitted.result.effective_df == 3.0
+        assert fitted.result.effective_df == pytest.approx(3.0, abs=1e-5)
+        assert fitted.metrics(X, y).aic_df == pytest.approx(4.0, abs=1e-12)
         assert fitted.metrics(X, y).aicc == np.inf
     assert fits > 5
 
@@ -331,7 +382,7 @@ def test_a_total_carries_the_rounding_of_its_own_sum(from_rows):
     ``Fraction``, within ``Fraction(rounding)``.
 
     Mutation: leaving out ``2 * np.spacing(total)`` in ``_shared_total``, or the ``1.0`` term
-    in ``RankDecomposition.rounding``, fails its case.
+    in ``solve_rounding``, fails its case.
     """
     from superglm.solvers.rank import _influence_from_rows, influence_diagonals
 
@@ -344,9 +395,7 @@ def test_a_total_carries_the_rounding_of_its_own_sum(from_rows):
         inverse = solved.pseudo_inverse()
         if from_rows:
             free = np.zeros(40, dtype=bool)
-            read = _influence_from_rows(
-                rows, root, free, ~free, solved.growth(40) * solved.rounding(np.diag(inverse), 40)
-            )
+            read = _influence_from_rows(rows, root, free, ~free, solved.growth(40))
             total, rounding = read.total, read.rounding
         else:
             total = influence_diagonals(solved, inverse, data, penalty, 40).total
@@ -398,12 +447,12 @@ def test_a_refit_around_a_half_counted_term_keeps_an_infinite_aicc(held):
     fixed-penalty random effects counting 0.5 each, where ``g`` copies the heavy part of ``v``
     (scale 1,000 to 9,000) so its share carries Gram rounding near ``1e-12``. Holding either
     ``w`` (error in the refit) or ``g`` (error in the source) in the editor offset leaves
-    ``8 - 7 - 1 = 0`` spare rows. The reference is ``7.0`` for ``aic_df`` within ``1e-10``,
+    ``8 - 7 - 1 = 0`` spare rows. The reference is ``7.0`` for ``aic_df`` within ``1e-5``,
     ``+inf`` for ``aicc``, and unchanged ``counted_parameters(...).rounding`` after a shallow
     revision via ``carry_estimates``.
 
-    Mutation: switching small fits to rows only when ``total`` sits near a whole number fails
-    the first case; omitting source rounding in ``carry_estimates`` fails the second.
+    Mutation: comparing spare room with 0 in ``information_criteria`` fails the first case;
+    omitting source rounding in ``carry_estimates`` fails the second.
     """
     signs = np.array([[(-1.0) ** bin(i & j).count("1") for j in range(8)] for i in range(8)])
     fixed = LambdaPolicy.fixed
@@ -424,7 +473,7 @@ def test_a_refit_around_a_half_counted_term_keeps_an_infinite_aicc(held):
         session = EditorSession.from_model(source, terms=[held])
         refit = session.refit_with_edited_offset(terms=[held], X=X, y=y)
         metrics = refit.metrics(X, y)
-        assert metrics.aic_df == pytest.approx(7.0, abs=1e-10)
+        assert metrics.aic_df == pytest.approx(7.0, abs=1e-5)
         assert np.isposinf(metrics.aicc)
         # a revision of the refit still holds the term
         revision = copy.copy(refit)
@@ -434,22 +483,22 @@ def test_a_refit_around_a_half_counted_term_keeps_an_infinite_aicc(held):
 
 @pytest.mark.parametrize(
     ("rows", "weight", "scale", "both"),
-    [(64, 16.0, 100.0, False), (64, 16.0, 100.0, True), (1500, 1.0, 1.0, False)],
-    ids=["no spare row", "a sliver", "no spare row, a large fit"],
+    [(64, 16.0, 100.0, False), (64, 16.0, 100.0, True)]
+    + [(1500, 1.0, 1.0, False), (1500, 1.0, 10.0, True)],
+    ids=["no spare row", "a sliver", "no spare row, a large fit", "a sliver, a large fit"],
 )
 def test_an_aicc_on_four_new_rows_reads_what_the_fit_can_resolve(rows, weight, scale, both):
-    """Check that AICc on four new rows resolves small-fit slivers and keeps zero spare infinite.
+    """Check that AICc on four new rows resolves slivers and keeps zero spare room infinite.
 
     Across 20 seeds each, fits a Gaussian model with frequency weights on ``month`` and
     ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)`` on ``quarter`` alone (slope EDF 1,
     leaving no spare row on four unit-weight new rows) or on both columns (leaving spare room
-    ``1 / (1 + 10 * ss)``). The 64-row cases use frequency weight 16 and month scale 100 and
-    read their training rows; the 1,500-row case uses unit weight and month scale 1 and stays
-    on the Gram, where the total misses 1 by rounding and carried rounding makes AICc infinite.
-    The reference is ``+inf`` for ``aicc`` when only ``quarter`` is penalised, and the
-    closed-form AICc from ``spare = 1 / (1 + 10 * ss)`` within ``rel=1e-2`` when both are.
+    ``1 / (1 + 10 * ss)``), at 64 rows (weight 16, month scale 100) and 1,500 rows (unit weight,
+    month scale 1 when only ``quarter`` is penalised and 10 when both are). The reference is
+    ``+inf`` for ``aicc`` when only ``quarter`` is penalised, and the closed-form AICc from
+    ``spare = 1 / (1 + 10 * ss)`` within ``rel=1e-2`` when both are.
 
-    Mutation: comparing spare room with 0 in ``information_criteria`` fails the 1,500-row case.
+    Mutation: comparing spare room with 0 in ``information_criteria`` fails the zero-spare cases.
     """
     for seed in range(20):
         rng = np.random.default_rng(seed)
@@ -490,11 +539,11 @@ def test_a_wide_fit_keeps_the_edf_of_a_scaled_copy():
     Across three seeds, a 1,200-row Gaussian fit pairs 200 ``zone`` levels with ``amount``
     (scale 4,000 in four rows) and ``triple = 3 * amount`` under ``Ridge(lambda1=1.0)`` on
     ``triple`` alone. Bare ``eps`` times the variance-inflation sum sits below ``1e-5``, so
-    ``RankDecomposition.growth`` is what sends the fit to its rows. The reference is ``201.0``
-    for ``effective_df`` within ``1e-9``.
+    ``_growth`` is what sends the fit to its rows. The reference is ``201.0`` for
+    ``effective_df`` within ``1e-9``.
 
-    Mutation: omitting ``RankDecomposition.growth`` from ``RankDecomposition.rounding`` keeps
-    the fit on the Gram route and fails this test.
+    Mutation: omitting ``_growth`` from ``solve_rounding`` keeps the fit on the Gram route and
+    fails this test.
     """
     for seed in range(3):
         rng = np.random.default_rng(seed)
@@ -515,8 +564,8 @@ def test_the_total_edf_carries_at_least_its_own_error(monkeypatch):
     where ``amount`` is non-zero in four rows (EDF 401). The reference is zero row reads and
     ``abs(effective_df - whole) <= edf_rounding < 1e-5`` on both books.
 
-    Mutation: leaving ``n`` out of ``RankDecomposition.growth`` fails this test (leaving out
-    only ``2 * rank`` does not).
+    Mutation: leaving ``n`` out of ``_growth`` fails this test (leaving out only ``2 * rank``
+    does not).
     """
     monkeypatch.setattr(
         "superglm.solvers.rank._influence_from_rows",
@@ -544,7 +593,8 @@ def test_a_smoothed_total_carries_its_error_through_a_repair(rule_in_the_fit, ne
     spline, with and without a binding fit-time ``Piecewise`` rule and a ``1e-6`` near-copy
     (exercising both the Gram and row routes). The reference is ``0 < result.edf_rounding < 1e-6``
     before and after ``apply_shape_postfit`` (while predictions move), a kept rank record only
-    when the fit-time rule is present, and ``record.edf_rounding == result.edf_rounding``.
+    when the fit-time rule is present, ``record.edf_rounding == result.edf_rounding`` and
+    ``1 + record.slope_edf == result.effective_df``.
 
     Mutation: dropping ``edf_rounding`` in ``influence_on_basis``,
     ``_refresh_repaired_geometry`` or the kept-record branch of ``_free_inference_info`` fails
@@ -564,6 +614,7 @@ def test_a_smoothed_total_carries_its_error_through_a_repair(rule_in_the_fit, ne
     record = model.result.rank_info
     assert (record is not None) == rule_in_the_fit
     assert record is None or record.edf_rounding == model.result.edf_rounding
+    assert record is None or 1.0 + record.slope_edf == model.result.effective_df
 
 
 @pytest.mark.parametrize("on_face", [False, True], ids=["free", "on a face"])
@@ -575,15 +626,14 @@ def test_an_edf_read_through_the_penalty_is_exact_beside_free_copies(on_face):
     ``diag(0, 0, 1, 4)``; the face case embeds them in five coordinates with coordinate 0 held
     at 0 and the penalised pair rotated by a 2-by-2 orthogonal matrix. Evaluated at ``n = 2000``
     without row factors, first-pass VIF rounding exceeds ``1e-5``, sending both
-    ``influence_diagonals`` and ``influence_on_face`` through ``G = H^+ S``. The reference is
-    ``1.0`` on each free copy (and ``0.0`` on the held coordinate on a face) alongside
-    ``diag(F)`` and ``diag(2F - F^2)`` from the isolated 2-by-2 solve on the penalised pair
-    (rotated on a face), matching ``edf``, ``edf1`` and ``total`` within ``atol=1e-10`` with
-    ``rounding < 1e-9``.
+    ``influence_diagonals`` and ``influence_on_face`` through ``_influence_through_penalty``.
+    The reference is ``1.0`` on each free copy (and ``0.0`` on the held coordinate on a face)
+    alongside ``diag(F)`` and ``diag(2F - F^2)`` from the isolated 2-by-2 solve on the penalised
+    pair (rotated on a face), matching ``edf``, ``edf1`` and ``total`` within ``atol=1e-10``
+    with ``rounding < 1e-9``.
 
-    Mutation: leaving ``edf1`` as ``None`` in ``influence_diagonals`` (so ``edf1`` is formed
-    from ``H^+ D``), or swapping ``lost.T`` for ``lost`` in ``influence_on_face``, fails this
-    test.
+    Mutation: skipping ``_influence_through_penalty`` in ``influence_diagonals`` or
+    ``influence_on_face``, or leaving ``edf1`` as ``None``, fails this test.
     """
     from superglm.solvers.rank import influence_diagonals, influence_on_face
 
@@ -606,14 +656,112 @@ def test_an_edf_read_through_the_penalty_is_exact_beside_free_copies(on_face):
             np.r_[0.0, 1.0, 1.0, np.diag(influence)],
             np.r_[0.0, 1.0, 1.0, np.diag(2.0 * influence - influence @ influence)],
         )
-        read = influence_on_face(solved, data, penalty, face, 2000, None, None)
+        on_face = root @ np.linalg.pinv(face)
+        read = influence_on_face(
+            solved, data, penalty, face, 2000, None, lambda: on_face, np.ones(5)
+        )
     else:
-        read = influence_diagonals(solved, solved.pseudo_inverse(), data, penalty, 2000)
+        inverse = solved.pseudo_inverse()
+        read = influence_diagonals(solved, inverse, data, penalty, 2000, None, lambda: root)
     assert solved.rounding(np.diag(solved.pseudo_inverse()), 2000) > 1e-5
     np.testing.assert_allclose(read.edf, exact[0], atol=1e-10)
     np.testing.assert_allclose(read.edf1, exact[1], atol=1e-10)
     assert abs(read.total - np.sum(exact[0])) <= 1e-10
     assert read.rounding < 1e-9
+
+
+def _exact_total(rows, root):
+    """Return ``tr((R'R + P'P)^-1 R'R)`` in exact rational arithmetic via Gauss-Jordan."""
+    exact = [[[Fraction(float(value)) for value in row] for row in part] for part in (rows, root)]
+    data, penalty = (rational_gram(part, [Fraction(1)] * len(part)) for part in exact)
+    size = len(data)
+    table = [[a + b for a, b in zip(*pair, strict=True)] for pair in zip(data, penalty)]
+    table = [[*left, *right] for left, right in zip(table, data, strict=True)]
+    for i in range(size):
+        table[i] = [value / table[i][i] for value in table[i]]
+        for k in range(size):
+            if k != i:
+                lead = table[k][i]
+                table[k] = [a - lead * b for a, b in zip(table[k], table[i], strict=True)]
+    return float(sum(table[i][size + i] for i in range(size)))
+
+
+def test_an_edf_read_through_a_coupled_penalty_carries_its_error():
+    """Check that reading EDF through a coupled penalty carries an error covering its total.
+
+    Across 20 seeds, builds a six-column design from a 50-by-6 orthonormal basis where a
+    difference penalty couples five columns while sparing their sum, and that sum nearly copies
+    a free column (gap ``1e-3``). Evaluated at ``n = 2000`` without row factors so
+    ``influence_diagonals`` reads through ``_influence_through_penalty``, the reference is
+    ``_exact_total(rows, root)`` with ``edf1`` populated and
+    ``abs(total - exact) <= rounding < 1e-5``.
+
+    Mutation: forming ``H^+ P'`` as ``pseudo_inverse() @ root.T`` instead of ``solve(root.T)``
+    in ``_influence_through_penalty`` fails this test.
+    """
+    from superglm.solvers.rank import influence_diagonals
+
+    for seed in range(20):
+        # five overlapping columns beside a free near-copy of their sum, which the penalty spares
+        basis = np.linalg.qr(np.random.default_rng(seed).normal(size=(50, 6)))[0]
+        spared = basis[:, :1] + 1e-3 * basis[:, 5:]
+        steps = basis[:, 1:5] @ np.diff(np.eye(5), axis=0)
+        rows = np.linalg.qr(np.hstack((basis[:, :1], 0.2 * spared - steps)), mode="r")
+        root = 30.0 * np.hstack((np.zeros((4, 1)), np.diff(np.eye(5), axis=0)))
+        data, penalty = rows.T @ rows, root.T @ root
+        solved = decompose_gram(data + penalty)
+        inverse = solved.pseudo_inverse()
+        read = influence_diagonals(solved, inverse, data, penalty, 2000, None, lambda: root)
+        assert read.edf1 is not None  # read through the penalty
+        assert abs(read.total - _exact_total(rows, root)) <= read.rounding < 1e-5
+
+
+def test_an_error_estimate_grows_as_the_matrix_loses_its_last_digits():
+    """Check that through-the-penalty rounding inflates by ``1 / (1 - formed)``.
+
+    Evaluates ``_influence_through_penalty`` on a six-row, three-column penalised Gram at
+    ``formed`` in ``(0.0, 0.5, 0.9)``. The reference is rounding ratios ``[2.0, 10.0]`` against
+    the ``formed = 0.0`` baseline.
+
+    Mutation: dropping the ``1 / (1 - formed)`` factor in ``_influence_through_penalty`` fails
+    this test.
+    """
+    from superglm.solvers.rank import _influence_through_penalty
+
+    rows, root = np.random.default_rng(0).normal(size=(6, 3)), np.diag([1.0, 2.0, 3.0])
+    solved, whole = decompose_gram(rows.T @ rows + root.T @ root), np.ones(3)
+    sure, half, tenth = (
+        _influence_through_penalty(solved, root, whole, 6, formed).rounding
+        for formed in (0.0, 0.5, 0.9)
+    )
+    assert [half / sure, tenth / sure] == pytest.approx([2.0, 10.0])
+
+
+@pytest.mark.parametrize("on_basis", [False, True], ids=["in one block", "on a basis"])
+def test_an_error_read_from_the_rows_grows_with_their_number(on_basis):
+    """Check that row-route rounding estimates scale linearly with the row count ``n``.
+
+    Evaluates ``_influence_from_rows`` and ``influence_on_basis`` on a six-row, three-column
+    penalised factor at ``n = 10**6`` and ``n = 10**9`` (where the growth term dominates the
+    spacing of the total). The reference is ``rounding(10**9) / rounding(10**6) == 1000`` within
+    ``rel=1e-2``.
+
+    Mutation: leaving ``growth`` out of ``_influence_from_rows`` or ``influence_on_basis`` fails
+    its case.
+    """
+    from superglm.solvers.rank import _growth, _influence_from_rows, influence_on_basis
+
+    rows, root = np.random.default_rng(0).normal(size=(6, 3)), np.diag([1.0, 2.0, 3.0])
+    scale = np.linalg.norm(np.vstack((rows, root)), axis=0)
+
+    def rounding(n):
+        if on_basis:
+            return influence_on_basis(rows, root, np.eye(3), scale, n).rounding
+        free = np.zeros(3, dtype=bool)
+        return _influence_from_rows(rows, root, free, ~free, _growth(3, n)).rounding
+
+    # past the spacing of the total, a thousand times the rows carry a thousand times the error
+    assert rounding(10**9) / rounding(10**6) == pytest.approx(1e3, rel=1e-2)
 
 
 def test_a_reference_level_without_claims_does_not_send_a_fit_to_its_rows(monkeypatch):
@@ -623,8 +771,8 @@ def test_a_reference_level_without_claims_does_not_send_a_fit_to_its_rows(monkey
     so its near-zero working weight makes the other zones look like copies of the intercept)
     with a smoothed ``Spline(n_knots=6)`` (``spline_penalty=1.0``), with
     ``_influence_from_rows`` patched to fail. Because the zones carry no penalty, reading
-    through ``G = H^+ S`` keeps their EDF at 1 and leaves the spline to set the rounding. The
-    reference is zero row reads, first-pass VIF rounding
+    through ``_influence_through_penalty`` (``M = H^+ P'``) keeps their EDF at 1 and leaves the
+    spline to set the rounding. The reference is zero row reads, first-pass VIF rounding
     ``solved.rounding(np.diag(solved.pseudo_inverse()), 1600) > 1e-5``, and carried
     ``edf_rounding < 1e-9``.
 
@@ -651,9 +799,9 @@ def test_half_shares_beside_a_near_copy_leave_no_spare_row():
 
     Across 60 seeds, a five-row Gaussian fit pairs an unpenalised column ``u`` with
     ``a = k * u + small`` (``k`` up to ``3e5``) and ``b``, both under ``Ridge(lambda1=2.0)`` so
-    each counts 0.5 once ``u`` is projected out and the row QR misses ``effective_df = 3`` by
-    up to ``3e-11``, which ``edf_rounding`` covers. The reference is ``3.0`` for
-    ``effective_df`` within ``1e-10`` and ``+inf`` for ``aicc``.
+    each counts 0.5 once ``u`` is projected out and ``n - aic_df - 1`` is zero up to rounding
+    covered by ``edf_rounding``. The reference is ``3.0`` for ``effective_df`` within ``1e-5``
+    and ``+inf`` for ``aicc``.
 
     Mutation: using a fixed ``4 * eps * size`` cut instead of ``counted.rounding`` in
     ``information_criteria`` fails this test.
@@ -669,7 +817,7 @@ def test_half_shares_beside_a_near_copy_leave_no_spare_row():
         terms = {name: Numeric() for name in X}
         model = SuperGLM(family="gaussian", features=terms, penalty=ridge)
         model.fit(X, rng.normal(size=5))
-        assert model.result.effective_df == pytest.approx(3.0, abs=1e-10)
+        assert model.result.effective_df == pytest.approx(3.0, abs=1e-5)
         assert np.isposinf(model.metrics(X, rng.normal(size=5)).aicc)
 
 
@@ -699,51 +847,214 @@ def test_a_sliver_above_the_rounding_the_count_carries_keeps_its_aicc(ridge):
     assert metrics.aicc == pytest.approx(metrics.aic + 24.0 * 2.0**49, rel=1e-9)
 
 
-def test_a_small_fit_reads_its_rows_at_a_smaller_rounding():
-    """Check the row-count, rounding, whole-number and non-finite branches of ``edf_needs_rows``.
+@pytest.mark.parametrize("tiny", [False, True], ids=["whole count", "a sliver"])
+def test_a_fit_solved_in_blocks_carries_its_rounding(monkeypatch, tiny):
+    """Check that block-solved (structured) fits carry EDF rounding and expand small slivers.
 
-    Evaluates ``edf_needs_rows`` across ``n`` in ``(10, 1000, 1001)`` at roundings ``2e-9``,
-    ``1e-13`` and ``1e-4``, at fractional (``5.5``), whole (``5.0``) and ``nan`` totals. The
-    reference is ``True`` at or below 1,000 rows above ``1e-9`` or within ``rounding`` of a
-    whole number, ``True`` above 1,000 rows only above ``1e-5``, and ``False`` when ``total``
-    is not finite (so the caller rescales).
+    Across odd level counts from 33 to 73, a balanced Gaussian ``fit_reml`` with two rows per
+    level fits a ``RandomEffect`` at fixed penalty ``2.0`` (whole ``aic_df``, leaving zero spare
+    room) or ``2**-38`` (tiny positive sliver), verifying ``direct_backend == "structured"``.
+    The reference is ``abs(effective_df + 1 - counted) <= edf_rounding``, ``+inf`` for ``aicc``
+    in the whole-count case, closed-form AICc within ``rel=1e-2`` in the sliver case, and
+    ``slope_total_from_rows`` returning ``None`` once ``_WIDEST_EXPANDED`` sits below ``p``.
 
-    Mutation: raising ``_EDF_ROUNDING_FEW_ROWS``, dropping the whole-number check, moving
-    ``_FEW_ROWS`` off 1,000, or omitting the ``isfinite`` guard in ``edf_needs_rows`` fails.
+    Mutation: recording ``edf_rounding = 0.0`` on structured fits fails the whole-count case;
+    never expanding a small structured fit in ``slope_total_from_rows`` fails the sliver case.
+    """
+    from superglm.model import state_ops
+
+    for levels in range(33, 75, 2):
+        rng = np.random.default_rng(levels)
+        X = pd.DataFrame({"g": rng.permutation(np.repeat(np.arange(levels), 2)).astype(str)})
+        y = rng.normal(size=len(X))
+        # balanced, so each of the levels - 1 slopes counts 2 / (2 + penalty)
+        penalty = 2.0**-38 if tiny else 2.0
+        effect = RandomEffect(lambda_policy=LambdaPolicy.fixed(penalty))
+        model = SuperGLM(family="gaussian", features={"g": effect}).fit_reml(X, y)
+        assert model.result.direct_backend == "structured"
+        counted = 2.0 + (levels - 1) * 2.0 / (2.0 + penalty)
+        assert abs(model.result.effective_df + 1.0 - counted) <= model.result.edf_rounding
+        size = round(counted) + 1
+        metrics = model.metrics(X[:size], y[:size])
+        if not tiny:
+            assert np.isposinf(metrics.aicc)
+            continue
+        spare = (levels - 1) * penalty / (2.0 + penalty)
+        by_hand = metrics.aic + 2.0 * counted * (counted + 1.0) / spare
+        assert metrics.aicc == pytest.approx(by_hand, rel=1e-2)
+        monkeypatch.setattr(state_ops, "_WIDEST_EXPANDED", levels - 1)
+        assert state_ops.slope_total_from_rows(model) is None
+        monkeypatch.undo()
+
+
+def test_a_fit_solved_in_blocks_measures_its_error_as_a_dense_one_does():
+    """Check that a structured nested-block fit computes ``edf_rounding`` as a dense solve does.
+
+    A 400-row Gaussian ``fit_reml`` pairs two fixed-penalty ``RandomEffect`` terms (60 levels
+    at lambda 50 and 6 levels at lambda 200) on the ``structured`` backend, placing level
+    penalties on the large block and a border penalty on the small one. The reference is
+    ``solve_rounding`` on ``diag((X_c' X_c + S)^-1)`` paired with ``diag(X' X + S)`` from the
+    dense design, matching ``edf_rounding`` within ``rel=1e-6``.
+
+    Mutation: leaving the level penalties or the border penalty out of
+    ``compact_operator_diagonal`` fails this test.
+    """
+    from superglm.solvers.rank import solve_rounding
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"many": rng.integers(0, 60, 400), "few": rng.integers(0, 6, 400)}).astype(str)
+    effects = {"many": 50.0, "few": 200.0}
+    terms = {
+        name: RandomEffect(lambda_policy=LambdaPolicy.fixed(penalty))
+        for name, penalty in effects.items()
+    }
+    model = SuperGLM(family="gaussian", features=terms).fit_reml(X, rng.normal(size=400))
+    assert model.result.direct_backend == "structured"
+    rows = model._dm.toarray()
+    penalty = np.concatenate([np.full(g.size, effects[g.feature_name]) for g in model._groups])
+    centred = rows - rows.mean(axis=0)
+    spread = np.diag(np.linalg.inv(centred.T @ centred + np.diag(penalty)))
+    inflation = float(spread @ (np.sum(rows**2, axis=0) + penalty))
+    expected = solve_rounding(inflation, rows.shape[1], 400)
+    assert model.result.edf_rounding == pytest.approx(expected, rel=1e-6, abs=0)
+
+
+def test_an_error_read_on_vanishing_weights_stays_finite():
+    """Check that a constraint face's EDF error estimate stays finite and unchanged at ``2**-518``.
+
+    Calls ``influence_on_basis`` at ``n = 40`` on a 20-by-3 normal data factor, diagonal
+    quadratic penalty root ``diag(0, 1, 2, 3)``, active constraint face ``eye(4)[:, 1:]`` and
+    full-coordinate ``scale``, scaling every row, the penalty root and ``scale`` by ``2**-518``
+    (where the face's inverse overflows float64). The reference is the same read at scale 1,
+    matching ``total`` within ``rel=1e-12`` and positive finite ``rounding`` within ``rel=1e-6``.
+
+    Mutation: taking the rounding from ``pseudo_inverse()`` instead of
+    ``RankDecomposition.inflation()`` fails this test.
+    """
+    from superglm.solvers.rank import influence_on_basis
+
+    rng = np.random.default_rng(0)
+    rows, root, face = rng.normal(size=(20, 3)), np.diag([0.0, 1.0, 2.0, 3.0]), np.eye(4)[:, 1:]
+    scale = np.r_[0.0, np.linalg.norm(np.vstack((rows, root[:, 1:])), axis=0)]
+
+    def read(exponent):
+        parts = (np.ldexp(part, exponent) for part in (rows, root))
+        return influence_on_basis(*parts, face, np.ldexp(scale, exponent), 40)
+
+    # rows scaled by sqrt(2**-1036): the face's inverse overflows, its EDF does not
+    ordinary, vanishing = read(0), read(-518)
+    assert vanishing.total == pytest.approx(ordinary.total, rel=1e-12)
+    assert 0.0 < vanishing.rounding == pytest.approx(ordinary.rounding, rel=1e-6, abs=0)
+
+
+def test_an_edf_is_read_again_only_above_what_a_summary_shows():
+    """Check that ``edf_needs_rows`` triggers only above ``_EDF_ROUNDING`` on a finite total.
+
+    Evaluates ``edf_needs_rows`` at ``total = 5.0`` across roundings ``1e-13``, ``9e-6`` and
+    ``2e-5``, and at ``(rounding=inf, total=nan)``. The reference is ``[False, False, True]``
+    on the finite totals and ``False`` on the non-finite total.
+
+    Mutation: moving ``_EDF_ROUNDING`` ten times either way, or dropping the ``isfinite`` check
+    in ``edf_needs_rows``, fails this test.
     """
     from superglm.solvers.rank import Influence, edf_needs_rows
 
-    def reads(rounding, total, n):
-        return edf_needs_rows(Influence(np.zeros(1), None, total, rounding), n)
+    def reads(rounding, total):
+        return edf_needs_rows(Influence(np.zeros(1), None, total, rounding))
 
-    assert [reads(2e-9, 5.5, rows) for rows in (10, 1000, 1001)] == [True, True, False]
-    assert [reads(1e-13, 5.0, rows) for rows in (1000, 1001)] == [True, False]
-    assert not reads(1e-13, 5.5, 10)
-    assert reads(1e-4, 5.5, 1001)
-    assert not reads(np.inf, np.nan, 10)
+    assert [reads(rounding, 5.0) for rounding in (1e-13, 9e-6, 2e-5)] == [False, False, True]
+    assert not reads(np.inf, np.nan)
 
 
-def test_an_aicc_with_a_sliver_of_spare_room_is_accurate():
-    """Check that AICc stays accurate when its denominator is a tiny positive sliver.
+def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
+    """Check that ``counted_parameters`` re-reads training rows only when AICc precision needs it.
 
-    Across 20 seeds, a four-row Gaussian fit penalises ``month`` (scale ``1e3``) and
-    ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)``, leaving AICc denominator
-    ``spare = 1 / (1 + 10 * ss)`` near ``1e-9``. The reference is the closed-form AICc
-    computed from ``spare`` within ``rel=1e-4``.
+    Spying on ``slope_total_from_rows``, fits a 1,200-row Gaussian model on ``month`` and
+    ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)``. Checks full-data ``metrics()`` (zero
+    row reads), four-row ``metrics()`` (one row read and closed-form AICc within ``rel=1e-6``),
+    direct ``counted_parameters`` calls at spare rooms ``1e7 * own``, ``1e5 * own`` and
+    ``-1e5 * own`` (``False``, ``True``, ``True``), and a released design (``_dm = None``)
+    falling back to ``effective_df``.
 
-    Mutation: dropping the ``_FEW_ROWS`` tightening in ``edf_needs_rows`` (leaving only the
-    ``1e-5`` cut) fails this test.
+    Mutation: always reading the rows, never reading them, raising ``_AICC_PRECISION`` to
+    ``1e-4``, or omitting the released-design guard in ``slope_total_from_rows`` fails this
+    test.
     """
+    from superglm.inference import information
+
+    asked = []
+
+    def spied(model):
+        asked.append(model)
+        return slope_total_from_rows(model)
+
+    monkeypatch.setattr(information, "slope_total_from_rows", spied)
+    rng = np.random.default_rng(0)
+    month = np.tile(np.arange(1.0, 11.0), 120)
+    X = pd.DataFrame({"month": month, "quarter": 3.0 * month})
+    y = rng.normal(size=1200)
+    terms = {name: Numeric() for name in X}
+    model = SuperGLM(family="gaussian", features=terms, penalty=Ridge(lambda1=1.0)).fit(X, y)
+    new = X.iloc[:4]
+    assert np.isfinite(model.metrics(X, y).aicc) and not asked
+    kept = model.metrics(new, y[:4])
+    spare = 1.0 / (1.0 + 10.0 * np.sum((month - month.mean()) ** 2))
+    by_hand = kept.aic + 2.0 * (3.0 - spare) * (4.0 - spare) / spare
+    assert kept.aicc == pytest.approx(by_hand, rel=1e-6)
+    assert len(asked) == 1
+    own, taken = model.result.edf_rounding, counted_parameters(model).aic_df + 1.0
+    for spare, again in ((1e7 * own, False), (1e5 * own, True), (-1e5 * own, True)):
+        asked.clear()
+        counted_parameters(model, taken + spare)
+        assert bool(asked) == again
+    asked.clear()
+    # without its design the model keeps the total the fit read
+    model._dm = None
+    assert counted_parameters(model, 4).fit == model.result.effective_df
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("on_face", [False, True], ids=["free", "on a face"])
+def test_an_aicc_with_a_sliver_of_spare_room_is_accurate(on_face):
+    """Check that AICc stays accurate for a tiny positive sliver off and on an active face.
+
+    Across 20 seeds each, a four-row Gaussian fit leaves a tiny positive AICc denominator: off
+    a face via ``Ridge(lambda1=1.0)`` on ``month`` (scale ``1e3``) and ``quarter = 3 * month``
+    (``spare = 1 / (1 + 10 * ss)``), and on a binding face via a balanced two-level
+    ``RandomEffect`` at tiny fixed penalty beside a ``Piecewise`` line held flat by
+    ``Constraint.fit.increasing`` (``spare = tiny / (2 + tiny)``). The reference is the
+    closed-form AICc within ``rel=1e-4`` across ``metrics()``, ``summary()`` and the editor's
+    ``_compute_metrics``.
+
+    Mutation: ignoring ``sharp`` off or on a face, or calling ``counted_parameters`` without
+    ``size`` in ``metrics()``, ``summary()`` or the editor, fails this test.
+    """
+    ridge, rise = Ridge(lambda1=1.0), Constraint.fit.increasing
     for seed in range(20):
-        month = 1000.0 * np.random.default_rng(seed).permutation(20)[:4]
-        X = pd.DataFrame({"month": month, "quarter": 3.0 * month})
-        terms = {name: Numeric() for name in X}
-        model = SuperGLM(family="gaussian", features=terms, penalty=Ridge(lambda1=1.0))
-        metrics = model.fit(X, np.array([0.3, -0.1, 0.4, 0.2])).metrics(X, [0.3, -0.1, 0.4, 0.2])
-        spare = 1.0 / (1.0 + 10.0 * np.sum((month - month.mean()) ** 2))
+        order = np.random.default_rng(seed).permutation(20)[:4]
+        y = np.array([0.3, -0.1, 0.4, 0.2])
+        if on_face:  # the rule holds the line flat, so the random effect alone counts
+            X = pd.DataFrame({"g": np.where(np.argsort(order) % 2, "A", "B"), "x": np.arange(4.0)})
+            tiny = 1e-8 * (1.0 + order[0])
+            line = Piecewise([1.0], lower=0.0, upper=3.0, base=0.0, constraint=rise)
+            terms = {"g": RandomEffect(lambda_policy=LambdaPolicy.fixed(tiny)), "x": line}
+            y = y - 5.0 * X["x"].to_numpy()
+            model = SuperGLM(family="gaussian", features=terms).fit_reml(X, y)
+            spare = tiny / (2.0 + tiny)
+        else:
+            month = 1000.0 * order
+            X = pd.DataFrame({"month": month, "quarter": 3.0 * month})
+            terms = {name: Numeric() for name in X}
+            model = SuperGLM(family="gaussian", features=terms, penalty=ridge).fit(X, y)
+            spare = 1.0 / (1.0 + 10.0 * np.sum((month - month.mean()) ** 2))
+        assert (model.result.rank_info.face is not None) == on_face
+        metrics = model.metrics(X, y)
         counted = 3.0 - spare
         by_hand = metrics.aic + 2.0 * counted * (counted + 1.0) / spare
         assert metrics.aicc == pytest.approx(by_hand, rel=1e-4)
+        assert model.summary()._info["aicc"] == pytest.approx(by_hand, rel=1e-4)
+        in_editor = _compute_metrics(model, X, y, np.ones(4), None)
+        assert in_editor["aicc"] == pytest.approx(by_hand, rel=1e-4)
 
 
 def test_near_copies_are_seen_where_a_condition_estimate_misses_them():
@@ -831,6 +1142,35 @@ def test_a_penalised_near_copy_keeps_its_edf():
         assert edf1 == pytest.approx(1.0 + 2.0 * share - share**2, abs=1e-7)
 
 
+def test_a_large_amount_beside_its_own_multiple_counts_once():
+    """Check that a heavy repeated column beside its penalised multiple skips straight to rows.
+
+    Across six seeds, builds two 50,000-row books where ``insured`` is ``2.5e7`` on nine in ten
+    rows and a scaled multiple on the rest, paired with ``yearly = 12 * insured`` under
+    ``Ridge(lambda1=0.1)`` on ``yearly`` alone so first-pass rounding exceeds 1. The reference
+    is ``effective_df == 2.0`` within ``1e-5`` covered by ``edf_rounding``, and held-out summed
+    ``edf`` and ``edf1`` equal to ``1.0`` within ``1e-5``.
+
+    Mutation: reading through ``_influence_through_penalty`` where ``formed >= 1`` fails this
+    test.
+    """
+    for seed in range(6):
+        rng = np.random.default_rng([86, seed])
+        books = []
+        for _ in range(2):
+            usual = rng.random(50_000) < 0.9
+            insured = 2.5e7 * np.where(usual, 1.0, rng.choice([0.4, 2.0, 4.0], 50_000))
+            X = pd.DataFrame({"insured": insured, "yearly": 12.0 * insured})
+            books.append((X, rng.normal(size=50_000)))
+        ridge, terms = Ridge(lambda1=0.1, features=["yearly"]), {name: Numeric() for name in X}
+        model = SuperGLM(family="gaussian", features=terms, penalty=ridge).fit(*books[0])
+        result = model.result
+        assert result.effective_df == pytest.approx(2.0, abs=1e-5)
+        assert abs(result.effective_df - 2.0) <= result.edf_rounding
+        edf, edf1 = model.metrics(*books[1])._influence_edf
+        assert [np.sum(edf), np.sum(edf1)] == pytest.approx([1.0, 1.0], abs=1e-5)
+
+
 def test_two_copies_under_a_ridge_share_one_coefficient():
     """Check that two linear copies both under a ``Ridge`` selection penalty keep accurate EDF.
 
@@ -862,8 +1202,8 @@ def test_copies_solved_together_under_a_penalty_count_once():
     Across 20 seeds, a 64-row Gaussian fit pairs three proportional columns (``a``, ``2 * a``
     and ``3 * a``) with ``Ridge(lambda1=1.0)`` on the third only, hitting spectral solves that
     share the effect across columns on more than five seeds. The reference is ``2.0`` for
-    ``effective_df`` (intercept plus one slope) and ``1.0`` for summed ``edf1``, both within
-    ``1e-9``.
+    ``effective_df`` within ``1e-9`` (intercept plus one slope) and ``1.0`` for summed ``edf1``
+    within ``1e-7``.
 
     Mutation: keeping copies solved together on the Gram route in ``influence_diagonals``
     (skipping ``influence_on_basis``) fails this test.
@@ -884,17 +1224,145 @@ def test_copies_solved_together_under_a_penalty_count_once():
     assert shared > 5
 
 
-def _least_squares_shares(model, rows, weights):
+def test_metrics_on_other_rows_share_a_near_copy_with_its_random_effect():
+    """Check that ``ModelMetrics`` re-reads rows when evaluating a near-copy random effect.
+
+    Across twelve seeds, an eight-row Gaussian ``fit_reml`` from orthogonal sign columns pairs
+    numeric ``v = heavy * one + two`` (``heavy`` in ``1e6`` to ``9e6``) and ``c`` with a
+    two-level ``RandomEffect`` copying ``one`` at fixed lambda ``4 / (1 + heavy**2)`` so it
+    counts 0.5. Evaluated on reversed rows via ``metrics()``, the reference is ``2.5`` for
+    summed ``edf`` in ``_influence_edf`` within ``1e-5``.
+
+    Mutation: leaving the lazy data rows out of ``ModelMetrics._reformed_covariance`` fails
+    this test.
+    """
+    signs = np.array([[(-1.0) ** bin(i & j).count("1") for j in range(8)] for i in range(8)])
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        heavy = float(rng.integers(1_000_000, 9_000_000))
+        one, two, three, *_ = signs[rng.permutation(8), 1:].T
+        X = pd.DataFrame({"v": heavy * one + two, "g": np.where(one > 0, "A", "B"), "c": three})
+        half = RandomEffect(lambda_policy=LambdaPolicy.fixed(4.0 / (1.0 + heavy**2)))
+        terms = {"v": Numeric(), "c": Numeric(), "g": half}
+        model = SuperGLM(family="gaussian", features=terms).fit_reml(X, rng.normal(size=8))
+        edf, _ = model.metrics(X.iloc[::-1], rng.normal(size=8))._influence_edf
+        assert np.sum(edf) == pytest.approx(2.5, abs=1e-5)
+
+
+def test_free_near_copies_beside_half_shares_carry_their_rounding():
+    """Check that free near-copies coupled to penalised half-shares carry their row rounding.
+
+    Across 20 seeds, an eight-row Gaussian fit from orthogonal sign columns pairs unpenalised
+    ``u`` (scale ``1e5`` to ``9e5``) and near-copy ``v = u + two`` with two other free columns
+    and two columns under ``Ridge(lambda1=8.0)`` counting 0.5 each (``effective_df = 6``,
+    leaving ``8 - 7 - 1 = 0`` spare rows). The reference is
+    ``abs(effective_df - 6.0) <= edf_rounding < 1e-5`` and ``+inf`` for ``aicc``.
+
+    Mutation: leaving the free columns out of ``lost`` in ``_influence_from_rows`` fails this
+    test.
+    """
+    signs = np.array([[(-1.0) ** bin(i & j).count("1") for j in range(8)] for i in range(8)])
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        one, two, three, four, *rest = signs[rng.permutation(8), 1:].T
+        heavy = float(rng.integers(100_000, 900_000)) * one
+        X = pd.DataFrame({"u": heavy, "v": heavy + two, "a": two + three, "b": four})
+        X[["c", "d"]] = np.column_stack(rest[:2])
+        ridge, y = Ridge(lambda1=8.0, features=["a", "b"]), rng.normal(size=8)
+        terms = {name: Numeric() for name in X}
+        model = SuperGLM(family="gaussian", features=terms, penalty=ridge).fit(X, y)
+        assert abs(model.result.effective_df - 6.0) <= model.result.edf_rounding < 1e-5
+        assert np.isposinf(model.metrics(X, y).aicc)
+
+
+@pytest.mark.parametrize("copied", [False, True], ids=["full rank", "a copied column"])
+@pytest.mark.parametrize("decompose", [decompose_gram, decompose_factor])
+def test_variance_inflation_matches_the_inverse_the_solve_uses(decompose, copied):
+    """Check that ``RankDecomposition.inflation()`` matches the solve's equilibrated inverse.
+
+    Decomposes a 12-by-4 design with column scales ``(1, 1e-3, 50, 2)`` via both
+    ``decompose_gram`` and ``decompose_factor``, full rank and with column 3 copied as
+    ``3 * col 0`` (where representative selection stores a Cholesky triangle alongside
+    ``solution_basis`` and ``retained_values``). The reference is rank deficiency matching
+    ``copied`` and ``diag(pseudo_inverse()) * column_scale**2`` within ``rtol=1e-10``.
+
+    Mutation: reading the spectral basis in ``RankDecomposition.inflation()`` where the solve
+    uses its Cholesky triangle fails this test.
+    """
+    rows = np.random.default_rng(0).normal(size=(12, 4)) * np.array([1.0, 1e-3, 50.0, 2.0])
+    if copied:
+        rows[:, 3] = 3.0 * rows[:, 0]
+    solved = decompose(rows.T @ rows if decompose is decompose_gram else rows)
+    assert (solved.rank < 4) == copied
+    plain = np.diag(solved.pseudo_inverse()) * solved.column_scale**2
+    np.testing.assert_allclose(solved.inflation(), plain, rtol=1e-10)
+
+
+def test_an_unpenalised_face_needs_no_inverse(monkeypatch):
+    """Check that ``influence_on_face`` skips ``pseudo_inverse()`` when no penalty acts.
+
+    Passes a full-rank three-column Gram embedded in four coordinates with zero penalty to
+    ``influence_on_face`` while ``RankDecomposition.pseudo_inverse`` is patched to fail. The
+    reference is ``edf == [0.0, 1.0, 1.0, 1.0]``, ``total == 3.0`` and ``rounding == 0.0``.
+
+    Mutation: dropping the early return for an unpenalised face in ``influence_on_face`` raises.
+    """
+    from superglm.solvers.rank import RankDecomposition, influence_on_face
+
+    face, data = np.eye(4)[:, 1:], np.eye(3) + 0.5
+    solved = decompose_gram(data)
+    monkeypatch.setattr(RankDecomposition, "pseudo_inverse", lambda _: pytest.fail("inverted"))
+    read = influence_on_face(solved, data, np.zeros((3, 3)), face, 10, None, None, np.ones(4))
+    assert (list(read.edf), read.total, read.rounding) == ([0.0, 1.0, 1.0, 1.0], 3.0, 0.0)
+
+
+def test_copies_solved_together_carry_the_rounding_of_their_scale():
+    """Check that copies solved together carry rounding measured on their full-column scale.
+
+    Across 40 seeds, a five-row Gaussian fit pairs proportional unpenalised copies ``a`` (scale
+    around ``3e7``) and ``b = 2 * a`` with ``c = a + half`` and ``d`` under ``Ridge(lambda1=2)``
+    (each counting 0.5, leaving ``effective_df = 3`` and ``5 - 4 - 1 = 0`` spare rows), hitting
+    shared solves on more than five seeds. The reference is
+    ``abs(effective_df - 3.0) <= edf_rounding`` and ``+inf`` for ``aicc``.
+
+    Mutation: measuring basis rounding on each basis column's own length instead of full-column
+    ``scale`` in ``influence_on_basis`` fails this test.
+    """
+    shared = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        order = rng.permutation(5)
+        u = np.array([-1.0, -1.0, 1.0, 1.0, 0.0])[order]
+        half = np.array([1.0, -1.0, 0.0, 0.0, 0.0])[order]
+        other = np.array([0.0, 0.0, 1.0, -1.0, 0.0])[order]
+        heavy = float(rng.integers(28_000_000, 31_000_000)) * u
+        X = pd.DataFrame({"a": heavy, "b": 2.0 * heavy, "c": heavy + half, "d": other})
+        ridge, y = Ridge(lambda1=2.0, features=["c", "d"]), rng.normal(size=5)
+        terms = {name: Numeric() for name in X}
+        model = SuperGLM(family="gaussian", features=terms, penalty=ridge).fit(X, y)
+        solved = model.result.rank_info.augmented
+        if solved.rank == np.count_nonzero(~solved.structural_aliases):
+            continue
+        shared += 1
+        assert abs(model.result.effective_df - 3.0) <= model.result.edf_rounding
+        assert np.isposinf(model.metrics(X, y).aicc)
+    assert shared > 5
+
+
+def _least_squares_shares(model, rows, weights, face=None):
     """Return reference slope EDF and ``edf1`` totals via column-scaled ``lstsq`` on the rows.
 
-    Weights and centres ``rows`` by ``weights``, stacks them on ``penalty_factor(S)`` for
-    ``model``'s smoothing penalty, and returns ``(tr(F), tr(2F - F^2))``.
+    Weights and centres ``rows`` by ``weights``, builds ``penalty_factor(S)`` for ``model``'s
+    smoothing penalty, projects both onto ``face`` when given, and returns
+    ``(tr(F), tr(2F - F^2))``.
     """
     rows = np.sqrt(weights)[:, None] * (rows - np.average(rows, axis=0, weights=weights))
     penalty = _build_penalty_matrix(
         model._dm.group_matrices, model._groups, model.lambda2, rows.shape[1]
     )
     root = penalty_factor(penalty)
+    if face is not None:
+        rows, root = rows @ face, root @ face
     stacked = np.vstack((rows, root))
     size = np.linalg.norm(stacked, axis=0)
     target = np.vstack((rows, np.zeros_like(root))) / size
@@ -908,7 +1376,7 @@ def test_smoothed_splines_on_near_copies_match_a_least_squares_solve_on_the_rows
     Across six seeds, a 150-row Gaussian fit places ``Spline(n_knots=4)`` terms with
     ``spline_penalty=1e-3`` on ``x`` and a ``1e-7`` near-copy. The reference is the column-scaled
     least-squares influence matrix of the centred rows stacked on ``penalty_factor(S)``, matching
-    ``effective_df`` and summed ``edf1`` within ``1e-7``.
+    ``effective_df`` and summed ``edf1`` within ``1e-5``.
 
     Mutation: leaving ``data_rows`` out of the ``_feature_edf`` call in ``_finalise_centred``
     fails this test.
@@ -923,8 +1391,34 @@ def test_smoothed_splines_on_near_copies_match_a_least_squares_solve_on_the_rows
 
         rows = np.column_stack([block.toarray() for block in model._dm.group_matrices])
         edf, edf1 = _least_squares_shares(model, rows, np.ones(150))
-        assert model.result.effective_df == pytest.approx(1.0 + edf, abs=1e-7)
-        assert np.sum(model._fit_inference_info["edf1"]) == pytest.approx(edf1, abs=1e-7)
+        assert model.result.effective_df == pytest.approx(1.0 + edf, abs=1e-5)
+        assert np.sum(model._fit_inference_info["edf1"]) == pytest.approx(edf1, abs=1e-5)
+
+
+def test_a_binding_rule_beside_heavy_rows_keeps_its_edf():
+    """Check that a binding shape rule beside heavy rows keeps accurate face EDF.
+
+    Across twelve seeds, an 80-row Gaussian fit with frequency weights ``1e13`` on ``x < 0.3``
+    and ``1.0`` elsewhere fits an increasing ``PSpline(n_knots=5)`` that binds on the heavy
+    region. The reference is ``1 + edf`` from ``_least_squares_shares`` on the face within
+    ``1e-5``.
+
+    Mutation: measuring the face's first rounding estimate on its own column scale instead of
+    full-coordinate ``scale`` in ``influence_on_face`` fails this test.
+    """
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = np.sort(rng.uniform(size=80))
+        weights = np.where(x < 0.3, 1e13, 1.0)
+        y = np.where(x < 0.3, -x, 6.0 * (x - 0.3)) + 0.05 * rng.normal(size=80)
+        curve = PSpline(n_knots=5, constraint=Constraint.fit.increasing)
+        model = SuperGLM(
+            family="gaussian", weight_semantics="frequency", features={"x": curve}
+        ).fit(pd.DataFrame({"x": x}), y, sample_weight=weights)
+        face = model.result.rank_info.face
+        rows = np.column_stack([block.toarray() for block in model._dm.group_matrices])
+        edf, _ = _least_squares_shares(model, rows, weights, face)
+        assert model.result.effective_df == pytest.approx(1.0 + edf, abs=1e-5)
 
 
 @pytest.mark.parametrize("copied", [False, True], ids=["plain", "with a copied column"])
@@ -973,7 +1467,7 @@ def test_each_edf_is_read_off_the_smaller_of_data_and_penalty(on_face):
     split = decompose_gram(data + penalty)
     if on_face:
         face = np.eye(4)[:, 1:]
-        held, *edf = influence_on_face(split, data, penalty, face, 2000, None, None).edf
+        held, *edf = influence_on_face(split, data, penalty, face, 2000, None, None, np.ones(4)).edf
         assert held == 0.0
     else:
         edf, *_ = influence_diagonals(split, split.pseudo_inverse(), data, penalty, 2000)
@@ -1159,10 +1653,10 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
     ``x`` (0 EDF), an unsmoothed ``Spline(n_knots=2)`` with ``Constraint.postfit.increasing``
     (3 slopes), and in the second case an increasing ``Piecewise`` line on ``v`` (2 slopes)
     that does not bind. After ``apply_shape_postfit``, the reference is a kept rank record only
-    in the second case, ``effective_df == 1 + slopes`` and ``aicc == inf`` on more than five
-    repaired seeds.
+    in the second case, ``effective_df`` within ``1e-5`` of a whole number (and of
+    ``1 + slopes`` when unbound) and ``aicc == inf`` on more than five repaired seeds.
 
-    Mutation: dropping the whole-number check in ``edf_needs_rows``, or omitting the row
+    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters``, or omitting the row
     factors in ``state_ops._legacy_active_state`` or ``state_ops.face_record_at``, fails its
     case.
     """
@@ -1186,11 +1680,12 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
         if np.allclose(model.predict(X), fitted):
             continue
         assert (record is not None) == rule_in_the_fit
-        assert model.result.effective_df % 1.0 == 0.0  # whole where the rule binds, too
+        counted = model.result.effective_df  # whole where the rule binds, too
+        assert counted == pytest.approx(np.rint(counted), abs=1e-5)
         if record and record.face is not None:
             continue
         repaired += 1
-        assert model.result.effective_df == 1 + slopes
+        assert counted == pytest.approx(1 + slopes, abs=1e-5)
         assert model.metrics(X, y).aicc == np.inf
     assert repaired > 5
 
@@ -1205,8 +1700,9 @@ def test_a_refit_around_a_held_term_keeps_an_infinite_aicc():
     and ``10 - 9 - 1 = 0``. The reference is ``9.0`` for ``aic_df`` within ``1e-12`` and
     ``inf`` for ``aicc``.
 
-    Mutation: skipping the ``_FEW_ROWS`` rule in ``edf_needs_rows`` keeps the refit on the Gram
-    route and fails this test.
+    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters`` (or omitting
+    ``size`` in ``ModelMetrics._counted``) keeps the refit on the Gram route and fails this
+    test.
     """
     fixed = LambdaPolicy.fixed(1e-6)
     for seed in range(12):
@@ -1237,10 +1733,10 @@ def test_a_repair_beside_held_levels_keeps_an_infinite_aicc():
     two-level ``RandomEffect`` at fixed lambda 1 copying ``x`` (0 EDF), and an unsmoothed
     ``Spline(n_knots=2)`` carrying ``Constraint.postfit.increasing`` (3 slopes). After
     ``apply_shape_postfit``, ``n - 8 - 1 = 0``, while the free solve counts only 4 slopes. The
-    reference is ``8.0`` for ``effective_df`` and ``inf`` for ``aicc`` on more than five
-    repaired seeds.
+    reference is ``8.0`` for ``effective_df`` within ``1e-5`` and ``inf`` for ``aicc`` on more
+    than five repaired seeds.
 
-    Mutation: dropping the whole-number check in ``edf_needs_rows``, or omitting the row
+    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters``, or omitting the row
     factors in ``state_ops._legacy_active_state``, fails this test.
     """
     repaired, fixed = 0, LambdaPolicy.fixed
@@ -1265,7 +1761,7 @@ def test_a_repair_beside_held_levels_keeps_an_infinite_aicc():
         if np.allclose(model.predict(X), fitted):
             continue
         repaired += 1
-        assert model.result.effective_df == 8.0
+        assert model.result.effective_df == pytest.approx(8.0, abs=1e-5)
         assert model.metrics(X, y).aicc == np.inf
     assert repaired > 5
 
@@ -1317,7 +1813,7 @@ def test_smoothed_near_copies_keep_their_edf_on_new_rows_and_after_a_repair(rule
     repair keeps the rank record and routes through ``state_ops.face_record_at``. The reference
     is ``_least_squares_shares`` on the corresponding rows and working weights, matching
     held-out summed ``edf`` and ``edf1``, and post-repair ``effective_df`` and summed ``edf1``,
-    within ``1e-7``.
+    within ``1e-5`` with ``edf_rounding < 1e-5``.
 
     Mutation: omitting the row factor in ``ModelMetrics._reformed_covariance``,
     ``state_ops._legacy_active_state`` or ``state_ops.face_record_at`` fails its case.
@@ -1339,17 +1835,18 @@ def test_smoothed_near_copies_keep_their_edf_on_new_rows_and_after_a_repair(rule
         held_out = model.fit(train, y[:150]).metrics(new, y[150:])
         rows, weights, *_ = held_out._active_info
         shares = _least_squares_shares(model, rows.toarray(), weights)
-        assert [np.sum(part) for part in held_out._influence_edf] == pytest.approx(shares, abs=1e-7)
+        assert [np.sum(part) for part in held_out._influence_edf] == pytest.approx(shares, abs=1e-5)
 
         fitted = model.predict(train)
         model.apply_shape_postfit(train)
         assert not np.allclose(model.predict(train), fitted)
         assert (model.result.rank_info is not None) == rule_in_the_fit
+        assert model.result.edf_rounding < 1e-5
         rows = np.column_stack([block.toarray() for block in model._dm.group_matrices])
         inference = model._fit_inference_info
         edf, edf1 = _least_squares_shares(model, rows, inference["W"])
-        assert model.result.effective_df == pytest.approx(1.0 + edf, abs=1e-7)
-        assert np.sum(inference["edf1"]) == pytest.approx(edf1, abs=1e-7)
+        assert model.result.effective_df == pytest.approx(1.0 + edf, abs=1e-5)
+        assert np.sum(inference["edf1"]) == pytest.approx(edf1, abs=1e-5)
 
 
 @pytest.mark.pins_behaviour
@@ -1386,13 +1883,12 @@ def test_copies_solved_together_keep_their_coupling_to_the_penalty(monkeypatch):
     ``7e-16`` near-copy under a ``6e-15`` ridge penalty and a ``3e-7`` near-copy under a
     ``1e-13`` one, so all three columns are solved together with no structural aliases. The
     left-out direction still couples to the penalty, so ``F = Z (Z' H Z)^+ Z' D`` needs the full
-    rows ``R`` rather than ``R Z``. The reference is
-    ``diag(Z @ lstsq([R; P] / scale @ Z, [R; 0] / scale))`` within ``1e-8``, with ``rounding``
-    below ``1e-7``.
+    rows ``R`` rather than ``R Z``. The reference is ``diag(F)`` and ``diag(2F - F^2)`` from
+    ``Z @ lstsq([R; P] / scale @ Z, [R; 0] / scale)`` within ``1e-8``, with ``rounding < 1e-7``.
 
     Mutation: omitting ``whole`` when ``influence_diagonals`` calls ``influence_on_basis``
-    drops the off-basis coupling, and returning the through-the-penalty read carries too large a
-    ``rounding``; each fails.
+    drops the off-basis coupling, and routing through ``_influence_through_penalty`` breaks
+    ``edf1`` and ``rounding``; each fails.
     """
     from superglm.solvers.rank import influence_diagonals
 
@@ -1414,7 +1910,46 @@ def test_copies_solved_together_keep_their_coupling_to_the_penalty(monkeypatch):
     target = np.vstack((rows, np.zeros((2, 3)))) / scale
     influence = basis @ np.linalg.lstsq(stacked, target, rcond=None)[0]
     np.testing.assert_allclose(read.edf, np.diag(influence), rtol=0, atol=1e-8)
+    alternative = np.diag(2.0 * influence - influence @ influence)
+    np.testing.assert_allclose(read.edf1, alternative, rtol=0, atol=1e-8)
     assert read.rounding < 1e-7
+
+
+def test_copies_solved_together_are_not_read_through_the_penalty(monkeypatch):
+    """Check that copies solved together skip the through-the-penalty reading.
+
+    With representative selection disabled, across twelve seeds a 15-row rank-2 design pairs a
+    column with near-copies ``1e-8`` and ``1e-6`` apart and a ``1e-14`` ridge on the second,
+    hitting shared solves with ``1e-5 < formed < 1`` on more than five seeds (evaluated at
+    ``n = 30``). The reference is ``diag(2F - F^2)`` from
+    ``Z @ lstsq([R; P] / scale @ Z, [R; 0] / scale)`` within ``atol=1e-6``.
+
+    Mutation: dropping the ``together`` guard before ``_influence_through_penalty`` in
+    ``influence_diagonals`` leaves ``edf1`` off by up to ``1.7e-4`` and fails this test.
+    """
+    from superglm.solvers.rank import influence_diagonals
+
+    monkeypatch.setattr("superglm.solvers.rank._conditioned_representatives", lambda *_, **__: None)
+    root, together = np.array([[0.0, 1e-7, 0.0]]), 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        first, nudge, shift = (rng.normal(size=15) for _ in range(3))
+        rows = np.column_stack((first, first + 1e-8 * nudge, first + 1e-6 * shift))
+        solved = decompose_factor(np.vstack((rows, root)))
+        if solved.rank == np.count_nonzero(~solved.structural_aliases):
+            continue
+        together += 1
+        data, penalty, inverse = rows.T @ rows, root.T @ root, solved.pseudo_inverse()
+        assert 1e-5 < solved.rounding(np.diag(inverse), 30) < 1.0
+        read = influence_diagonals(solved, inverse, data, penalty, 30, lambda: rows, lambda: root)
+
+        basis, scale = solved.equilibrated_basis(), solved.column_scale
+        stacked = np.vstack((rows, root)) / scale @ basis
+        target = np.vstack((rows, np.zeros((1, 3)))) / scale
+        influence = basis @ np.linalg.lstsq(stacked, target, rcond=None)[0]
+        alternative = np.diag(2.0 * influence - influence @ influence)
+        np.testing.assert_allclose(read.edf1, alternative, rtol=0, atol=1e-6)
+    assert together > 5
 
 
 def test_a_binding_rule_reads_each_edf1_in_its_own_coordinates():
