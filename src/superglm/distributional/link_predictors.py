@@ -625,7 +625,7 @@ def held_in_draws(
             "both classes",
         )
     elif hasattr(fitted.family, "predictor_responses") and zero_part:
-        empty = "every training response there is 0, or none is"  # NEON: words of the warning.
+        empty = "every training response there is 0, or none is"
         other = "responses both at 0 and above 0"
     elif hasattr(fitted.family, "predictor_responses"):
         empty, other = (

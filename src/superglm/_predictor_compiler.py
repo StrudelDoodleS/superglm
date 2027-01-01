@@ -528,8 +528,8 @@ class _Build:
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
         seen = [each * at_end for at_end in self.informative]
-        # NEON: An all-positive stretch is also uninformative for a zero-probability predictor; one
-        # that stands by itself declares that end.
+        # An all-positive stretch is also uninformative for a zero-probability predictor; a
+        # standalone zero part already includes that boundary in self.informative.
         if self.parameter in ("zero", "extra_zero") and len(seen) == 1:
             seen.append(each * ((cover > 0.0) & ~self.informative[0]))
         if (offset := self.separation_offset) is not None:
@@ -1268,7 +1268,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
 
     A floor against another model's curves holds them where a flat curve could not follow them.
     The last two elements are the factor's relativity cap when it reaches interactions, or ``None``,
-    and NEON: whether a response of 0 tells the parameter anything.
+    and whether held all-zero ranges leave their rows out of the fit.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
@@ -1276,7 +1276,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
-    # NEON: An ordered factor's curve is a spline too.
+    # Unwrap an OrderedCategorical main effect to its underlying spline basis.
     spline = getattr(spline, "_basis_spline", spline)
     factor = rules_of(build.specs.get(ispec.cat_name))
     caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
@@ -1742,13 +1742,11 @@ def compile_predictor_design(
     cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the
     predictor whose own curves a cap against a fitted model reads, and
     ``rule_link`` names that predictor's link, on which cap, step-limit and
-    anchor values are interpreted (``read_on_link``).  NEON: ``reads_zeros`` is false where a
-    response of 0 tells the predictor nothing (a hurdle's amounts): its curves are held without
-    leaving rows out of the fit.  ``claims`` supplies
-    per-row response counts
-    determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
-    level's curve).  ``group_pricing`` and ``alias_prune`` are as
-    ``build_design_matrix`` documents them; ``ranged_margins`` as
+    anchor values are interpreted (``read_on_link``).  ``reads_zeros=False`` holds a level's
+    curves without dropping all-zero rows from the fit, so a hurdle's ``zero`` predictor still
+    sees them.  ``claims`` supplies per-row response counts determining which ``sz`` levels
+    qualify for a curve of their own (``None`` keeps every level's curve).  ``group_pricing``
+    and ``alias_prune`` are as ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
     ``term_coordinates=True`` holds each main effect that declares its

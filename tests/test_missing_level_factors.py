@@ -249,9 +249,10 @@ def test_only_a_floor_holds_a_level_of_zeros_on_the_cloglog_link(bounds, counted
 
 @pytest.mark.parametrize("link, away", [("logit", (None, 0.6)), ("cloglog", (-0.6, None))])
 def test_a_level_without_a_zero_leaves_a_blanks_average_unless_a_cap_holds_it(link, away):
-    """NEON: In a hurdle's own zero part a level whose counts are all above 0 has no finite estimate,
-    so the blank-row average leaves it out, except under the cap bound that stops it: the lower one
-    on the logit link, the upper one on the cloglog link, which rises as zeros become rarer.
+    """Pin that a never-zero level leaves a hurdle zero-part blank average unless bounded by a cap.
+
+    A relativity cap keeps the level only when it bounds the diverging side (lower on logit,
+    upper on cloglog); without this, an arbitrary solver-stop value enters the blank-row average.
     """
     X, _, _ = book()
     rng, family = np.random.default_rng(3), sg.Hurdle(sg.PoissonLS())
@@ -269,9 +270,10 @@ def test_a_level_without_a_zero_leaves_a_blanks_average_unless_a_cap_holds_it(li
 
 @pytest.mark.pins_behaviour
 def test_a_level_without_a_zero_stays_where_the_mean_counts_the_zeros():
-    """NEON: Pins that ``ZIP()`` keeps a level whose counts are all above 0 in the blank-row average:
-    its overall mean counts the zeros, so large counts settle the level's chance of an extra zero,
-    ``1 - mean / (average count - 1)``.
+    """Pin that default-form ``ZIP()`` keeps a never-zero level in the blank-row average.
+
+    Because ``mean`` counts the zeros, positive counts identify ``extra_zero`` as
+    ``1 - mean / (mean_y - 1)``; without this, a finite level would be wrongly dropped.
     """
     X = pd.DataFrame({"region": ["A"] * 100 + ["B"] * 12 + [None]})
     y = np.array([0, 0, 0, 1, 3] * 20 + [2, 3] * 6, float)

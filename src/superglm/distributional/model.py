@@ -1506,7 +1506,7 @@ def _fit_once(
             boundaries=separation_boundaries,
             classes=class_predictors(family),
         )
-        if family.parameters[-1].role == "zero":  # NEON: its "one" says no response is 0.
+        if family.parameters[-1].role == "zero":  # Scan boundary "one" means no response is 0.
             separation_findings = [
                 replace(f, boundary="above") if f.boundary == "one" else f
                 for f in separation_findings

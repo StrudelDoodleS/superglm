@@ -2524,7 +2524,7 @@ def summary_rows(
         for specs in (predictor.compiled.specs, predictor.compiled.interaction_specs)
         for term, note in left_out_notes(specs, driven=True).items()
     }
-    # NEON: A base level has no row: its curve is the main effect's, so that row tells its range.
+    # A factor's base level has no interaction row; attach its curve note to the main-effect spline.
     for predictor in fitted.compiled_predictors:
         for name, spec in predictor.compiled.interaction_specs.items():
             level = getattr(spec, "_base_level", None)

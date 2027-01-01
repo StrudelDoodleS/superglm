@@ -107,8 +107,9 @@ _LOG_ZERO = {PoissonLS: (1.0,), NegativeBinomialLS: (1.0, 1.0), TweedieLSS: (0.0
 # A uniform threshold switches all rows together for a constant size; per-row thresholds would
 # switch staggered rows and can produce negative size curvature in between.
 _POISSON_SIZE = 2.0**40
-# NEON: Chance of a count above 0 under the base law below which a hurdle reads its tail from the
-# survival function: subtracting from 1 there leaves an error above 2**-33 (about 1e-10).
+# Base-law P(Y > 0) threshold below which a count hurdle evaluates its upper tail from the
+# survival function: subtracting two CDFs near 1 and dividing by P(Y > 0) amplifies float64
+# rounding (u = 2**-53) above u / _RARE = 2**-33 (about 1.2e-10).
 _RARE = 2.0**-20
 _ZERO_LINKS: dict[type, str] = {LogitLink: "logit", ZeroCloglogLink: "cloglog"}
 # Inclusive endpoints allow zero-part probabilities that round to 0 or 1 (e.g. stacked all-zero
@@ -253,12 +254,12 @@ class _ZeroFamily(
         )
 
     def response_boundaries(self, links: Sequence[Link]) -> tuple[tuple[str, ...], ...]:
-        """NEON: Declare each predictor's separation ends.
+        """Return each predictor's response boundaries for separation scanning.
 
         An all-zero level drives the zero-part probability to 1; for hurdles it also leaves every
-        base-law predictor without positive observations, while inflated laws keep the base rules.
-        A zero part that stands by itself (``predictor_responses``) also has the end ``"one"``: a
-        level without a zero drives its probability to 0.
+        base-law predictor without positive rows, while inflated laws keep the base boundaries.
+        A standalone zero part (where ``predictor_responses`` is present) adds ``"one"``, because
+        a level without a zero drives its probability to 0.
         """
         own, ends = links[: self._law.k], ("zero", "one")
         ends = ends if hasattr(self, "predictor_responses") else ends[:1]
@@ -268,10 +269,10 @@ class _ZeroFamily(
 
     @property
     def predictor_responses(self) -> Callable[[NDArray], NDArray[np.float64]]:
-        """NEON: Return the reader of one scan column per predictor: ``y``, and for the zero part ``y > 0``.
+        """Return a scan-column mapper: ``y`` for base predictors, ``y > 0`` for the zero part.
 
-        Absent (``AttributeError``) where the mean counts the zeros or is tied to them: there the
-        amounts can settle a level without a zero.
+        Raises ``AttributeError`` when the first predictor models the overall mean or ties the
+        zero part to it, where positive responses can still identify a level without a zero.
         """
         if self._overall or self._TIE:
             raise AttributeError("predictor_responses")
@@ -664,7 +665,7 @@ class _ZeroFamily(
         return readonly(np.where(y < 0.0, 0.0, below))
 
     def _rare(self, zero: NDArray, kept: NDArray) -> NDArray[np.bool_]:
-        """NEON: Return the rows of a count hurdle whose base law is above 0 with chance under ``_RARE``."""
+        """Return count-hurdle rows where base-law ``P(Y > 0)`` falls below ``_RARE``."""
         return self._law.cut & (1.0 - zero < _RARE * kept)
 
     def cdf_left_limit(self, y, theta: NDArray, weights=None) -> NDArray[np.float64]:
@@ -710,9 +711,10 @@ class _ZeroFamily(
         return readonly(value)
 
     def _far_count(self, p: NDArray, kept: NDArray, base: NDArray) -> NDArray[np.float64]:
-        """NEON: Return the smallest count from 1 with ``P(Y > y) <= 1 - p``, by doubling, then halving.
+        """Return the smallest integer ``y >= 1`` with ``P(Y > y) <= 1 - p``.
 
-        ``NaN`` where it reaches ``2**53``, as the negative binomial's own quantile.
+        Doubles from 1 to bracket ``y`` then bisects using the survival function; returns ``NaN``
+        past ``2**53``, matching ``NegativeBinomialLS.quantile``.
         """
         low, high, count = np.zeros(len(p)), np.full(len(p), np.inf), np.ones(len(p))
         while (apart := (high - low > 1.0) & (low < 2.0**53)).any():

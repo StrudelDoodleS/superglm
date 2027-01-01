@@ -1277,8 +1277,11 @@ def test_a_driven_range_of_a_covariate_with_many_values_is_named():
     ids=["base", "base-and-another", "ordered"],
 )
 def test_a_base_level_the_fit_drives_to_almost_nothing_is_named(levels, ordered):
-    """A's curve is the main effect's: B's rises over the range A falls on, and C's does not
-    where C has no response on it either. NEON: The axis may be an ordered factor's."""
+    """Pin that a driven base-level range is named on both numeric and ordered-factor spline axes.
+
+    Level A shares the main effect's curve, so B rises to compensate while an empty C does not;
+    without this, driven base-level ranges go unnamed on ordered axes or beside empty levels.
+    """
     from superglm import OrderedCategorical
 
     X, y = emptied_book(80, 90, levels)

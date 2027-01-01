@@ -1173,11 +1173,11 @@ def test_a_curved_hurdle_is_mgcvs():
 
 @pytest.mark.parametrize("size", [None, 2.0, 0.25, 1.07], ids=["poisson", "nb", "long", "ratio"])
 def test_a_count_hurdle_keeps_its_upper_tail_at_any_mean(size):
-    """NEON: A count hurdle's distribution function, quantile and draws against 60-digit sums, at
-    base means from 1e-300 to 10. ``ratio`` sets the negative binomial size to 1.07 times the mean.
+    """Pin count-hurdle ``cdf``, ``quantile`` and ``draw`` against 60-digit sums at tiny base means.
 
-    Read by subtraction from 1, a mean of 1e-17 gives ``P(Y <= 1) = 0.3125`` where it is 1, and
-    the 99.9% quantile raises.
+    Covers base means from 1e-300 to 10 (``ratio`` sets NB size to 1.07 times the mean);
+    without survival-based tail evaluation, tiny means miscompute ``cdf`` and make quantiles
+    raise ``ValueError``.
     """
     family, zero = sg.Hurdle(sg.PoissonLS() if size is None else sg.NegativeBinomialLS()), 0.3125
     p = np.array([0.35, 0.9, 0.999, 1.0 - 1e-9])
@@ -1198,14 +1198,15 @@ def test_a_count_hurdle_keeps_its_upper_tail_at_any_mean(size):
         at = np.repeat(theta, len(p), axis=0)
         np.testing.assert_array_equal(family.quantile(p, at), quantiles)
         np.testing.assert_array_equal(family.draw(p, at), quantiles)
-        theta[0, -1] = 1e-20  # NEON: a small given chance of a zero is kept at a count of 0.
+        theta[0, -1] = 1e-20  # Preserve a tiny P(Y = 0) directly at y = 0 without 1 - survival.
         np.testing.assert_allclose(family.cdf(0.0, theta), 1e-20)
 
 
 @pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
 def test_a_count_hurdle_reads_its_parameters_from_a_list(base):
-    """NEON: ``cdf``, ``quantile`` and ``draw`` take the parameters as a list of rows at a base mean
-    near 0 too, and give the numbers they give for the array.
+    """Pin that count-hurdle ``cdf``, ``quantile`` and ``draw`` accept list inputs on rare tails.
+
+    Without converting row lists before tail indexing, list inputs fail where array inputs work.
     """
     size = [] if base == sg.PoissonLS() else [2.0]
     family, theta = sg.Hurdle(base), [[1e-8, *size, 0.4], [2.0, *size, 0.3]]

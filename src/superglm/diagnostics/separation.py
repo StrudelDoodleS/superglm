@@ -509,10 +509,10 @@ RISE_ON_ZEROS = ("dispersion", "zero", "extra_zero", "zero_level")
 
 
 def rises_on_zeros(name: str, link: str, ends: Collection[str]) -> bool:
-    """NEON: Return whether zeros push predictor ``name`` up on link ``link``.
+    """Return whether all-zero responses push predictor ``name`` upwards on ``link``.
 
-    The cloglog link of a chance of zero falls as zeros become more likely. A multinomial class
-    (log link, both ends) never counts, whatever its label.
+    ``ZeroCloglogLink`` (``"zero_cloglog"``) falls as ``P(0)`` rises, and a multinomial class
+    (log link with ``"one"`` in ``ends``) moves downwards on zeros whatever its label.
     """
     return name in RISE_ON_ZEROS and link != "zero_cloglog" and (link != "log" or "one" not in ends)
 
@@ -1115,7 +1115,7 @@ def format_separated_levels(
     what = " and ".join(_counted(count[kind], NOUNS[kind]) for kind in kinds)
     one = len(lines) == 1
     boundaries = {line.boundary for line in lines}
-    words = {"zero": "all 0", "one": "all 1", "above": "never 0"}  # NEON: words of the warning.
+    words = {"zero": "all 0", "one": "all 1", "above": "never 0"}
     every = ", or ".join(words[end] for end in words if end in boundaries)
     opening = (
         f"{what} {'has' if one else 'have'} rows whose responses are {every}, so the data give "
@@ -2374,7 +2374,9 @@ def driven_ranges(
     prediction is under ``DRIVEN_SHARE`` of the lower of the two beside it: ``exp`` of the
     curve's move under a log link, or its reciprocal for a parameter that ``rises`` on responses
     of 0. A binomial's, of which ``link`` is the link, is read on its odds at the level's mean
-    response, and their reciprocal where every response is 1. NEON: ``upper`` names that end.
+    response, and their reciprocal where every response is 1. ``upper`` sets the boundary label
+    recorded for upper-boundary ranges when ``level.mean`` is finite (``"above"`` for a
+    standalone zero part's never-0 end).
     """
     side = -level.side if rises else level.side
     starts = np.flatnonzero(np.diff(side, prepend=2))
@@ -2657,7 +2659,7 @@ def continuation_basis(
 BOUNDARY_WORDS = {
     "zero": "every response 0",
     "one": "every response 1",
-    "above": "no response 0",  # NEON: a zero part's level without a zero.
+    "above": "no response 0",  # Standalone zero part where every response is above 0.
     "mixed": "every response 0 or 1",
     "right-censored": "every response right-censored",
     "mixed censored": "every response 0 or right-censored",
@@ -2726,7 +2728,7 @@ def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
     seen = {r.boundary for item in findings for r in item.ranges}
     if seen & {"right-censored", "mixed censored"}:
         return "right-censored" if seen == {"right-censored"} else "0 or right-censored"
-    if "above" in seen:  # NEON: words of the warning.
+    if "above" in seen:
         return "above 0" if seen == {"above"} else "0 (or above 0)"
     return "0 (or 1)" if seen != {"zero"} else "0"
 

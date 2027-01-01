@@ -1413,7 +1413,7 @@ class SplineCategorical:
             )
             own = rows[fitted[rows]]
             given = [values[own] for values in (x_spline, y, exposure, counts)]
-            # NEON: Zeros tell a hurdle's amounts nothing, but its zero part needs those rows.
+            # Keep held all-zero rows in the fit when a hurdle's zero part still needs them.
             left_out = [own[reads_zeros & _left_out(r, *given)] for r in ranges]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)

@@ -136,13 +136,13 @@ def class_predictors(family: DistributionalFamily) -> slice | None:
 
 
 def _way_on_zeros(names: Collection[str], name: str, ends: Collection[str], link: Link) -> float:
-    """NEON: Return how zero responses drive ``name``'s linear predictor: ``1.0`` up, ``-1.0`` down, or ``0.0``.
+    """Return how zero responses move ``name``'s predictor: ``1.0`` up, ``-1.0`` down, or ``0.0``.
 
-    Zeros push dispersion and zero-probability parameters upwards and mean or size parameters
-    downwards. Amount parameters in families with a separate zero-mass predictor do not read
-    zero responses (``0.0``), so no fit-time rule bounds a claimless end. Other parameters with
-    ``"one"`` in ``ends`` read their own 0/1 outcomes, where 0 drives downwards, as does a
-    chance of zero on the cloglog link.
+    Zeros push dispersion and zero-probability predictors upwards, except on the cloglog link
+    where ``log(-log P(0))`` falls; mean and size predictors move downwards. Parameters beside a
+    separate zero-mass predictor (``zero``, ``zero_odds`` or ``one_odds``) ignore zero responses
+    (``0.0``), so no fit-time rule bounds a zero-only end. Other predictors with ``"one"`` in
+    ``ends`` (including multinomial classes of any label) read 0/1 outcomes, where 0 moves down.
     """
     if name in RISE_ON_ZEROS:
         return 1.0 if rises_on_zeros(name, link_name(link), ends) else -1.0
@@ -615,9 +615,8 @@ def disclose_driven_curves(
         built, own = predictor.compiled, () if read is None else read[-1][at]
         multiplies = is_multiplicative(predictor.link)
         if not multiplies and "one" not in own:
-            # NEON: Only there is a curve's move a multiple of the prediction; in a zero part that
-            # stands by itself (the other links with that end) it is one of the odds, or of
-            # ``-log(P(0))``.
+            # Only multiplicative links scale the parameter directly, and standalone zero parts
+            # (the only non-log links with a "one" boundary) scale the odds or -log(P(0)).
             for spec in built.interaction_specs.values():
                 vars(spec).pop("_responses", None)
             continue

@@ -174,8 +174,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | `Hurdle` | mgcv | Poisson, `"base"` form, curves by REML: 0.2% | `test_zero_laws.py`; `zero_laws_reference.py` | PR |
 | | pscl | Negative binomial, no curves: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_r.R` | PR |
 | | own reference | Gamma and log-normal in the default form, offsets in both parts, no curves, against R's densities and optimiser: 1e-5 of a standard error | the same | PR |
-| | mpmath | NEON: Distribution function, quantiles and draws of a count, base means from 1e-300 to 10, against 60-digit sums: 2e-10, quantiles exact | `test_zero_laws.py` | PR |
-| | own reference | NEON: A level without a zero, in the base form, against the fit without that level: 1e-5 | `test_lss_separated_levels.py` | PR |
+| | mpmath | Count distribution function (2e-10), integer quantiles and draws at base means from 1e-300 to 10 against 60-digit sums | `test_zero_laws.py` | PR |
+| | own reference | Level without a zero in base-form Poisson and gamma fits, other levels' linear predictors and standard errors against the fit without that level: 1e-5 | `test_lss_separated_levels.py` | PR |
 | | none | Generalised gamma, GB2 and log-logistic amounts; curves in the default form | | |
 | `Splice` | own reference | Chances, quantiles, mean, variance and layers of a gamma body with a Pareto tail: 1e-10. One fit against SciPy's best fit of each piece | `test_splice_law.py`, `test_splice.py` | PR |
 | | none | No other program has fitted a splice of ours | | |

@@ -1073,9 +1073,12 @@ def test_a_level_without_a_positive_costs_a_hurdle_s_zero_part_alone(base):
 @pytest.mark.parametrize("base", ["a", "full"])
 @pytest.mark.parametrize("law", [Hurdle(PoissonLS()), Hurdle(GammaLS(), "base")], ids=["n", "y"])
 def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, base):
-    """NEON: A level whose responses are all above 0 is named as one without a zero, has no error in
-    the zero part under either reference, keeps its error in the mean, and changes no other level:
-    those match the fit without it. ``separation="error"`` refuses it.
+    """Pin separation handling for a never-zero level in a hurdle's standalone zero part.
+
+    Under either base level, the level must warn as ``no response 0``, raise under
+    ``separation="error"``, withhold its ``zero`` standard error while keeping ``mean`` errors,
+    and match the fit without it on other levels; without this, it gets a solver-dependent
+    estimate and standard error.
     """
     rng = np.random.default_rng(7)
     g = np.repeat(["a", "b", "full"], [500, 400, 90])
@@ -1112,11 +1115,12 @@ def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, b
 def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
     link, amounts, base, ordered
 ):
-    """NEON: Pin a hurdle's chance of a zero over a range where one level has only zeros, or none.
+    """Pin a hurdle zero-part curve over an all-zero or never-zero range, including the base level.
 
-    Held there at its last value, as a count's curve is, it gave a mean of 1.5 to rows that are all
-    0. A curve of the amounts is still held, but its rows stay in the fit for the zero part. The
-    warning and ``summary()`` name the range, also where the level is the factor's base.
+    Checks both links, numeric and ordered spline axes, and a companion ``mean`` curve whose
+    all-zero rows stay in the fit, with the range named in the warning and ``summary()``;
+    without this, holding the curve or dropping those rows distorts ``zero`` predictions or
+    omits the disclosure.
     """
     rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
     X = pd.DataFrame({"age": rng.uniform(20, 80, 900), "g": np.repeat(["a", "b", "c"], 300)})
@@ -1141,8 +1145,10 @@ def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
 
 
 def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():
-    """NEON: An offset that splits the zeros from the amounts has no finite slope in a zero part of its
-    own, whatever the amounts: read as 0/1 responses, amounts below 1 gave a slope of thousands.
+    """Pin that ``offset_check`` on a standalone zero part tests separation on ``y > 0``.
+
+    When the offset separates zeros from positive amounts below 1, both slope and standard error
+    must be ``NaN``; without scanning ``y > 0``, separation is missed and a huge slope is fitted.
     """
     rng, family = np.random.default_rng(11), Hurdle(GammaLS(), "base")
     X = pd.DataFrame({"o": rng.normal(size=300)})

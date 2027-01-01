@@ -1299,9 +1299,13 @@ small, and the curve then falls toward a zero mean on those rows.
 The build finds such ranges, with or without `discrete=True` and at any
 `n_bins`, and holds the curve there. Below, a response "off the boundary" is a
 nonzero one. On binary data (a binomial model under any link except log, or a
-multinomial class), no curve is held: each group's curve follows its rows, and
-any range where every response is 0 or every response is 1 that drives the curve
-to an extreme is named ([below](#a-range-the-build-does-not-hold)).
+multinomial class) and in a standalone zero part (a base-form `Hurdle`, the
+default on counts, or untied base-form `ZIP`/`ZINB`/`ZIT`), no curve is held:
+each level's curve follows its rows, and any range where every response is 0,
+every response is 1, or no response is 0 that drives the curve to an extreme is
+named ([below](#a-range-the-build-does-not-hold)). In a default-form amount
+`Hurdle` (such as `Hurdle(GammaLS())`, whose `mean` counts the zeros), `zero`
+does not stand by itself, so its curves are held over all-zero ranges.
 
 - Before the first and past the last covariate value where the level has a
   response off the boundary, the curve keeps its value at that point, in the
@@ -1325,31 +1329,36 @@ is named too, as "left to the smoothing penalty". In `SuperGLM`, a level with no
 responses off the boundary anywhere is not named when a reaching cap on its
 factor (`Constraint.fit.cap(...).with_interactions`, with a floor, or both ends
 where responses also have an upper boundary) ties it to a base level that has
-them. `SuperLSS` still names such a level on the factor because its standard
-errors do not account for the cap, and a level with responses on part of the
-range is still held and named beyond them. Elsewhere the hold applies whatever
-bounds the term, a selection penalty included; `separation="ignore"` turns it
-off. `separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it
-warns and fits). Because binary curves are not held, `separation="error"` does
-not refuse them. NEON: Nor are the curves of a zero part that stands by itself (the
-`zero` of `Hurdle(PoissonLS())`): they follow their rows, and a range where every
-response is 0, or none is, is named after the fit. To let the data shape these ranges, merge the level into a
-similar one or drop the interaction.
+them. `SuperLSS` still names such a level on the factor because its standard errors do
+not account for the relativity cap, and on predictors that hold curves a level
+with responses on part of the range is still held and named beyond them (in a
+`Hurdle`, held amount or `mean` curves keep all-zero rows in the fit so `zero`
+still reads them). Elsewhere the hold applies whatever bounds the term, a
+selection penalty included; `separation="ignore"` turns it off.
+`separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it warns
+and fits). Binary curves and curves in a standalone zero part (a base-form
+`Hurdle`, the default on counts, or untied base-form `ZIP`/`ZINB`/`ZIT`) are not
+held, so `separation="error"` does not refuse them: each level's curve follows
+its rows, and any driven range where every response is 0, every response is 1,
+or no response is 0 is named after the fit. To let the data shape these ranges,
+merge the level into a similar one or drop the interaction.
 
 (a-range-the-build-does-not-hold)=
 #### A range the build does not hold
 
 This check covers every smooth curve — plain splines, ordered-term splines,
 spline-by-factor level curves, and `FactorSmooth` (`fs`, `sz`) level curves — in
-both `SuperGLM` and `SuperLSS`. Only spline-by-factor level curves are ever held
-at build time; all other curves, and any spline-by-factor range that passes the
-build scan, are left as fitted. Because a spline spreads each response over
-neighbouring covariate values, responses just outside an all-zero (or all-one)
-range hold the curve only weakly — enough to pass the build scan, not enough to
-keep predictions realistic. After fitting, each curve is checked over every
-boundary-only range, and a `SeparationWarning` names any range where the curve
-goes below one hundredth of its value beside the range (or above 100 times on an
-upper boundary):
+`SuperGLM`, and in `SuperLSS` on every multiplicative (log-link) predictor and
+every standalone zero part (base-form `Hurdle`, or untied base-form
+`ZIP`/`ZINB`/`ZIT`). Only spline-by-factor level curves are ever held at build
+time; all other curves, and any spline-by-factor range that passes the build
+scan, are left as fitted. Because a spline spreads each response over
+neighbouring covariate values, responses just outside an all-zero, all-one, or
+never-zero range hold the curve only weakly — enough to pass the build scan, not
+enough to keep predictions realistic. After fitting, each checked curve is
+tested over every boundary-only range, and a `SeparationWarning` names any range
+where the curve goes below one hundredth of its value beside the range (or above
+100 times when that boundary pushes the curve upwards):
 
 ```text
 Predictions driven to almost 0 in 1 level curve(s): on a range where every response is 0, the curve goes below 0.01 times the value beside it:
@@ -1357,20 +1366,30 @@ Predictions driven to almost 0 in 1 level curve(s): on a range where every respo
 ```
 
 The predictions are named, not changed: the curve is not held, and
-`separation="error"` does not refuse it. `summary()` repeats the range note, and
-`predict()` warns with the count of rows landing on the range (or past it when
-the range touches an end of the training covariate values). The value beside the
-range is the lower of the two at the nearest covariate values with an off-boundary
-response. A binomial curve is read on its odds. Comparing with the curve's own
-neighbouring value leaves out a group that is low everywhere, and the hundredth
-leaves out a range that is only thin, where smoothing keeps the curve up. The base level is named where every other level
-with a response on the range has a curve that rises to make up for the fall.
-A range held at "the smooth interpolation" of its two sides is named again
-here when that interpolation itself goes below a hundredth.
+`separation="error"` does not refuse it. `summary()` repeats the range note (for
+a factor's base level in `SuperLSS`, which has no interaction row of its own, on
+the main effect's curve row), and `predict()` warns with the count of rows
+landing on the range (or past it when the range touches an end of the training
+covariate values). The value beside the range is the closer of the two at the
+nearest covariate values with an off-boundary response (the lower when the
+boundary pulls the curve down, the higher when it pushes it up). A binomial
+curve is read on its odds; a standalone zero part is read on its odds under a
+logit link and on `-log(P(0))` under a cloglog link. Comparing with the curve's
+own neighbouring value leaves out a group that is extreme everywhere, and the
+hundredth leaves out a range that is only thin, where smoothing keeps the curve
+near its neighbours. The base level is named (on numeric and ordered-factor
+spline axes alike) where every other level with an off-boundary response on the
+range moves the opposite way to make up for the base curve's move. A range held
+at "the smooth interpolation" of its two sides is named again here when that
+interpolation itself passes the hundredfold threshold.
 
 In `SuperLSS` each line starts with its parameter, as in
-`'theta:DrivAge:Area'`, and a Tweedie's dispersion is named where it rises past
-a hundred times its value, the way responses of 0 send it.
+`'theta:DrivAge:Area'`. A Tweedie's dispersion is named where all-zero rows
+push it past 100 times its value; a standalone zero part's logit curve rises on
+all-zero ranges and falls on never-zero ranges (the reverse on cloglog). The
+post-fit check does not run on a default-form amount `Hurdle`'s `zero` (such as
+`Hurdle(GammaLS())`), whose spline-by-factor curves are held at build time over
+all-zero ranges instead.
 
 ## Hierarchical make/model/trim data
 

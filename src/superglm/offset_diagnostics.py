@@ -668,7 +668,7 @@ def _lss_recalibration(
     link = fitted.layout.predictors[index].link
     links = [own.link for own in fitted.layout.predictors]
     ends = separation.predictor_response_boundaries(family, links)
-    # NEON: The parameter's own response: for a zero part that stands by itself, whether a row is above 0.
+    # Read this predictor's own scan response (for a standalone zero part, whether y > 0).
     own = separation.of_predictor(separation.scanned_response(response, None, family), index)
     if _separated(np.nan_to_num(own), offset, ends[index]):
         return _unsettled(response)

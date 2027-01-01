@@ -949,9 +949,10 @@ def test_a_rule_stops_an_end_without_claims_on_the_side_its_parameter_runs_to(
 
 @pytest.mark.parametrize("link, falls", [("logit", "no zero"), ("cloglog", "zeros")])
 def test_a_rule_stops_either_end_of_a_zero_part_on_the_side_its_link_runs_to(link, falls):
-    """NEON: A hurdle's own zero part names a curve's end where every response is 0, or none is, only
-    when the rule lets its predictor go there: on the cloglog link zeros push it down, on the
-    logit link up, and an end without a zero the other way.
+    """Pin link-aware shape-rule blocking at both ends of a hurdle's standalone zero part.
+
+    On logit, zeros push the predictor upwards and never-zero rows downwards (the reverse on
+    cloglog); without this, bounded ends warn falsely or unbounded ends go unnamed.
     """
     from superglm import SuperLSS
     from superglm.distributional import Hurdle, PoissonLS
