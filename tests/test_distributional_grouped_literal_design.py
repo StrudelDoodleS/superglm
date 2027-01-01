@@ -406,7 +406,7 @@ def test_pass_tables_filled_on_a_pool_keep_the_serial_bits(monkeypatch, chunks_p
     monkeypatch.setattr(parallel, "section_executor", recorded)
     runs = []
     for config in ({"workers": 1}, {"workers": 4, "min_cost": 0}):
-        problem = _mixed_problem(extended=extended)  # Its design may be built on a pool of its own.
+        problem = _mixed_problem(extended=extended)  # Building the design uses its own pool.
         adds.clear()
         workers.clear()
         with block_queue_config(**config):
