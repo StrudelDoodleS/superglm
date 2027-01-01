@@ -123,7 +123,11 @@ def parameters_text(model: Any, within: float | None, name: str) -> str:
         )
         texts.append("\n" + text_of(answer, parts, within))
         others |= parts.names.taken - {given.name for given in parts.inputs}
-    head += ["No function here returns what model.predict() does."] * (mean is None)
+    head.append(
+        "No function here returns what model.predict() does."
+        if mean is None
+        else "model.predict() is NaN on every row where any function here is."
+    )
     if tied:
         head.append("Some rows have no distribution: their parameters do not fit together. There")
         head.append("model.predict() and the mean in model.predict_parameters() are NaN. The")

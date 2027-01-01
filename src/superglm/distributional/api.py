@@ -2917,15 +2917,16 @@ class SuperLSS:
         The comment at the top of the header states which function matches :meth:`predict`, or
         states that no single function returns it when :meth:`predict` combines several parameters
         (such as ``ZIP(parametrisation="base")`` or ``LogNormalLS(parametrisation="location")``).
-        For families that admit rows whose parameters together form no valid distribution,
-        :meth:`predict_parameters` puts ``NaN`` in the mean column (and :meth:`predict` returns
-        ``NaN``), whereas the C function for the mean reads only its own columns and returns its
-        value; the header comment notes this where applicable. Blanks, unseen levels,
-        extrapolation, refused inputs, thread safety and compiler requirements follow
+        :meth:`predict` is ``NaN`` on every row where any function is, so check them all before
+        using the mean. For families that admit rows whose parameters together form no valid
+        distribution, :meth:`predict_parameters` puts ``NaN`` in the mean column (and
+        :meth:`predict` returns ``NaN``), whereas the C function for the mean reads only its own
+        columns and returns its value; the header comment notes this where applicable. Blanks,
+        unseen levels, extrapolation, refused inputs, thread safety and compiler requirements follow
         :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`: the header needs only ``<math.h>`` and
-        ``<stdint.h>``, compiles as C99 or C++, and refuses ``-ffast-math``. Two parameters
-        reading the same factor each define their own ``enum`` constants, because their fitted
-        levels can differ.
+        ``<stdint.h>``, compiles as C99 or C++, and refuses ``-ffast-math``. Two parameters reading
+        the same factor each define their own ``enum`` constants, because their fitted levels can
+        differ.
 
         Parameters
         ----------

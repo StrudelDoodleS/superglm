@@ -278,6 +278,8 @@ def test_the_head_says_which_function_is_predict(family, mean):
     said = re.findall(r"(\w+)\(\): .* model\.predict\(\) returns", head)
     assert said == ([mean] if mean else [])
     assert ("No function here returns what model.predict() does" in head) == (mean is None)
+    # predict() refuses a row that has no spread, and the function of the mean cannot see it.
+    assert ("model.predict() is NaN on every row where any function here is" in head) == bool(mean)
     values = model.predict_parameters(_data()[0])["mean"]
     assert np.allclose(values, model.predict(_data()[0])) == (mean is not None)
 
