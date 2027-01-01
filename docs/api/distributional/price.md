@@ -209,14 +209,14 @@ tighter still.
 ### Each parameter in C
 
 NEON: `to_c()` writes the model as one C header. Each parameter has a function of its own, which
-takes only the columns that parameter reads. Here `quote_location` takes the age and the region,
-and `quote_scale` the age alone.
+takes only the columns that parameter reads. Here `amount_location` takes the age and the region,
+and `amount_scale` the age alone.
 
 ```{code-cell} ipython3
-header = model.to_c(name="quote")
-print("\n".join(line for line in header.splitlines() if line.startswith(" *   quote_")))
-print("\n".join(line for line in header.splitlines() if "double quote_location(" in line))
-print("\n".join(line for line in header.splitlines() if "double quote_scale(" in line))
+header = model.to_c(name="amount")
+print("\n".join(line for line in header.splitlines() if line.startswith(" *   amount_")))
+print("\n".join(line for line in header.splitlines() if "double amount_location(" in line))
+print("\n".join(line for line in header.splitlines() if "double amount_scale(" in line))
 ```
 
 NEON: Each function returns what `predict_parameters()` has in its column, to rounding. This model
