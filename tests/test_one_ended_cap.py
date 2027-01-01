@@ -69,7 +69,10 @@ def _levels(rule, empty="", method="fit", crossed=False):
 
 
 def test_a_bound_of_one_is_for_levels_and_not_for_a_curve():
-    """NEON: With a bound on either side too, such a curve came out flat without a word."""
+    """Pin that a spline refuses any cap bound at 1 in SuperGLM and SuperLSS while levels allow it.
+
+    Without it, a two-sided cap at 1 fits a flat curve or SuperLSS drops every rule on the term.
+    """
     assert _levels(C.cap(1, None))[1].min() == pytest.approx(1.0)
     against = {0: 1.0, 10: 1.5}
     for rule in (C.cap(1, None), C.cap(1, None, against=against), C.cap(1, 1.5), C.cap(0.5, 1)):

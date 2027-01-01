@@ -379,8 +379,8 @@ def slopes_left(
             own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
             least = np.linalg.eigvalsh(moves.T @ kept @ moves)[0]
             if least < 0.0 and lacks_a_peak(family, layout, fit):
-                # NEON: Where a Tweedie's power ran to its limit both curvatures are within 1e-6 of 0,
-                # and a refit needs them above it. The likelihood's own is kept, with its sign turned.
+                # Without a peak in a bounded parameter, negative curvature makes the refit
+                # indefinite; keep the profile curvature with negative eigenvalues made positive.
                 curved, along = np.linalg.eigh(moves.T @ own @ moves)
                 back = np.linalg.solve(moves.T, along)
                 kept = (back * np.abs(curved)) @ back.T

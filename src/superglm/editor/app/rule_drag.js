@@ -59,8 +59,8 @@ export function dragTo(drag, { x, y }) {
     const share = (clamp(y, plot.top, plot.bottom) - plot.top) / (plot.bottom - plot.top);
     // Rounded inward at the plot's edges, so a bound dragged there stays drawn.
     const value = clamp(Math.round(100 * (yMax - share * (yMax - yMin))) / 100, Math.ceil(100 * yMin) / 100, Math.floor(100 * yMax) / 100);
-    // A cap holds 0 < floor <= 1 <= ceiling and floor < ceiling: a bound stops at the hundredth short
-    // of the other. NEON: A spline's curve averages 1, so neither of its bounds may be 1.
+    // A cap holds 0 < floor <= 1 <= ceiling and floor < ceiling: a bound stops at the hundredth
+    // short of the other. On a spline, neither bound may be 1 because that leaves a flat curve.
     const other = drag.bounds[1 - drag.bound];
     const off = frame.term.levels ? 0 : 0.01;
     const to = drag.bound === 0

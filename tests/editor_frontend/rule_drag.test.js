@@ -110,7 +110,7 @@ test("a cap's bound moves in steps of 0.01 on its own side of 1, and stops a ste
   // Short of a bound given finer, it stops at a hundredth, as its tag shows.
   assert.deepEqual(bound({ kind: "cap", bounds: [0.994, 1.5] }, "ceiling", 0.7)[0], 1.01);
   assert.deepEqual(bound({ kind: "cap", bounds: [0.5, 1.004] }, "floor", 1.3)[0], 0.99);
-  // NEON: A spline's bound stays off 1, where its curve could only be flat.
+  // One-sided spline caps also stop at 0.99 and 1.01, because a bound of 1 leaves a flat curve.
   assert.deepEqual(bound({ kind: "cap", bounds: [0.8, null] }, "floor", 1.3)[0], 0.99);
   assert.deepEqual(bound({ kind: "cap", bounds: [null, 1.4] }, "ceiling", 0.7)[0], 1.01);
 });

@@ -173,9 +173,10 @@ Limits:
   relativity averages 0 over positive-weight training rows (`SuperLSS` with
   `weight_semantics="frequency"` weights each row by its weight); for a
   categorical or ordered categorical, against the base level (relativity 1.0).
-- Bounds must contain 1 (`0 < lo <= 1 <= hi` and `lo < hi`). NEON: A spline refuses a
-  bound of exactly 1, such as `C.cap(1, None)` or `C.cap(0.8, 1)`, because its curve averages 1
-  and could only be flat. On categorical levels, `C.cap(1, None)` allows loadings only.
+- Bounds must contain 1 (`0 < lo <= 1 <= hi` and `lo < hi`). A spline refuses any
+  bound equal to 1, such as `C.cap(1, None)` or `C.cap(0.8, 1)`, because its log
+  relativity averages 0 so the curve could only be flat. On categorical levels,
+  `C.cap(1, None)` allows loadings only.
 - A level with no positive responses has no finite estimate. A floor gives it
   one; under a ceiling alone, the fit still warns of separation. In a binomial model, a level
   whose responses are all 1 has no finite estimate either, and an upper cap bound (ceiling) gives
