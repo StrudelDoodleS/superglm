@@ -78,6 +78,7 @@ from superglm.distributional.solver.curvature import (
 from superglm.distributional.solver.derivatives import (
     PredictorLikelihoodEvaluation,
     nearest_semidefinite_curvature,
+    require_cluster_curvature,
     transform_natural_derivatives,
     transform_natural_information,
 )
@@ -468,6 +469,27 @@ class _OptimizationRun:
     observed_geometry: DenseJointGeometry | None = None
 
 
+def require_curvature(family, plan, requested, cluster=None) -> ExpectedInformationFamily | None:
+    """Return ``family`` as a Fisher-information provider for ``plan``, or ``None``.
+
+    Validates ``cluster`` curvature when ``cluster`` is set and raises
+    ``ValueError`` if ``requested == "fisher"`` without complete-row expected
+    information, letting ``cross_validate`` check compatibility before the
+    first fold is fitted.
+    """
+    if cluster is not None:
+        require_cluster_curvature(family, plan)
+    provider = expected_information_provider(family, plan)
+    if requested == "fisher" and provider is None:
+        if isinstance(family, ExpectedInformationFamily):
+            raise ValueError(
+                "coefficient_curvature='fisher' uses complete-row expected information, which "
+                "truncated or censored rows do not have; use coefficient_curvature='observed'"
+            )
+        raise ValueError("Fisher coefficient curvature requires expected information capability")
+    return provider
+
+
 def _validated_context(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -483,14 +505,7 @@ def _validated_context(
 ) -> _SolverContext:
     if not isinstance(family, DistributionalFamily):
         raise TypeError("family must implement DistributionalFamily")
-    fisher_family = expected_information_provider(family, likelihood_plan)
-    if coefficient_curvature == "fisher" and fisher_family is None:
-        if isinstance(family, ExpectedInformationFamily):
-            raise ValueError(
-                "coefficient_curvature='fisher' uses complete-row expected information, which "
-                "truncated or censored rows do not have; use coefficient_curvature='observed'"
-            )
-        raise ValueError("Fisher coefficient curvature requires expected information capability")
+    fisher_family = require_curvature(family, likelihood_plan, coefficient_curvature)
     if not isinstance(layout, StackedLayout) or layout.n_coefficients < 1:
         raise ValueError("layout must contain at least one global coefficient")
     if coefficient_face is not None:

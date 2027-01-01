@@ -87,6 +87,19 @@ def fitted_model(model: Any, label: str) -> DenseDistributionalModel:
     )
 
 
+def support_floor(families: Sequence[Any]) -> float:
+    """Return the largest lower truncation bound below which none of ``families`` places mass."""
+    from superglm.distributional.family import point_masses
+    from superglm.evaluation._law import _lss_support_lower
+
+    floor = np.inf
+    for family in families:
+        lower = _lss_support_lower(family)
+        atom = lower in point_masses(family)
+        floor = min(floor, np.nextafter(lower, -np.inf) if atom else lower)
+    return floor
+
+
 def rows_bounded(
     truncation: BoundPair,
     censored: CensoredRows,
@@ -112,7 +125,7 @@ def rows_bounded(
     if floor == -np.inf or bounds_left_open(arrays):
         return not bounds_left_open(arrays)
     rows = np.arange(n_rows) if scored is None else np.flatnonzero(scored)
-    outcomes = np.broadcast_to(np.asarray(y, dtype=np.float64), (n_rows,))[rows]
+    outcomes = np.asarray(np.broadcast_to(y, (n_rows,))[rows], dtype=np.float64)
     bounds = resolve_response_bounds(outcomes, arrays, rows)
     bounds = None if bounds is None else bounds.on_support(floor)
     return bounds is not None and bool(len(bounds.truncated_rows()) + len(bounds.censored_rows()))

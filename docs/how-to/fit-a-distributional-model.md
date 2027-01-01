@@ -1971,9 +1971,14 @@ For continuous families with CDF/quantile support, diagnostics read the same bou
 row's is drawn at random beyond its bound, so a well-fitted model's PIT is
 uniform again. `scores` gives the log score of a bounded row; the CRPS scores
 are for complete rows and refuse bounded ones, so ask for
-`scores(..., which=("log",))`. `actual_expected`, `calibration` and `compare`
-read every row as complete. Each of these warns when the model was fitted with
-bounds and is called without them.
+`scores(..., which=("log",))`. `actual_expected` and `calibration`
+read every row as complete. `compare` accepts `truncation=` and `censored=` for
+two `SuperLSS` models and compares their bounded log scores, as in
+`sg.compare(a, b, X, y, censored=...)`. Each of these warns when a model fitted
+with bounds is called without them. `cross_validate` accepts `truncation=` and
+`censored=` for `SuperLSS` too, and refuses a model fitted with bounds unless
+bounds are supplied (pass `truncation=(None, None)` for complete rows); see
+[Cross-validate censored or truncated rows](check-a-distributional-fit.md#cross-validate-censored-or-truncated-rows).
 
 `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fifteen
 other scalar families take these bounds, including `NegativeBinomialLS`,
@@ -3012,7 +3017,9 @@ order you are likely to meet them.
   Optional higher derivatives and diagnostics have narrower capabilities than
   the core likelihood.
 - **Bounded rows have no CRPS.** The log score covers truncated and censored
-  rows; the CRPS scores, `actual_expected`, `calibration` and `compare` do not.
+  rows; the CRPS scores, `actual_expected` and `calibration` do not. Pass
+  `truncation=` and `censored=` to `scores`, `compare` or `cross_validate` to
+  compute the bounded log score.
 - **Negative binomial's size cannot run to an exact Poisson face automatically**;
   use `PoissonLS` when you want a Poisson model in `SuperLSS`.
 - **Zero-inflated and hurdle families (`ZIP`, `ZINB`, `ZIT`, `Hurdle`)** accept complete

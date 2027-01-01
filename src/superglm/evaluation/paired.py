@@ -472,19 +472,6 @@ def _default_law_score(a: Any, b: Any, X: Any, y: Any, sample_weight: Any) -> st
     return "log" if one_reading and not mixed else None
 
 
-def _support_floor(models: Sequence[Any]) -> float:
-    """Return the largest lower truncation bound below which none of ``models`` places mass."""
-    from superglm.distributional.family import point_masses
-    from superglm.evaluation._law import _lss_support_lower
-
-    floor = np.inf
-    for family in (getattr(_lss(model), "family", None) for model in models):
-        lower = _lss_support_lower(family)
-        atom = lower in point_masses(family)
-        floor = min(floor, np.nextafter(lower, -np.inf) if atom else lower)
-    return floor
-
-
 def _reads_bounds(
     truncation: Any, censored: Any, X: Any, y: Any, sample_weight: Any, models: Sequence[Any]
 ) -> bool:
@@ -496,7 +483,7 @@ def _reads_bounds(
     would refuse are left for it to refuse."""
     if truncation is None and censored is None:
         return False
-    from superglm.evaluation.bounded import rows_bounded
+    from superglm.evaluation.bounded import rows_bounded, support_floor
 
     n_rows = len(as_eager_frame(X)) if X is not None else 0 if y is None else len(y)
     scored = None
@@ -507,7 +494,8 @@ def _reads_bounds(
             weights = None
         if weights is not None and np.all(np.isfinite(weights)) and np.all(weights >= 0.0):
             scored = weights > 0.0
-    return rows_bounded(truncation, censored, n_rows, scored, _support_floor(models), y)
+    floor = support_floor([getattr(_lss(model), "family", None) for model in models])
+    return rows_bounded(truncation, censored, n_rows, scored, floor, y)
 
 
 def _distributional(

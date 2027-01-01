@@ -13,7 +13,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._row_arrays import row_array
-from superglm.distributional.observation import ResponseBounds
+from superglm.distributional.observation import ResponseBounds, resolve_response_bounds
+from superglm.distributional.response import response_spec
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -72,6 +73,32 @@ def bounded_observation(bounds: ResponseBounds | None) -> ObservationContract:
     if bounds is None:
         return COMPLETE_OBSERVATION
     return ObservationContract(kind="censored_truncated", schema_version=1, bounds=bounds)
+
+
+def observed_rows(family, response: NDArray, arrays, positions: NDArray) -> ObservationContract:
+    """Resolve the observation contract for rows at ``positions``, refusing unsupported bounds.
+
+    ``arrays`` comes from :func:`unvalidated_bound_arrays` over the full input
+    table, while ``response`` holds only the rows at ``positions``. Vector
+    families refuse any non-``None`` ``arrays``; scalar families without
+    truncation/censoring support accept open, uncensored entries as
+    ``COMPLETE_OBSERVATION`` and refuse any remaining bounds.
+    """
+    if arrays is not None and response_spec(family).shape:
+        raise UnsupportedLikelihoodContractError(
+            "scalar truncation and censoring bounds do not apply to vector responses"
+        )
+    kept = None if arrays is None else tuple(each[positions] for each in arrays)
+    bounds = resolve_response_bounds(response, kept, positions)
+    reads_bounds = getattr(getattr(family, "capabilities", None), "censored_response", False)
+    if bounds is not None and not reads_bounds:
+        raise UnsupportedLikelihoodContractError(
+            f"{family_label(family)} does not fit truncated or censored rows. "
+            "Every built-in scalar family except BetaLSS, GammaMixtureLSS, PoissonLS, ZIP, ZINB, "
+            "ZIT and Hurdle supports these observations; use a compatible family or drop "
+            "truncation= and censored= to read every row as complete"
+        )
+    return bounded_observation(bounds)
 
 
 def plan_observation(plan: object) -> ObservationContract:
