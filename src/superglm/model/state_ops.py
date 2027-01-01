@@ -290,8 +290,8 @@ def _legacy_rank_state(model, solver, W: NDArray):
 def _legacy_active_state(model, solver, W: NDArray):
     """Rebuild inference geometry with grouped, centred coefficient algebra.
 
-    Returns the influence as a zero-argument callable (or ``None`` when no column is active)
-    because most callers do not read it.
+    Returns the influence as a callable accepting optional ``sharp`` (or ``None`` when no column
+    is active) because most callers do not read it.
     """
     from superglm.solvers.irls_direct._finalise import _data_rows, _feature_edf
 
@@ -351,8 +351,8 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
     """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
 
     Both ``group_edf`` and ``slope_edf`` read only the free design, omitting any REML level-hold
-    counts. Returns ``None`` when the design matrix was released or a block-solved fit exceeds
-    ``_WIDEST_EXPANDED`` columns.
+    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, or
+    a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
     if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
@@ -363,6 +363,8 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
         edf, total, rounding = record.feature_edf, record.slope_edf, record.edf_rounding
     else:
         _, groups, *_, influence, _ = _legacy_active_state(model, solver, W)
+        if influence is None:
+            return None
         edf, _, total, rounding = influence(sharp=True)
     return {group.name: float(np.sum(edf[group.sl])) for group in groups}, total, rounding
 

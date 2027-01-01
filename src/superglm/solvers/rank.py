@@ -281,25 +281,25 @@ def influence_diagonals(
     inverse: NDArray | None = None,
     sharp: bool = False,
 ) -> Influence:
-    """Return EDF, optional ``edf1``, slope total and rounding error for ``F = (D + S)^+ D``.
+    """Return EDF, optional ``edf1``, slope total and rounding for ``F = (D + S)^+ D``.
 
-    ``D`` is the centred data Gram (``data_gram``), ``S`` the quadratic penalty (``penalty``) and
-    ``n`` the number of data rows. ``face`` is an orthonormal basis ``Z`` of the coefficients
-    binding shape rules leave free. ``decomposition`` belongs to ``Z'(D + S)Z`` and ``rows()``
-    gives ``R_Z`` with ``R_Z' R_Z = Z' D Z`` (``D + S`` and ``R'R = D`` off a face); ``root()``
-    gives the full-coordinate quadratic penalty root ``P`` (``P'P = S``).
+    ``data_gram`` (``D``), ``penalty`` (``S``) and ``root()`` (quadratic penalty root ``P``,
+    ``P'P = S``) are in full coordinates; ``n`` is the number of data rows. With an orthonormal
+    active constraint face ``face = Z``, ``H = Z'(D + S)Z`` and ``F = Z H^+ (Z' D Z) Z'`` (off a
+    face, ``H = D + S``). ``decomposition``, ``inverse`` (``decomposition.pseudo_inverse()`` when
+    already formed) and ``rows()`` are in ``Z``'s coordinates on a face (``H`` and
+    ``R_Z' R_Z = Z' D Z``) and in full coordinates off one (``H`` and ``R'R = D``).
 
-    Penalised fits try up to three readings:
+    When no penalty acts (except on a rank-deficient face), returns the projection diagonal for
+    both EDFs, ``float(decomposition.rank)`` and ``0.0`` rounding. Otherwise up to three readings:
 
-    1. Formed matrices: reads each entry from the smaller diagonal of ``D`` and ``S`` in O(p²),
-       leaving ``edf1`` as ``None`` and ``formed = decomposition.rounding(diag(H^+), n)``.
+    1. Formed matrices (skipped for ``sharp=True``, a rank-deficient face or a ``qr_svd`` face):
+       reads each entry from the smaller diagonal of ``D`` and ``S`` (projected on ``Z``) in
+       O(p²), leaving ``edf1`` as ``None``, with ``formed`` from ``diag(H^+)`` (using
+       ``|Z|' scale`` on ``Z``).
     2. Through the penalty: runs when no copies are solved together and
-       ``_EDF_ROUNDING < formed < 1``. At 1 or above, the matrices do not resolve ``H``.
-    3. Row factors: runs when ``sharp`` is ``True`` or :func:`edf_needs_rows` triggers, and on a
-       deficient face or one whose rank a row factor decided, since the formed matrices did not.
-
-    NEON: ``inverse`` is ``decomposition.pseudo_inverse()`` when already formed, so on a face it
-    is in the face's own coordinates.
+       ``_EDF_ROUNDING < formed < 1`` (at 1 or above, the matrices do not resolve ``H``).
+    3. Row factors: runs when step 1 was skipped or :func:`edf_needs_rows` triggers.
     """
     whole = shares = decomposition.solved_shares()
     reach = scale = decomposition.column_scale
@@ -437,9 +437,9 @@ def influence_on_basis(
     edf = np.diag(influence).copy()
     edf1 = 2.0 * edf - diagonal_of_square(influence)
     left = decomposition.factor_rhs_left_basis
-    # Each column of rows @ basis inherits rounding from the full-coordinate columns it mixes,
-    # not its own length; dividing by length keeps the solve in equilibrated coordinates so no
-    # inverse overflows under tiny working weights.
+    # Each projected column inherits rounding from the full-coordinate columns it mixes, not its
+    # own length; dividing by length keeps the solve in equilibrated coordinates so no inverse
+    # overflows under tiny working weights.
     length = decomposition.column_scale
     reach = np.divide(np.abs(basis).T @ scale, length, out=np.zeros_like(length), where=length > 0)
     inflation = float(decomposition.inflation() @ reach**2)

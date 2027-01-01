@@ -50,6 +50,7 @@ from superglm.editor.session import EditorSession
 from superglm.inference.information import carry_estimates, counted_parameters
 from superglm.links import IdentityLink
 from superglm.model.state_ops import edf_from_rows, face_record_at
+from superglm.penalties.group_lasso import GroupLasso
 from superglm.penalties.ridge import Ridge
 from superglm.solvers.centered_system import penalty_factor
 from superglm.solvers.irls_direct import _build_penalty_matrix
@@ -89,9 +90,9 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
     within ``64 * U * cond(on_basis)``, scale-1 Gram ``rounding`` within ``rel=1e-6``,
     ``edf[0] == 1.0`` off a face and ``edf1 is None``.
 
-    Mutation: replacing ``diagonal_of_product`` with ``@`` in ``influence_diagonals`` raises
-    off a face, replacing sparse ``basis.T @ part @ basis`` in ``_feature_edf`` with dense
-    ``face.T @ part @ face`` raises on a face, and omitting rescaled ``scale`` breaks rounding.
+    Mutation: replacing ``np.einsum("ij,ij->i", half, kept)`` with ``np.diag(half @ kept.T)``
+    in ``influence_diagonals`` raises off a face, and replacing sparse ``lift.T @ part @ lift``
+    with dense ``face.T @ part @ face`` in ``influence_diagonals`` raises on a face.
     """
     from superglm.solvers.irls_direct._finalise import _feature_edf
 
@@ -113,7 +114,7 @@ def test_the_direct_solver_reads_the_edf_without_the_full_product(exponent, on_f
         penalty=scaled_penalty.view(_RefusesProducts),
     )
     edf, edf1, _, rounding = _feature_edf(
-        centered, decomposition, lambda scale: pytest.fail("the Gram decides"), face, inverse, n=3
+        centered, decomposition, lambda: pytest.fail("the Gram decides"), face, inverse, n=3
     )
 
     basis = np.eye(3) if face is None else face
@@ -142,8 +143,8 @@ def test_an_overflowing_inverse_beside_a_near_copy_keeps_its_edf(gap, share, exp
     through the penalty and from the rows. The reference is ``_exact_total`` at scale 1, with
     ``edf1`` populated and ``abs(total - exact) <= rounding < 1e-5``.
 
-    Mutation: leaving ``data_rows`` out of the rescaled fallback in ``_feature_edf``, or passing
-    ``root`` unscaled, fails its case.
+    Mutation: passing ``rows`` instead of ``scaled_rows``, or ``root`` instead of
+    ``scaled_root``, to the rescaled call in ``_feature_edf`` fails its case.
     """
     from superglm.solvers.irls_direct._finalise import _feature_edf
 
@@ -279,9 +280,9 @@ def test_a_fit_with_no_row_to_spare_has_an_infinite_aicc(book):
     for summed ``feature_edf`` (within ``1e-5``), ``inf`` for ``aicc``, and ``edf_rounding == 0``
     only on the two unpenalised binding-face books, across more than ten matching seeds.
 
-    Mutation: omitting the lazy row factors in ``solvers/pirls.py`` fails the ridge copy case,
-    and reading face EDF from ``Z (Z' D Z)^+ Z' D`` instead of ``influence_on_face`` fails the
-    two binding cases.
+    Mutation: passing ``None`` for ``data_rows`` in ``solvers/pirls.py`` fails the ridge copy
+    case, and reading face entries from ``Z (Z' D Z)^+ Z' D`` instead of
+    ``influence_diagonals``' face reading fails the two binding cases.
     """
     fits = 0
     for seed in range(40):
@@ -690,15 +691,14 @@ def test_an_edf_read_through_the_penalty_is_exact_beside_free_copies(on_face):
     apart, while columns 2 and 3 are correlated and orthogonal to them with penalty
     ``diag(0, 0, 1, 4)``; the face case embeds them in five coordinates with coordinate 0 held
     at 0 and the penalised pair rotated by a 2-by-2 orthogonal matrix. Evaluated at ``n = 2000``
-    without row factors, first-pass VIF rounding exceeds ``1e-5``, sending both
-    ``influence_diagonals`` and ``influence_on_face`` through ``_influence_through_penalty``.
-    The reference is ``1.0`` on each free copy (and ``0.0`` on the held coordinate on a face)
-    alongside ``diag(F)`` and ``diag(2F - F^2)`` from the isolated 2-by-2 solve on the penalised
-    pair (rotated on a face), matching ``edf``, ``edf1`` and ``total`` within ``atol=1e-10``
-    with ``rounding < 1e-9``.
+    without row factors, first-pass VIF rounding exceeds ``1e-5``, sending both cases of
+    ``influence_diagonals`` through ``_influence_through_penalty``. The reference is ``1.0`` on
+    each free copy (and ``0.0`` on the held coordinate on a face) alongside ``diag(F)`` and
+    ``diag(2F - F^2)`` from the isolated 2-by-2 solve on the penalised pair (rotated on a face),
+    matching ``edf``, ``edf1`` and ``total`` within ``atol=1e-10`` with ``rounding < 1e-9``.
 
-    Mutation: skipping ``_influence_through_penalty`` in ``influence_diagonals`` or
-    ``influence_on_face``, or leaving ``edf1`` as ``None``, fails this test.
+    Mutation: skipping ``_influence_through_penalty`` in ``influence_diagonals``, or leaving
+    ``edf1`` as ``None``, fails this test.
     """
     from superglm.solvers.rank import influence_diagonals
 
@@ -808,8 +808,8 @@ def test_an_error_read_from_the_rows_grows_with_their_number(on_basis):
     spacing of the total). The reference is ``rounding(10**9) / rounding(10**6) == 1000`` within
     ``rel=1e-2``.
 
-    Mutation: leaving ``growth`` out of ``_influence_from_rows`` or ``influence_on_basis`` fails
-    its case.
+    Mutation: omitting ``_growth`` in ``_shared_total``, or passing ``1`` instead of ``n`` to
+    ``_shared_total`` in ``_influence_from_rows`` or ``influence_on_basis``, fails its case.
     """
     from superglm.solvers.rank import _influence_from_rows, influence_on_basis
 
@@ -1035,12 +1035,13 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
     ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)``. Checks full-data ``metrics()`` (zero
     row reads), four-row ``metrics()`` (one row read and closed-form AICc within ``rel=1e-6``),
     direct ``counted_parameters`` calls at spare rooms ``1e7 * own``, ``1e5 * own`` and
-    ``-1e5 * own`` (``False``, ``True``, ``True``), and a released design (``_dm = None``)
-    falling back to ``effective_df``.
+    ``-1e5 * own`` (``False``, ``True``, ``True``), a released design (``_dm = None``) falling
+    back to ``effective_df``, and a ``GroupLasso(lambda1=1e9)`` fit with all slopes zero
+    returning ``None`` from ``edf_from_rows``.
 
     Mutation: always reading the rows, never reading them, raising ``_AICC_PRECISION`` to
-    ``1e-4``, or omitting the released-design guard in ``edf_from_rows`` fails this
-    test.
+    ``1e-4``, or omitting the released-design or no-active-slopes guard in ``edf_from_rows``
+    fails this test.
     """
     from superglm.inference import information
 
@@ -1074,6 +1075,9 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
     model._dm = None
     assert counted_parameters(model, 4).fit == model.result.effective_df
     assert len(asked) == 1
+    empty = SuperGLM(family="gaussian", features=terms, penalty=GroupLasso(lambda1=1e9)).fit(X, y)
+    assert not np.any(empty.result.beta)
+    assert edf_from_rows(empty) is None
 
 
 @pytest.mark.parametrize("on_face", [False, True], ids=["free", "on a face"])
@@ -1289,8 +1293,8 @@ def test_metrics_on_other_rows_share_a_near_copy_with_its_random_effect():
     counts 0.5. Evaluated on reversed rows via ``metrics()``, the reference is ``2.5`` for
     summed ``edf`` in ``_influence_edf`` within ``1e-5``.
 
-    Mutation: leaving the lazy data rows out of ``ModelMetrics._reformed_covariance`` fails
-    this test.
+    Mutation: passing ``4.0 * W`` instead of ``W`` to ``_centred_rows`` in
+    ``ModelMetrics._reformed_covariance`` fails this test.
     """
     signs = np.array([[(-1.0) ** bin(i & j).count("1") for j in range(8)] for i in range(8)])
     for seed in range(12):
@@ -1355,13 +1359,14 @@ def test_variance_inflation_matches_the_inverse_the_solve_uses(decompose, copied
 
 
 def test_an_unpenalised_face_needs_no_inverse(monkeypatch):
-    """Check that ``influence_on_face`` skips ``pseudo_inverse()`` when no penalty acts.
+    """Check that ``influence_diagonals`` on a face skips ``pseudo_inverse()`` when unpenalised.
 
     Passes a full-rank three-column Gram embedded in four coordinates with zero penalty to
-    ``influence_on_face`` while ``RankDecomposition.pseudo_inverse`` is patched to fail. The
-    reference is ``edf == [0.0, 1.0, 1.0, 1.0]``, ``total == 3.0`` and ``rounding == 0.0``.
+    ``influence_diagonals`` with ``face`` while ``RankDecomposition.pseudo_inverse`` is patched
+    to fail. The reference is ``edf == [0.0, 1.0, 1.0, 1.0]``, ``total == 3.0`` and
+    ``rounding == 0.0``.
 
-    Mutation: dropping the early return for an unpenalised face in ``influence_on_face`` raises.
+    Mutation: dropping the early return for an unpenalised face in ``influence_diagonals`` raises.
     """
     from superglm.solvers.rank import RankDecomposition, influence_diagonals
 
@@ -1435,8 +1440,8 @@ def test_smoothed_splines_on_near_copies_match_a_least_squares_solve_on_the_rows
     least-squares influence matrix of the centred rows stacked on ``penalty_factor(S)``, matching
     ``effective_df`` and summed ``edf1`` within ``1e-5``.
 
-    Mutation: leaving ``data_rows`` out of the ``_feature_edf`` call in ``_finalise_centred``
-    fails this test.
+    Mutation: passing rows at four times the working weights to ``_feature_edf`` in
+    ``_finalise_centred`` fails this test.
     """
     for seed in range(6):
         rng = np.random.default_rng(seed)
@@ -1460,8 +1465,8 @@ def test_a_binding_rule_beside_heavy_rows_keeps_its_edf():
     region. The reference is ``1 + edf`` from ``_least_squares_shares`` on the face within
     ``1e-5``.
 
-    Mutation: measuring the face's first rounding estimate on its own column scale instead of
-    full-coordinate ``scale`` in ``influence_on_face`` fails this test.
+    Mutation: measuring ``reach`` on a face by ``decomposition.column_scale`` instead of
+    ``|Z|' scale`` in ``influence_diagonals`` fails this test.
     """
     for seed in range(12):
         rng = np.random.default_rng(seed)
@@ -1514,8 +1519,8 @@ def test_each_edf_is_read_off_the_smaller_of_data_and_penalty(on_face):
     ``1.0`` on both unpenalised columns, and ``1 / (1 + 2**40)`` within ``8 * U`` relative
     error on the heavily penalised column.
 
-    Mutation: always reading ``D`` or always reading ``S`` in ``influence_diagonals`` or
-    ``influence_on_face`` fails its case.
+    Mutation: always reading ``D``, or always reading ``S``, in ``influence_diagonals`` fails
+    its case.
     """
     from superglm.solvers.rank import influence_diagonals
 
@@ -1609,9 +1614,9 @@ def test_a_binding_rule_leaves_every_count_a_whole_number():
     ``1 + sum(edf1)`` and held-out ``1 + sum(edf)`` and ``1 + sum(edf1)`` (within
     ``rtol=1e-14``), both before and after ``apply_shape_postfit``.
 
-    Mutation: reading face entries from ``Z (Z' D Z)^+ Z' D`` in ``influence_on_face``, or
-    summing ``inference["edf"]`` for ``effective_df`` in ``_refresh_repaired_geometry``, fails
-    this test.
+    Mutation: reading face entries from ``Z (Z' D Z)^+ Z' D`` instead of ``influence_diagonals``'
+    face reading, or summing ``inference["edf"]`` for ``effective_df`` in
+    ``_refresh_repaired_geometry``, fails this test.
     """
     X, y, terms = _rule_beside_near_copies(300, np.random.default_rng(0))
     model = SuperGLM(family="poisson", features=terms, spline_penalty=0.0).fit(X[:200], y[:200])
@@ -1677,9 +1682,9 @@ def test_a_column_that_adds_nothing_counts_nothing_beside_a_binding_rule(copied)
     reference is a present face, ``group_edf["z"] == 0.0``, ``effective_df == 1 + sum(group_edf)``
     within ``1e-9``, and ``[0.0, 0.0]`` for ``z``'s ``edf`` and ``edf1`` in ``_influence_edf``.
 
-    Mutation: in ``influence_on_face``, omitting the positive-scale mask ``solved`` from
-    ``whole`` fails "no data" (``z`` counts 1), and skipping the rank check fails "a copy"
-    (``z`` counts 1, so the per-term EDFs add up to one more than the total).
+    Mutation: in ``influence_diagonals``, omitting ``active`` from ``whole`` fails "no data"
+    (``z`` counts 1), and dropping ``copied`` fails "a copy" (``z`` counts 1, so the per-term
+    EDFs add up to one more than the total).
 
     Pins zero EDF beside a binding shape rule for a column non-zero only on zero-weight rows or
     copied from another column, unpenalised or smoothed, in the fit and in ``metrics()``, with
@@ -1714,9 +1719,9 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
     in the second case, ``effective_df`` within ``1e-5`` of a whole number (and of
     ``1 + slopes`` when unbound) and ``aicc == inf`` on more than five repaired seeds.
 
-    Mutation: skipping ``edf_from_rows`` in ``counted_parameters``, or omitting the row
-    factors in ``state_ops._legacy_active_state`` or ``state_ops.face_record_at``, fails its
-    case.
+    Mutation: recording ``edf_rounding = 0.0`` in ``state_ops._free_inference_info`` or
+    ``state_ops.face_record_at``, or passing ``None`` for ``rows`` in
+    ``state_ops._legacy_active_state``, fails its case.
     """
     slopes, repaired = 6 if rule_in_the_fit else 4, 0
     for seed in range(30):
@@ -1794,8 +1799,8 @@ def test_a_repair_beside_held_levels_keeps_an_infinite_aicc():
     reference is ``8.0`` for ``effective_df`` within ``1e-5`` and ``inf`` for ``aicc`` on more
     than five repaired seeds.
 
-    Mutation: skipping ``edf_from_rows`` in ``counted_parameters``, or omitting the row
-    factors in ``state_ops._legacy_active_state``, fails this test.
+    Mutation: recording ``edf_rounding = 0.0`` in ``state_ops._free_inference_info``, or passing
+    ``None`` for ``rows`` in ``state_ops._legacy_active_state``, fails this test.
     """
     repaired, fixed = 0, LambdaPolicy.fixed
     for seed in range(30):
@@ -1873,8 +1878,9 @@ def test_smoothed_near_copies_keep_their_edf_on_new_rows_and_after_a_repair(rule
     held-out summed ``edf`` and ``edf1``, and post-repair ``effective_df`` and summed ``edf1``,
     within ``1e-5`` with ``edf_rounding < 1e-5``.
 
-    Mutation: omitting the row factor in ``ModelMetrics._reformed_covariance``,
-    ``state_ops._legacy_active_state`` or ``state_ops.face_record_at`` fails its case.
+    Mutation: passing ``4.0 * W`` instead of ``W`` to ``_centred_rows`` in
+    ``ModelMetrics._reformed_covariance``, or to ``_data_rows`` in
+    ``state_ops._legacy_active_state`` or ``state_ops.face_record_at``, fails its case.
     """
     for seed in range(6):
         rng = np.random.default_rng(seed)

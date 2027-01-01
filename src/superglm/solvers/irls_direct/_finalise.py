@@ -239,7 +239,7 @@ def _face_formation_unresolved(matrix: NDArray, face: NDArray, on_face: NDArray,
 def _data_rows(
     dm: DesignMatrix, W: NDArray, system: CenteredSystem, face: NDArray | None = None
 ) -> NDArray:
-    """The data rows' compact factor, projected on ``face`` when there is one."""
+    """Return the centred ``W``-weighted QR factor, projected onto ``face`` when given."""
     centre, centre_lo = system.centre_pair()
     if face is None:
         return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
@@ -286,9 +286,7 @@ def _feature_edf(
         on_face = scaled_root() if face is None else scaled_root() @ face
         scaled = decompose_factor(np.vstack((scaled_rows(), on_face)))
     data, penalty = np.ldexp(data, pair), np.ldexp(penalty, pair)
-    return influence_diagonals(
-        scaled, data, penalty, n, scaled_rows, scaled_root, face=face, sharp=sharp
-    )
+    return influence_diagonals(scaled, data, penalty, n, scaled_rows, scaled_root, face=face)
 
 
 def _retained_rank_info(
