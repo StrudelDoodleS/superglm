@@ -247,10 +247,10 @@ def test_a_refit_on_claims_everywhere_reads_every_row():
     assert fitted._specs["v"]._blank.left_out == 0
 
 
-def stretches(x, cover, *informative, **how):
+def stretches(x, cover, *informative):
     from superglm.features.missing import claimless_stretches
 
-    return claimless_stretches(x, cover, informative, **how)
+    return claimless_stretches(x, cover, informative)
 
 
 @pytest.mark.parametrize("low", [18000, 9000], ids=["end", "middle"])
@@ -315,24 +315,6 @@ def test_cover_that_is_lost_in_the_sum_says_nothing():
         assert stretches(x, np.where(x < 300, 1.0, 1e-17), (x % 2 == 0) & (x < 300)) == ()
 
 
-@pytest.mark.parametrize("cut", [0, 5, 11])
-@pytest.mark.parametrize("none, leaves", [([0], []), ([11, 0, 1], [11, 0, 1])])
-def test_a_closed_curve_has_no_ends(none, leaves, cut):
-    """Pin that closed-curve stretch exclusion is invariant to where the circle is joined.
-
-    A single claimless month beside two single-claim months stays regardless of the join,
-    whereas a three-month claimless winter leaves even when the join cuts through it.
-    """
-    month, claims = np.repeat(np.arange(12), 100), np.full(12, 20)
-    claims[[10, 11] if none == [0] else []], claims[none] = 1, 0
-    says = np.arange(1200) % 100 < claims[month]
-    x = (month - cut) % 12 + 1.0
-    found = stretches(x, np.ones(1200), says, period=12.0)
-    from superglm.features.missing import off_stretches
-
-    np.testing.assert_array_equal(off_stretches(x, found), ~np.isin(month, leaves))
-
-
 def test_rows_off_many_stretches_are_those_on_none():
     from superglm.features.missing import off_stretches
 
@@ -392,31 +374,6 @@ def test_an_offset_that_is_no_exposure_leaves_every_row_in():
     assert fitted._specs["v"]._blank.left_out == 0
 
 
-@pytest.mark.parametrize("weighted", [False, True])
-def test_a_table_of_counts_reads_as_its_labels_written_out(weighted):
-    """Pin that a ``MultinomialLSS`` count table matches its expanded label rows.
-
-    Each table row contributes its class counts as informative responses, scaled by
-    frequency weights when weighted.
-    """
-    law = sg.MultinomialLSS(("no", "yes", "other"))
-    table = np.array([[80, 20, 50]] * 4 + [[100, 0, 50]])
-    v, labels = np.repeat(np.arange(5.0), 150), np.repeat(np.tile(law.classes, 5), table.ravel())
-    how, weight = {"weight_semantics": "frequency"}, np.full(5, 10.0 if weighted else 1.0)
-    counts = pd.DataFrame(table / weight[:, None], columns=law.classes)
-    line = sg.term("v", sg.Piecewise([2.0], missing="average"))
-
-    def read(v, y, **rows):
-        fitted = sg.SuperLSS(law, *law.all_odds(line), **how).fit(pd.DataFrame({"v": v}), y, **rows)
-        return fitted.predict(pd.DataFrame({"v": [np.nan, 0.0, 1.0, 2.0, 3.0]})).to_numpy()
-
-    written_out = warned(lambda: read(v, labels))[0]
-    found = warned(lambda: read(np.arange(5.0), counts, sample_weight=weight))[0]
-    np.testing.assert_allclose(found, written_out, rtol=1e-5)
-    blank, *rest = np.log(found[:, 1] / found[:, 0])
-    assert blank == pytest.approx(np.mean(rest), abs=1e-9)
-
-
 def test_rows_of_another_class_say_nothing_of_a_pair():
     """Pin that third-class rows add no cover to a multinomial class-vs-reference pair.
 
@@ -454,16 +411,6 @@ def test_a_zero_probability_has_two_ends():
     fitted = warned(lambda: sg.SuperLSS(family, *terms).fit(pd.DataFrame({"v": v}), y))[0]
     blank = fitted.predict_parameters(pd.DataFrame({"v": [np.nan]})).iloc[0, -1]
     assert blank == pytest.approx(0.5, abs=1e-3)
-
-
-def test_a_special_level_may_be_all_that_stays():
-    """Pin that blank rows read a remaining special level when all ordered curve levels leave."""
-    label = np.random.default_rng(5).choice([*LEVELS, "other"], 3000)
-    y = np.random.default_rng(6).poisson(np.where(label == "other", 2.0, 0.0)).astype(float)
-    X = pd.DataFrame({"v": pd.Series(label, dtype=object)})
-    term = sg.OrderedCategorical(order=LEVELS, specials=["other"], missing="average")
-    fitted = warned(lambda: model(sg.term("v", term)).fit_reml(X, y))[0]
-    assert blank_row(fitted, X) == pytest.approx(y[label == "other"].mean(), rel=1e-3)
 
 
 def test_every_row_stays_if_every_row_would_leave():

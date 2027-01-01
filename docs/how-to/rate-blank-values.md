@@ -141,9 +141,9 @@ When the blank rows' whole confidence interval lies below every value the term g
 
 A claim-free stretch of a curve (`s()`, `Piecewise`, `Polynomial`, or `OrderedCategorical`) is left out too: consecutive rows along the variable with no claims when the run is too long for chance given the claims beside it. Such a stretch says nothing about the rate and the fitted curve there is set only by smoothing, a relativity cap, or a shape rule, so it is left out even when a cap or shape rule holds the curve. Stretches are found from the training rows before fitting, and `summary()` counts the rows left out beside the blank rows. A short stretch that would have had fewer than about ten claims at the rate beside it often cannot be told from chance and stays in, and the blank row then reads too low.
 
-- **Row counts:** each row counts once (multiplied by its weight under `weight_semantics="frequency"`), and a row of a `MultinomialLSS` count table counts once for each response it holds.
+- **Row counts:** each row counts once (multiplied by its weight under `weight_semantics="frequency"`). NEON: a row of a `MultinomialLSS` count table also counts once, however many responses it holds, so in a table of about 20 rows or fewer a claim-free stretch usually stays in.
 - **Offsets:** exposure given as an offset on the first parameter's log link is allowed for. With a varying offset on any other link, on a later parameter, or on a `MultinomialLSS` odds predictor, no stretch is left out.
-- **Closed and clipped curves:** on a closed curve (one with a `period`), a run may cross the join. Values beyond the end of a curve with `extrapolation="clip"` count at that end, where the curve reads them.
+- **Closed and clipped curves:** NEON: on a closed curve (one with a `period`), a run across the join is tested as two runs, one on each side of it. Values beyond the end of a curve with `extrapolation="clip"` count at that end, where the curve reads them.
 - **Yes/no responses, zero probabilities, and classes:** a stretch is left out when responses are all yes or all no, all zeros or no zeros (for `zero` and `extra_zero`), or only one of the two classes (for one class against another).
 - **If every row would be left out:** all stay.
 

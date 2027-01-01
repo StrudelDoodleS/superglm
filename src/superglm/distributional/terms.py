@@ -693,20 +693,6 @@ def _level_contrasts(
     return contrasts
 
 
-def _own_values(fitted: Any, parameter: str, term: Hashable, beta: NDArray) -> NDArray[np.float64]:
-    """Return ``term``'s coefficients in ``beta`` on its reporting scale.
-
-    For a factor with per-level numeric slopes, evaluates each level at the numeric
-    partners' training averages.
-    """
-    names = _all_blocks(fitted, parameter, term)
-    own = _coefficient_columns(
-        *(fitted.layout.term_slices[f"{parameter}:{name}"] for name in names)
-    )
-    there = _level_contrasts(fitted, parameter, term, own)
-    return beta[own] if there is None else beta @ there
-
-
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
     """The feature that owns the block ``term`` (``_BESIDE``), or None for any other term.
 
@@ -2397,9 +2383,11 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                     level = replace(level, se_log_relativity=None)
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
-            own = _own_values(fitted, state.name, name, beta) if spec._blank.fitted else None
-            read[name] = spec, level, beta[contrast.columns] if own is None else own
-            rows[name] = row
+            own = beta[contrast.columns]
+            slopes = average_slopes(fitted, state.name, name) if spec._blank.fitted else ()
+            for average, block in slopes:
+                own = own[-len(average) :] + average * beta[block]
+            read[name], rows[name] = (spec, level, own), row
             alone += [name] if contrast.alone else []
         said = blank_notes(read, reach, counted=counted, alone=alone)
         notes |= {rows[name]: note for name, note in said.items()}

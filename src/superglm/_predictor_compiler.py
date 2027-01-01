@@ -485,7 +485,6 @@ class _Build:
     centre_held_as_scored: bool = False
     separation_offset: NDArray | None = None
     offset_unread: bool = False
-    separation_counts: NDArray | None = None
     parameter: str = "mean"
     claims: LevelClaims | None = None
     response_ends: tuple = ()
@@ -506,9 +505,8 @@ class _Build:
     def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
         """Return ``(cover, seen)`` for claimless-stretch detection, or ``None`` when unavailable.
 
-        ``cover`` is per-row exposure cover (sample weight times exposure, or pair count for
-        multinomial predictors, zero where the response is ``NaN``). ``seen`` holds one
-        informative-response count array per boundary.
+        ``cover`` is per-row exposure cover (sample weight times exposure, zero where the
+        response is ``NaN``). ``seen`` holds one informative-response count array per boundary.
         """
         if not self.response_ends or self.offset_unread:
             return None
@@ -518,11 +516,8 @@ class _Build:
         # An all-positive stretch is also uninformative for a zero-probability predictor.
         if self.parameter in ("zero", "extra_zero"):
             seen.append(each * ((cover > 0.0) & ~self.informative[0]))
-        if (counts := self.separation_counts) is not None:
-            cover, seen = cover * counts.sum(axis=1), [each * held for held in counts.T]
         if (offset := self.separation_offset) is not None:
-            top = np.max(offset, where=cover > 0.0, initial=-np.inf)
-            cover = cover * np.exp(np.minimum(offset - top, 0.0))
+            cover = cover * np.exp(offset - np.max(offset))
         return np.where(y == y, cover, 0.0), seen
 
     @property
@@ -796,30 +791,18 @@ def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
     here, on, left_out = slice(None) if term.kept is None else term.kept, slice(None), 0
     if not spec._blank.fitted and spec._term_kind != "numeric" and build.evidence:
         (cover, seen), live = build.evidence, build.sample_weight[here] > 0.0
-        axis, period = _axis(spec, x)
+        if spec._term_kind == "ordered":  # Special levels map to NaN, off the curve.
+            places, distinct = pd.factorize(x)
+            axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
+        else:
+            axis = where_read(spec, numbers_of(spec, x))
         seen = [held[here][live] for held in seen]
-        if stretches := claimless_stretches(axis[live], cover[here][live], seen, period):
+        if stretches := claimless_stretches(axis[live], cover[here][live], seen):
             on = off_stretches(axis, stretches)
             left_out = int(np.count_nonzero(~on & live))
     known = [at_end[here][on] for at_end in build.informative]
     row = _average_row(spec, x[on], None if weight is None else weight[on], known)
     return {"row": row, "claimless": stretches, "left_out": left_out}
-
-
-def _axis(spec: Any, x: NDArray) -> tuple[NDArray[np.float64], float | None]:
-    """Return ``(axis, period)`` giving each row's evaluated curve coordinate and closed period.
-
-    Maps values through ``where_read``. Ordered special levels map to ``NaN``, and
-    ``period`` is ``None`` for open curves.
-    """
-    from superglm.features._spline_runtime import period_of
-
-    if spec._term_kind == "ordered":
-        places, distinct = pd.factorize(x)
-        axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
-    else:
-        axis = numbers_of(spec, x)
-    return where_read(spec, axis), period_of(spec)
 
 
 def _average_row(
@@ -1708,7 +1691,6 @@ def compile_predictor_design(
     centre_held_as_scored: bool = False,
     separation_offset: NDArray | None = None,
     offset_unread: bool = False,
-    separation_counts: NDArray | None = None,
     parameter: str = "mean",
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
@@ -1818,7 +1800,6 @@ def compile_predictor_design(
         centre_held_as_scored=centre_held_as_scored,
         separation_offset=separation_offset,
         offset_unread=offset_unread,
-        separation_counts=separation_counts,
         parameter=parameter,
         claims=claims,
         response_ends=response_ends,

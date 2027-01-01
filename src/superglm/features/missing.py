@@ -192,17 +192,14 @@ def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
     Wraps values into one turn for a closed curve and clips out-of-range values
     to ``[_lo, _hi]`` when ``extrapolation="clip"``.
     """
-    from superglm.features._spline_runtime import circle, period_of, turned
+    from superglm.features._spline_runtime import on_axis
 
-    curve = getattr(spec, "_spline", None) or spec
-    if period_of(spec) is not None:
-        return turned(axis, *circle(curve))
-    clipped = getattr(curve, "extrapolation", None) == "clip"
-    return np.clip(axis, curve._lo, curve._hi) if clipped else axis
+    axis, clipped = on_axis(spec, axis), getattr(spec, "extrapolation", None) == "clip"
+    return np.clip(axis, spec._lo, spec._hi) if clipped else axis
 
 
 def claimless_stretches(
-    x: NDArray, cover: NDArray, informative: Iterable[NDArray], period: float | None = None
+    x: NDArray, cover: NDArray, informative: Iterable[NDArray]
 ) -> tuple[tuple[float, float], ...]:
     """Return inclusive ``(low, high)`` stretches of ``x`` with no informative rows beyond chance.
 
@@ -210,21 +207,16 @@ def claimless_stretches(
     ``near`` (up to ``BESIDE * run``), all ``seen`` informative responses fall outside the run
     with conditional probability ``(near / (near + run)) ** seen``. Each run takes the larger
     side's probability (allowing the rate to change across the run) multiplied by the number of
-    runs per turn, and is excluded when that falls below ``CHANCE``.
+    runs, and is excluded when that falls below ``CHANCE``.
 
-    ``cover`` gives per-row exposure cover (sample weight times exposure, or pair count for
-    multinomial predictors), and ``informative`` yields one non-negative informative-response
-    count array per boundary. For a closed curve with ``period``, runs may cross the join.
-    ``NaN`` values in ``x`` lie off the curve (such as ordered special levels), and ``()`` is
-    returned if excluding the stretches would leave no row.
+    ``cover`` gives per-row exposure cover (sample weight times exposure), and ``informative``
+    yields one non-negative informative-response count array per boundary. ``NaN`` values in
+    ``x`` lie off the curve (such as ordered special levels), and ``()`` is returned if excluding
+    the stretches would leave no row of the curve.
     """
     from superglm.features._spline_build import value_counts
 
-    on, turns, found = np.isfinite(x), 1, []
-    if period is not None:  # Tile three turns so every run has neighbours on both sides.
-        turns, x = 3, np.concatenate([x - period, x, x + period])
-        on, cover = np.tile(on, 3), np.tile(cover, 3)
-        informative = [np.tile(held, 3) for held in informative]
+    on, found = np.isfinite(x), []
     values, mass = value_counts(x[on], cover[on])
     mass, last = np.append(0.0, np.cumsum(mass)), len(values)
     for held in informative:
@@ -244,10 +236,9 @@ def claimless_stretches(
         for start, end in (np.maximum(left, 0), low), (high, np.minimum(right, last)):
             near, seen = mass[end] - mass[start], rows[end] - rows[start]
             chance = np.maximum(chance, np.where(end > start, (near / (near + run)) ** seen, 0.0))
-        long = chance * (len(low) / turns) < CHANCE
+        long = chance * len(low) < CHANCE
         found += zip(values[low[long]].tolist(), values[high[long] - 1].tolist(), strict=True)
-    stays = off_stretches(values, found).any() or not on.all()
-    return tuple(found) if stays else ()
+    return tuple(found) if off_stretches(values, found).any() else ()
 
 
 def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArray[np.bool_]:
@@ -260,16 +251,6 @@ def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArr
     low, high = np.array(sorted(stretches)).T
     at = np.searchsorted(low, x, "right") - 1
     return (at < 0) | ~(x <= np.maximum.accumulate(high)[at])
-
-
-def average_text(spec: Any) -> str:
-    """Return ``"the term's average"``, noting any rows excluded on boundary-only stretches."""
-    if not (out := spec._blank.left_out):
-        return "the term's average"
-    return (
-        f"the term's average (without {counted_rows(out)} on stretches where "
-        "responses are all 0, all 1, never 0, or all right-censored)"
-    )
 
 
 def centred_on(spec: Any, n_levels: int) -> NDArray[np.bool_] | None:

@@ -131,7 +131,6 @@ from superglm.features.missing import (
     mark_dates,
     naming_blanks,
     record_claims,
-    takes_blanks,
     warn_blanks,
     warn_no_level,
 )
@@ -1285,19 +1284,6 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
     )
 
 
-def _class_counts(
-    family: DistributionalFamily, predictors: Sequence[Predictor], y: NDArray
-) -> NDArray | None:
-    """Return per-row ``(class, reference)`` counts for every predictor, or ``None`` when unused.
-
-    Evaluates ``family.predictor_counts(y)`` only when the family provides it and at least one
-    predictor contains a term that opts in to blank values.
-    """
-    counts = getattr(family, "predictor_counts", None)
-    asked = any(takes_blanks(spec) for each in predictors for spec in each.features.values())
-    return counts(y) if asked and counts is not None else None
-
-
 def _awaited_change_points(
     compiled: Sequence[CompiledPredictor], frame: EagerFrame, weight: NDArray
 ) -> Placements | None:
@@ -1494,7 +1480,6 @@ def _fit_once(
                 n_bins_config=n_bins,
                 separation_boundaries=None if separation_boundaries is None else curves_read[0],
                 separation_response=curves_read[1],
-                separation_counts=_class_counts(family, templates, retained_y),
                 claims=level_claims(family, response_ends, retained_y, likelihood_plan)
                 if response_ends is not None
                 and any(
