@@ -529,9 +529,8 @@ def test_infinite_moments_are_named():
     assert gamma == {"mean": pytest.approx(1000.0), "spread": pytest.approx(0.6)}
     lognormal = law_moments(LogNormalLS(), np.array([[1000.0, 0.6]]), scale="log10")[0]
     assert lognormal["spread"] == pytest.approx(0.658, abs=1e-3)
-    # The two-piece laws have no closed-form variance.
     two_piece = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 0.5, 0.2]]), scale="log10")
-    assert two_piece[0]["mean"] == pytest.approx(1000.0) and two_piece[0]["spread"] is None
+    assert two_piece[0] == {"mean": pytest.approx(1000.0), "spread": pytest.approx(0.585168256)}
     json.dumps(lomax + [gaussian, gamma, lognormal, *two_piece], allow_nan=False)
     # A finite CV is a number where its variance leaves float64, and not an infinite one.
     for family, row, cv in (

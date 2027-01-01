@@ -386,10 +386,14 @@ def real_line_variance(scale: NDArray, skew: NDArray) -> NDArray[np.float64]:
 def log_normal_variance(mean: NDArray, scale: NDArray, skew: NDArray) -> NDArray[np.float64]:
     """NEON: ``Var[Y] = E[Y]^2 (K(2 sigma, eps) / K(sigma, eps)^2 - 1)`` for the log-normal variant.
 
-    ``Y^2`` has twice the location and twice the scale of ``Y``.
+    ``Y^2`` has twice the location and twice the scale of ``Y``. The difference of logarithms
+    rounds to about 1e-16, so below a scale of 1e-4 it is ``sigma^2 (log K)''``, right to
+    ``sigma^2``.
     """
     m, sigma = _positive_vector(mean, name="mean"), _positive_vector(scale, name="scale")
-    spread = log_mean_loading(2.0 * sigma, skew)[0] - 2.0 * log_mean_loading(sigma, skew)[0]
+    logk, _, _, bend, *_ = log_mean_loading(sigma, skew)
+    spread = log_mean_loading(2.0 * sigma, skew)[0] - 2.0 * logk
+    spread = np.where(sigma < 1e-4, sigma * sigma * bend, spread)
     with np.errstate(over="ignore"):
         return readonly(m * m * np.expm1(spread))
 

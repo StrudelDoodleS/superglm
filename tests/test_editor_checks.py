@@ -771,10 +771,11 @@ def test_any_label_the_fit_accepts_is_grouped():
 
 
 def test_each_rows_variance_is_simulated_once_for_every_table(monkeypatch):
-    """A two-piece normal has a quantile function but no closed-form variance, so actual over
-    expected simulates each row's predictive variance. Every table reads the same rows at the
+    """NEON: A law with a quantile function that states no variance (here a two-piece normal without
+    its own), so actual over expected simulates each row's. Every table reads the same rows at the
     same seed, so the body draws them once for its band table and its two input tables, and each
     table's interval is the library's own. Mutation check: drawing per table draws three times."""
+    monkeypatch.setattr(TwoPieceNormalLSS, "variance", None)
     family = TwoPieceNormalLSS()
     rng = np.random.default_rng(SEED)
     X = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 300), "g": rng.choice(GROUPS, 300)})

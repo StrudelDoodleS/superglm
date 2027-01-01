@@ -563,7 +563,7 @@ class _TrialFitter:
                 if reuse_source is None:
                     raise
                 # NEON: A step this long ends where no curvature can be read: try a shorter one.
-                return reuse_source, None
+                return replace(reuse_source, iterations=0, history=(), backtracking_steps=0), None
         else:
             result = _fit_endpoint_authority_stationary(
                 self.family,
