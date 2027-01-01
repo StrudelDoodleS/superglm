@@ -207,9 +207,11 @@ class LSSFolds:
         if getattr(self.model, "_model", None) is not None:
             require_bounds(self.model._model, "the model", truncation, censored)
         arrays = unvalidated_bound_arrays(truncation, censored, len(y))
+        if arrays is None:
+            return None
         kept = np.arange(len(y)) if sample_weight is None else np.flatnonzero(sample_weight > 0.0)
         bounds = observed_rows(self.family, y[kept], arrays, kept).bounds
-        return None if arrays is None or bounds is None else RowBounds(*arrays, bounds.digest)
+        return None if bounds is None else RowBounds(*arrays, bounds.digest)
 
     def unset_smoothing(self) -> list[str]:
         """Penalty names not fixed by a declaration on a fitted model; empty when unfitted."""
