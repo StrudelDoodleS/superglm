@@ -7,7 +7,7 @@ original levels at inference/plotting time.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from typing import Any
@@ -40,6 +40,11 @@ class LevelGrouping:
     group_to_originals: dict[str, list[str]]
     all_original_levels: list[str]
     grouped_levels: list[str]
+
+    def _members_of(self, levels: Iterable[Any]) -> list[str]:
+        """Return original levels whose group appears in ``levels``, in original order."""
+        fitted, group = set(map(str, levels)), self.original_to_group
+        return [level for level in self.all_original_levels if str(group[level]) in fitted]
 
 
 def read_at(spec: Any, levels: Sequence[Any] | NDArray) -> NDArray:

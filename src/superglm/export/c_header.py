@@ -1,11 +1,14 @@
 """C99 header exporter for single-row scoring of a fitted ``SuperGLM`` (``SuperGLM.to_c``).
 
-``c_text`` validates ``name`` and ``within``, extracts terms via ``_c_parts.parts_of`` and
-dispatches to piecewise-cubic C generation or ``c_tables.fixed_text``. Both routes share
-``whole_text``, ``reading``, ``mean_lines``, ``function``, ``table``, ``number`` and ``said``.
-Text derived from user data reaches the header only through ``said`` and ``_c_parts.Names``.
+``c_text`` validates ``name`` and ``within`` and wraps the emitted scorers behind one include
+guard. ``text_of`` writes one scorer, as piecewise-cubic C or via ``c_tables.fixed_text``, from
+``_c_parts.parts_of`` and an ``Answer``, allowing ``lss_c_header`` to emit each parameter of a
+``SuperLSS`` through the same path. Both routes share ``inverse_of``, ``whole_text``,
+``reading``, ``function``, ``table``, ``number`` and ``said``. Text derived from user data
+reaches the header only through ``said`` and ``_c_parts.Names``.
 
-Not here: whole-number look-up tables for ``within=`` (``c_tables``).
+Not here: whole-number look-up tables for ``within=`` (``c_tables``) and per-parameter
+``SuperLSS`` export (``lss_c_header``).
 
 Method: floating-point constants use Python's shortest round-trip decimal representation (at
 most 17 significant digits), reading back to the identical binary64 value (Goldberg 1991,
@@ -25,8 +28,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm import links
-from superglm._family_link import pair_of, working_mean_band
-from superglm.export._c_parts import Input, Names, Part, Parts, is_free, parts_of, refuse
+from superglm._family_link import _has_arithmetic_override, pair_of, working_mean_band
+from superglm.export._c_parts import Answer, Input, Names, Part, Parts, is_free, parts_of, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 
 
@@ -74,6 +77,26 @@ _MEANS: dict[type, Callable[[Any], str]] = {
 }
 
 
+def inverse_of(link: Any, means: dict, everywhere: tuple | None) -> tuple[list[str], str]:
+    """Return ``(guard_lines, inverse_expr)`` for ``link`` from the mapping ``means``.
+
+    ``means`` maps supported link classes to builders returning the C inverse-link expression.
+    When ``link`` declares no ``eta`` domain and its inverse is not ``eta``, ``everywhere``
+    supplies the fallback open interval to guard against (``None`` omits the guard).
+    """
+    if type(link) not in means or _has_arithmetic_override(link):
+        raise refuse(
+            f"the link {type(link).__name__}, which is not one of superglm's own",
+            f"Refit with one of {', '.join(map(repr, links._LINK_SHORTCUTS))}.",
+        )
+    mean = means[type(link)](link)
+    domain = links.declared_eta_domain(link) or (None if mean == "eta" else everywhere)
+    if domain is None:
+        return [], mean
+    low, high = map(number, domain)
+    return [f"if (!(eta > {low} && eta < {high})) return {NAN};"], mean
+
+
 def mean_lines(model: Any) -> list[str]:
     """Return C statements that map ``eta`` through the inverse link and return the predicted mean.
 
@@ -82,18 +105,8 @@ def mean_lines(model: Any) -> list[str]:
     working mean range.
     """
     family, link = model._distribution, model._link
-    pair = pair_of(family, link)
-    if not pair.link_is_shipped:
-        raise refuse(
-            f"the link {type(link).__name__}, which is not one of superglm's own",
-            f"Refit with one of {', '.join(map(repr, links._LINK_SHORTCUTS))}.",
-        )
-    lines, domain = [], links.declared_eta_domain(link)
-    if domain is not None:
-        inside = f"eta > {number(domain[0])} && eta < {number(domain[1])}"
-        lines.append(f"if (!({inside})) return {NAN};")
-    mean = _MEANS[type(link)](link)
-    if pair.tail_rows:
+    lines, mean = inverse_of(link, _MEANS, None)
+    if pair_of(family, link).tail_rows:
         return [*lines, f"return {mean};"]
     least, most = links.stabilize_eta(np.array([-math.inf, math.inf]), link)
     if math.isfinite(least):
@@ -121,32 +134,22 @@ def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:
     return f"\nstatic inline {kind} {name}({given}) {{\n    " + "\n    ".join(lines) + "\n}\n"
 
 
-def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: list[str]) -> str:
-    """Assemble the complete C99 header from its header comment, enums, helpers and scorer body.
+def whole_text(answer: Answer, parts: Parts, gap: list[str], before: str, body: list[str]) -> str:
+    """Assemble one C scorer from its header comment, ``enum`` definitions, helpers and body.
 
-    ``gap`` supplies the comment lines stating accuracy against ``predict()``, ``before`` holds
-    helper definitions emitted before the scorer, and ``body`` computes ``eta`` in the scorer.
+    ``gap`` supplies the comment lines stating accuracy against ``answer.reader``, ``before``
+    holds helper definitions emitted ahead of the scorer, and ``body`` computes ``eta`` before
+    ``answer.lines`` converts and returns it.
     """
     names, f, count = parts.names, parts.names.function, len(parts.parts)
     lines = [
-        f"Fitted superglm model: {said(type(model._distribution).__name__)} family, "
-        f"{type(model._link).__name__}, {count} term{'s' * (count != 1)}.",
+        f"Fitted superglm model: {answer.title}, {count} term{'s' * (count != 1)}.",
         *gap,
-        "Returns NAN for any row that model.predict() refuses.",
+        f"Returns NAN for any row that {answer.reader} refuses{answer.but}.",
         "Inputs, in order:",
         *(f'  {i.name}: "{said(i.column)}", {i.about}.' for i in parts.inputs),
     ]
     text = "/* " + "\n * ".join(lines) + "\n */\n"
-    text += f"""#ifndef SUPERGLM_{f}_H
-#define SUPERGLM_{f}_H
-
-#include <math.h>
-#include <stdint.h>
-
-#ifdef __FAST_MATH__
-#error "Compile this header without -ffast-math: it uses NAN for blank and refused inputs."
-#endif
-"""
     for given in parts.inputs:
         if given.names:
             shown = [*(f'"{said(label)}"' for label in given.labels), "any other level"]
@@ -156,8 +159,8 @@ def whole_text(model: Any, parts: Parts, gap: Sequence[str], before: str, body: 
             ]
             text += f"\nenum {names.own(f'{given.name}_level')} {{\n{''.join(each)}}};\n"
     arguments = [f"{'int' if i.names else 'double'} {i.name}" for i in parts.inputs]
-    last = function("double", f, ", ".join(arguments) or "void", [*body, *mean_lines(model)])
-    return f"{text}{before}{last}\n#endif\n"
+    last = function("double", f, ", ".join(arguments) or "void", [*body, *answer.lines])
+    return f"{text}{before}{last}"
 
 
 def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
@@ -219,11 +222,11 @@ def _by_factor(part: Part, by: Input, own: str, names: Names, piece: str) -> str
     return text + function("double", own, "double x, int level", lines)
 
 
-def _exact_text(model: Any, parts: Parts) -> str:
-    """Emit the C99 header evaluating each curve directly as piecewise cubic polynomials."""
+def _exact_text(answer: Answer, parts: Parts) -> str:
+    """Emit the scorer evaluating each curve directly as piecewise cubic polynomials."""
     names = parts.names
     says = [
-        f"{names.function}() returns the single-row prediction of model.predict(), to rounding.",
+        f"{names.function}() returns the single-row prediction of {answer.reader}, to rounding.",
         f"The linear predictor agrees within {_EXACTNESS_TOLERANCE:g} of summed term magnitudes.",
     ]
     text, refused, read = reading(parts)
@@ -260,11 +263,36 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
         added.append(f"{own}({reads})")
     added += ["offset"] if parts.offset else []
     body = ["double eta;", *refused, "eta = " + "\n        + ".join(added) + ";"]
-    return whole_text(model, parts, says, text, body)
+    return whole_text(answer, parts, says, text, body)
 
 
-def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
-    """Return the C99 header string for ``SuperGLM.to_c``."""
+def text_of(answer: Answer, parts: Parts, within: float | None) -> str:
+    """Return one C scorer as piecewise cubics, or as look-up tables when ``within`` is set."""
+    if within is None:
+        return _exact_text(answer, parts)
+    from superglm.export.c_tables import fixed_text
+
+    return fixed_text(answer, parts, float(within))
+
+
+def _mean_text(model: Any, within: float | None, name: str) -> str:
+    """Return the C scorer for a fitted ``SuperGLM`` matching ``model.predict()``."""
+    from superglm.export.rating_tables import _fit_used_offset
+
+    parts = parts_of(model, Names(name), "as in predict(offset=)" * _fit_used_offset(model))
+    title = f"{said(type(model._distribution).__name__)} family, {type(model._link).__name__}"
+    answer = Answer(title, "model.predict()", model._link, mean_lines(model))
+    return text_of(answer, parts, within)
+
+
+def c_text(model: Any, within: float | None, name: str, write: Callable = _mean_text) -> str:
+    """Return the complete C99 header string for ``to_c``.
+
+    Validates ``name`` and ``within``, calls ``write(model, within, name)`` for the leading
+    comment and scorer text, and wraps all scorers behind one header-level include guard
+    (``SUPERGLM_<name>_H``) so that including two different headers with a colliding function
+    name fails to compile rather than silently dropping one definition.
+    """
     if not isinstance(name, str) or len(name) > 31 or not is_free(name):
         raise ValueError(
             "name= must be a C identifier of at most 31 ASCII letters, digits and single "
@@ -279,9 +307,16 @@ def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
             "within= takes a number above 0 (the maximum gap from predict() on the scale of the "
             f"linear predictor); got {within!r}. Pass a positive finite float, or omit within=."
         )
-    parts = parts_of(model, name)
-    if within is None:
-        return _exact_text(model, parts)
-    from superglm.export.c_tables import fixed_text
+    comment, end, scorers = write(model, within, name).partition("*/\n")
+    return f"""{comment}{end}#ifndef SUPERGLM_{name}_H
+#define SUPERGLM_{name}_H
 
-    return fixed_text(model, parts, float(within))
+#include <math.h>
+#include <stdint.h>
+
+#ifdef __FAST_MATH__
+#error "Compile this header without -ffast-math: it uses NAN for blank and refused inputs."
+#endif
+{scorers}
+#endif
+"""

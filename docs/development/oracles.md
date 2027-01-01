@@ -299,6 +299,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | Rating tables and the workbook | mgcv, glmmTMB, R | 300 policies rated from the file by its notes: Poisson (main effects, interactions, random effect) 5e-4; gamma, negative binomial and log-normal 1e-5; banded sheet within its stated prediction change | `test_outside_answers.py`; `outside_answers_mgcv.R`, `outside_answers_glmmtmb.R`, `outside_answers_r.R` | PR |
 | | none | Surfaces and factor smooths in the workbook: compared only with our own `predict` | | |
 | The C header (`to_c`) | none | Compiled with the host C/C++ compiler and compared only against our own `predict()` (within `1e-12`, or within the header's stated maximum gap under `within=`) in `test_c_header.py` | | |
+| The C header per parameter (`SuperLSS.to_c`) | none | Compiled with the host C/C++ compiler and compared only against our own `predict_parameters()` (within `1e-12`, or within each parameter's stated maximum gap under `within=`) in `test_c_header_lss.py` | | |
 | Quantiles, chances, layers, expected shortfall | own reference | SciPy and mpmath, parameters given | `test_distribution_function_protocol.py`, `test_lss_expected_shortfall.py`, `test_splice_law.py` | PR |
 | Interval of a quantile; `portfolio` | own reference | Hurdle gamma: 100,000 simulated books and 200,000 quantile draws from R's fit, within four standard errors of 4,000 draws | `test_outside_answers.py`; `outside_answers_r.R` | PR |
 | Interval of a chance or a layer | none | | | |

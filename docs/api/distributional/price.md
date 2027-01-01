@@ -47,8 +47,10 @@ shared coefficient draws induce.
 {py:meth}`~superglm.SuperLSS.export_rating_tables` write one multiplicative rating table per
 parameter that has one, as objects or as a workbook; see the [how-to on exporting them](../../how-to/export-distributional-rating-tables.md).
 {py:meth}`~superglm.SuperLSS.to_python` writes the model as Python that refits it on the same
-rows. {py:meth}`~superglm.SuperLSS.to_c` is not supported yet and raises `NotImplementedError`: C
-header export currently supports {py:class}`~superglm.SuperGLM` only.
+rows. {py:meth}`~superglm.SuperLSS.to_c` writes a self-contained C99 header with one function
+per parameter for single-row scoring in nanoseconds; see
+[the example below](#each-parameter-in-c) and
+[Score a fitted model in C](../../how-to/score-a-model-in-c.md).
 
 ```{eval-rst}
 .. autosummary::
@@ -204,3 +206,23 @@ against an observed 5.83 million, and the 5% to 95% interval spans 4.6% of the
 mean: the aggregate is far tighter than any single policy because the row
 draws average out, while the coefficient draws they share keep it from being
 tighter still.
+
+### Each parameter in C
+
+`to_c()` writes the fitted model as one self-contained C99 header. Each parameter gets its own C
+function, taking only the columns that parameter uses. Here `amount_location` takes `age` and
+`region`, while `amount_scale` takes `age` alone.
+
+```{code-cell} ipython3
+header = model.to_c(name="amount")
+print("\n".join(line for line in header.splitlines() if line.startswith(" *   amount_")))
+print("\n".join(line for line in header.splitlines() if "double amount_location(" in line))
+print("\n".join(line for line in header.splitlines() if "double amount_scale(" in line))
+```
+
+Each function returns one column of `predict_parameters()` for a single row, to floating-point
+rounding. Save the string to a `.h` file and `#include` it from C or C++; pass `region` using the
+`enum` constants defined in the header. Because this model is parametrised by log-scale location
+and scale, its mean depends on both parameters, so the header comment states that no single
+function returns `predict()`. Pass `within=` for whole-number look-up tables instead of piecewise
+cubics.

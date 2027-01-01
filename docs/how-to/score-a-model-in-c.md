@@ -81,6 +81,33 @@ With `within=`, the header also defines the core (`score_core()`), evaluating th
 - **Values outside and refused rows:** Past a curve's ends, the header follows the term's `extrapolation=`. With `within=`, a curve that is not flat past its ends returns `NAN` outside the range stated in the head, which extends the fitted range to the end of its outer cell. Any row that `predict()` refuses returns `NAN`.
 - **Compiler flags:** Building with `-ffast-math` stops with an `#error` directive, because `-ffast-math` breaks the `NAN` checks.
 
+## A model of several parameters
+
+`SuperLSS.to_c()` writes one header with one function for each parameter of the distribution. Here is a wind-speed model with both a location and a scale:
+
+```python
+wind = pd.DataFrame({"hour": rng.uniform(0, 24, n), "site": rng.choice(["coast", "hill"], n)})
+speed = 8 + 2 * np.sin(wind["hour"] / 4) + rng.normal(0, 1 + (wind["site"] == "hill"))
+
+both = sg.SuperLSS(
+    sg.GaussianLS(),
+    location=[sg.s("hour"), sg.cat("site", base="coast")],
+    scale=[sg.cat("site", base="coast")],
+).fit_reml(wind, speed)
+Path("wind.h").write_text(both.to_c(name="wind"))
+```
+
+```c
+double centre = wind_location(18.25, WIND_LOCATION_SITE_HILL);
+double spread = wind_scale(WIND_SCALE_SITE_HILL);
+```
+
+- **Arguments and return values:** Each function returns one column of `predict_parameters()`. It takes only the columns its own parameter reads, or `void` if that parameter has no terms and no offset. When that parameter has offsets, pass their sum as the final `double offset` argument; the comment above the function says which columns and arrays to add.
+- **Which function is `predict()`:** The comment at the top of the header names the function that matches `predict()`. Where `predict()` combines several parameters, the comment says so and no single function returns it. `predict()` is `NaN` on every row where any of the functions is, for example where a spread has no value far outside the data, so check them all before you use the mean.
+- **Rows without a distribution:** In some families, each parameter can be valid on its own while the combination defines no distribution. Examples are a count hurdle in its mean parametrisation (whose mean must exceed the probability of a count above 0), and the mean form of the generalised gamma or GB2. On such a row, `predict_parameters()` puts `NaN` in the mean column and `predict()` returns `NaN`. Because each C function reads only its own parameter's columns, the mean function still returns a number; the header comment notes this whenever the family has such rows.
+- **Factor constants:** Each function defines its own `enum` constants, even when two parameters read the same column (`WIND_LOCATION_SITE_HILL` and `WIND_SCALE_SITE_HILL`), because their fitted levels can differ.
+- **Look-up tables (`within=`):** With `within=`, each function keeps within that gap on the scale of its own linear predictor. A link whose domain ends at `0` — such as `"inverse"`, `"inverse_squared"` or a negative-power link — needs care. A linear predictor closer to `0` than the gap can cross `0` when rounded to a table cell: a row the model refuses may get a very large number, and a valid row may get `NAN`. Leave `within=` out for those links.
+
 ## Every night together with `update()`
 
 Combine `to_c()` with [nightly updates](update-with-new-rows.md) to refresh the C header without refitting from all past rows:
@@ -100,7 +127,6 @@ Each of the following is refused with a message stating the term and what to do 
 - a curve by factor combined with `within=`;
 - factor smooths;
 - curves of degree above 3;
-- a custom link or term class not shipped by superglm;
-- `SuperLSS`.
+- a custom link or term class not shipped by superglm.
 
 For models that have rating tables, use `export_rating_tables()` instead (see [Deployment](deploy-a-fitted-model.md) and the [Deploy API reference](../api/model/deploy.md)).

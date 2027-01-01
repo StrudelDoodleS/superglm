@@ -17,13 +17,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, Context
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm import links
-from superglm.export._c_parts import Part, Parts, at, power_over, refuse
+from superglm.export._c_parts import Answer, Part, Parts, at, power_over, refuse
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.export.c_header import NAN, function, number, reading, table, whole_text
 
@@ -199,8 +198,8 @@ def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
     return "\n    else ".join([*chain, f"{{ sum += {add}; }}"])
 
 
-def fixed_text(model: Any, parts: Parts, within: float) -> str:
-    """Emit the C99 header with whole-number look-up tables within ``within`` of ``predict()``."""
+def fixed_text(answer: Answer, parts: Parts, within: float) -> str:
+    """Emit the scorer with whole-number look-up tables within ``within`` of ``predict()``."""
     names, f = parts.names, parts.names.function
     for part in parts.parts:
         if part.by is not None:
@@ -285,7 +284,7 @@ static inline int32_t {cells}(double x, double scale) {{
     body.append(f"if (no_answer) return {NAN};")
     body.append(f"eta = (double)sum * {number(unit)}{' + offset' if parts.offset else ''};")
 
-    means, link = "the prediction before the inverse link", type(model._link)
+    means, link = "the prediction before the inverse link", type(answer.link)
     if link is links.IdentityLink:
         means = "the prediction itself"
     elif link is links.LogLink:
@@ -293,7 +292,7 @@ static inline int32_t {cells}(double x, double scale) {{
             means = f"{100 * np.expm1(bound):.3g} per cent of the prediction"
     before = ", before the offset is added" if parts.offset else ""
     says = [
-        f"{f}() is never further than {bound!r} from model.predict() on the scale of",
+        f"{f}() is never further than {bound!r} from {answer.reader} on the scale of",
         f"the linear predictor ({means}){before}; proved for every input, not sampled.",
         f"{core}() is the same model in whole numbers only.",
         f"It returns the linear predictor in units of {number(unit)}, or sets *no_answer to 1.",
@@ -303,4 +302,4 @@ static inline int32_t {cells}(double x, double scale) {{
     ]
     if parts.offset:
         says.append(f"The offset is added after {core}() and is not included in its sum.")
-    return whole_text(model, replace(parts, inputs=tuple(inputs.values())), says, text, body)
+    return whole_text(answer, replace(parts, inputs=tuple(inputs.values())), says, text, body)

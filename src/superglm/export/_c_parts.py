@@ -3,7 +3,8 @@
 ``parts_of`` walks a fitted model's terms once into ``Parts``, holding the function's
 ``Input`` arguments (named safely by ``Names`` and ``is_free``) and one ``Part`` per term
 describing what it adds to the linear predictor as piecewise cubic polynomials or per-level
-values. ``at`` evaluates a polynomial table as the emitted C does, and ``refuse`` builds a
+values; ``Answer`` records the quantity and C return statements for the function.
+``at`` evaluates a polynomial table as the emitted C does, and ``refuse`` builds a
 ``NotImplementedError`` for unsupported models or options.
 
 Not here: C source formatting (``c_header``) and whole-number look-up tables (``c_tables``).
@@ -19,7 +20,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -86,10 +87,10 @@ class Names:
     identifier.
     """
 
-    def __init__(self, function: str) -> None:
+    def __init__(self, function: str, others: Iterable[str] = ()) -> None:
         self.function = function
         # Beside C's own words, the variables of the functions that take the user's names.
-        self.taken = {function, "eta", "sum", "no_answer"}
+        self.taken = {function, "eta", "sum", "no_answer", *others}
 
     def of(self, value: Any, before: str = "") -> str:
         """Return a unique safe identifier for ``value``, prefixed with ``before`` if given.
@@ -173,6 +174,24 @@ class Parts:
     intercept: float
     offset: bool
     names: Names
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Specification of the value returned by one generated C scoring function.
+
+    ``title`` describes the family, parameter (if any) and link for the header comment, ``reader``
+    is the Python expression returning the same quantity, ``link`` is the link object, ``lines``
+    are the C statements that map ``eta`` to the returned value, and ``but`` is an optional clause
+    naming rows that ``reader`` blanks to ``NaN`` but the single-parameter C function cannot
+    detect.
+    """
+
+    title: str
+    reader: str
+    link: Any
+    lines: list[str]
+    but: str = ""
 
 
 def refuse(what: str, instead: str) -> NotImplementedError:
@@ -352,10 +371,22 @@ def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
         return [math.nan] if len(labels) == 1 else [_by_level(read, [one])[0] for one in labels]
 
 
+def _labels(spec: Any) -> list:
+    """Return the deduplicated known labels of a fitted factor or random-effect ``spec``.
+
+    Expands merged groups to their original levels and includes levels known only from another
+    piece of a splice (``_levels_elsewhere``).
+    """
+    levels = spec._ordered_levels if spec._term_kind == "ordered" else spec._levels
+    if (grouping := getattr(spec, "_grouping", None)) is not None:
+        return grouping._members_of(levels)
+    return list(dict.fromkeys([*levels, *getattr(spec, "_levels_elsewhere", ())]))
+
+
 def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
     """Build a ``Part`` of per-level values for a categorical, ordered or random-effect term."""
     column, read = term["name"], _read_term(model, term)
-    labels = list(model.term_inference(column, with_se=False).levels)
+    labels = _labels(term["spec"])
     known = [(k, v) for k, v in zip(labels, _by_level(read, labels)) if not math.isnan(v)]
     other = _by_level(read, [_OTHER])[0]
     name = names.of(column)
@@ -399,15 +430,18 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 
 
-def parts_of(model: Any, function: str) -> Parts:
-    """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name."""
-    from superglm.export.rating_tables import _fit_used_offset
+def parts_of(model: Any, names: Names, offset: str) -> Parts:
+    """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name.
+
+    ``model`` may also be the single-parameter adapter built for a ``SuperLSS`` parameter
+    (``lss_c_header``). A non-empty ``offset`` adds a trailing ``offset`` input and supplies
+    its source description for the header comment; an empty string omits it.
+    """
     from superglm.model.base import _prediction_plan, prediction_centred_state
 
     intercept, _, rest = prediction_centred_state(model.result)
-    names, plan = Names(function), _prediction_plan(model)
+    plan = _prediction_plan(model)
     intercept += rest or 0.0
-    offset = _fit_used_offset(model)
     names.taken |= {"offset"} if offset else set()
     parts: list[Part] = []
     with unseen_routing_quiet():
@@ -437,6 +471,6 @@ def parts_of(model: Any, function: str) -> Parts:
             parts.append(_factor_part(model, term, inputs, abs(intercept)))
     if offset:
         given = inputs.pop(OFFSET, Input(OFFSET, "offset", ""))
-        about = "added to the linear predictor, as in predict(offset=)"
+        about = f"added to the linear predictor, {offset}"
         inputs[OFFSET] = replace(given, about=f"{about}; {given.about}" if given.about else about)
-    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), offset, names)
+    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), bool(offset), names)

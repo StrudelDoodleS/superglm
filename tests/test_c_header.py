@@ -894,8 +894,11 @@ def test_refusals_name_the_term_and_say_what_to_do():
         _fit([sg.term("x", _Doubled(n_knots=4))]).to_c()
     with pytest.raises(NotImplementedError, match="'area', a term of the class _Shifted"):
         _fit([sg.term("area", _Shifted())]).to_c()
-    with pytest.raises(NotImplementedError, match="SuperLSS.*export_rating_tables"):
-        sg.SuperLSS(sg.GaussianLS(), location=[sg.s("x")]).to_c()
+    X, lift, rng = _data()
+    surface = [sg.s("x", k=5), sg.s("z", k=5), sg.ti("x", "z")]  # Unsupported term on scale.
+    spread = sg.SuperLSS(sg.GaussianLS(), scale=surface).fit_reml(X, lift + rng.normal(size=N))
+    with pytest.raises(NotImplementedError, match="interaction 'x:z'.*Refit without this one"):
+        spread.to_c()
     with pytest.raises(RuntimeError, match="[Nn]ot fitted"):
         sg.SuperGLM(family="gaussian", terms=[sg.s("x")]).to_c()
 

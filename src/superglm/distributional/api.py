@@ -2903,17 +2903,76 @@ class SuperLSS:
 
         return python_text(self)
 
-    def to_c(self, **options: Any) -> str:
-        """Raise ``NotImplementedError``; C header export is not yet supported for ``SuperLSS``.
+    def to_c(self, *, within: float | None = None, name: str = "score") -> str:
+        """Return the fitted model as a self-contained C99 header with one function per parameter.
 
-        Use :meth:`export_rating_tables` to export per-parameter rating tables, or fit a
-        single-predictor mean model with :meth:`~superglm.SuperGLM.to_c`.
+        Use this when a compiled C or C++ program, another language calling C, or a small device
+        needs single-row parameter predictions in nanoseconds without Python. With
+        ``name="wind"``, a location-and-scale model defines ``wind_location(...)`` and
+        ``wind_scale(...)``. Each function returns one row's entry of :meth:`predict_parameters`
+        for that parameter to floating-point rounding. It takes only the columns its own parameter
+        reads, in term order, followed by ``double offset`` if that parameter has an offset (the
+        sum of its offsets). A parameter with no terms and no offset takes ``void``.
+
+        The comment at the top of the header states which function matches :meth:`predict`, or
+        states that no single function returns it when :meth:`predict` combines several parameters
+        (such as ``ZIP(parametrisation="base")`` or ``LogNormalLS(parametrisation="location")``).
+        :meth:`predict` is ``NaN`` on every row where any function is, so check them all before
+        using the mean. For families that admit rows whose parameters together form no valid
+        distribution, :meth:`predict_parameters` puts ``NaN`` in the mean column (and
+        :meth:`predict` returns ``NaN``), whereas the C function for the mean reads only its own
+        columns and returns its value; the header comment notes this where applicable. Blanks,
+        unseen levels, extrapolation, refused inputs, thread safety and compiler requirements follow
+        :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`: the header needs only ``<math.h>`` and
+        ``<stdint.h>``, compiles as C99 or C++, and refuses ``-ffast-math``. Two parameters reading
+        the same factor each define their own ``enum`` constants, because their fitted levels can
+        differ.
+
+        Parameters
+        ----------
+        within : float, optional
+            Write each curve as a look-up table of whole numbers, keeping each function within
+            ``within`` of :meth:`predict_parameters` on the scale of its own linear predictor,
+            along with a whole-number ``<name>_<parameter>_core()`` helper. See
+            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`.
+        name : str, default "score"
+            Prefix for the generated C function names: a free C identifier of at most 31
+            characters. Each parameter name is appended after an underscore (sanitised to a free
+            C identifier).
+
+        Returns
+        -------
+        str
+            Text of the self-contained C99 header (also valid C++).
+
+        Raises
+        ------
+        NotImplementedError
+            If any parameter contains a term, interaction or link refused by
+            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`, including a curve by factor with
+            ``within`` set or a custom link.
+        ValueError
+            If ``name`` is not a free C identifier, ``within`` is not a positive finite number,
+            or the requested ``within`` exceeds the cell limit or 32-bit whole-number precision.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"hour": rng.uniform(0, 24, 800)})
+        >>> y = rng.normal(np.sin(X["hour"] / 4), 0.2 + 0.02 * X["hour"])
+        >>> model = sg.SuperLSS(
+        ...     sg.GaussianLS(), location=[sg.s("hour")], scale=[sg.s("hour")]
+        ... ).fit_reml(X, y)
+        >>> text = model.to_c(name="wind")
+        >>> "double wind_location(double hour)" in text, "double wind_scale(double hour)" in text
+        (True, True)
         """
-        raise NotImplementedError(
-            "SuperLSS.to_c() is not supported yet because a SuperLSS has a separate predictor for "
-            "each distribution parameter. Use export_rating_tables() to export per-parameter "
-            "tables, or fit the mean with SuperGLM.to_c()."
-        )
+        from superglm.export.c_header import c_text
+        from superglm.export.lss_c_header import parameters_text
+
+        return c_text(self, within, name, parameters_text)
 
     def summary(
         self,
