@@ -573,6 +573,7 @@ def fit_distributional_efs(
         and not (first.converged and second.objective >= first.objective - _SAME_OBJECTIVE)
     ):
         first, second = second, first
+    assert first is not None  # NEON: A search was left only for another.
     left += [SearchWork.of(second)] if second else []
     return replace(first, set_aside=SearchWork(*map(sum, zip(*left)))) if left else first
 
