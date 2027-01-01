@@ -3,8 +3,8 @@
 An offset is a term whose coefficient is fixed at 1, so its panel is the line
 ``log relativity = offset``: a factor ``exp(offset)`` drawn on a log axis
 against the offset itself, with no interval because nothing is estimated.
-Under a link that adds rather than multiplies, the panel draws the line on the
-link scale instead, the amount the offset adds.
+When the figure draws additive amounts, the panel instead draws the linear
+predictor ``offset`` on a linear axis.
 A clone returned by ``EditorSession.refit_with_edited_offset`` also holds the
 edited terms at their edited curves; each is drawn as a locked panel from the
 curves stored on the clone, and its ``"(offset)"`` panel shows the caller's
@@ -138,9 +138,7 @@ def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fiel
     )
 
 
-def _offset_panel(model, n_points: int) -> LockedPanel | None:
-    from superglm.links import is_multiplicative
-
+def _offset_panel(model, n_points: int, multiplies: bool) -> LockedPanel | None:
     offset, note = _user_offset(model)
     if offset is None:
         return None
@@ -149,7 +147,7 @@ def _offset_panel(model, n_points: int) -> LockedPanel | None:
         getattr(model, "_fit_weights", None),
         n_points,
         note=note,
-        multiplies=is_multiplicative(model._link),
+        multiplies=multiplies,
     )
 
 
@@ -245,21 +243,23 @@ def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> Locke
     )
 
 
-def locked_panels(model, n_points: int = 200) -> list[LockedPanel]:
-    """The model's locked panels in drawing order: held terms, then the offset last.
+def locked_panels(model, n_points: int = 200, multiplies: bool | None = None) -> list[LockedPanel]:
+    """Return the model's locked panels in drawing order: held terms, then the offset.
 
-    Each reads as a factor under a link that multiplies, and as the amount it adds otherwise.
+    ``multiplies`` selects whether panels display exponentiated factors or additive
+    amounts to match the surrounding figure; ``None`` uses ``is_multiplicative`` on
+    the model's link.
     """
     from superglm.links import is_multiplicative
 
     tag = _editor_tag(model)
-    multiplies = is_multiplicative(model._link)
+    multiplies = is_multiplicative(model._link) if multiplies is None else multiplies
     held = (
         [_held_panel(entry, n_points, multiplies) for entry in tag.get("held", [])]
         if tag is not None and tag.get("format") == EDITOR_OFFSET_V2
         else []
     )
-    offset = _offset_panel(model, n_points)
+    offset = _offset_panel(model, n_points, multiplies)
     return held if offset is None else [*held, offset]
 
 
@@ -307,8 +307,11 @@ def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
 
 
 def draw_locked_panel(ax, ax_density, panel: LockedPanel) -> None:
-    """Draw a locked panel: its factor on a log axis (its link-scale line under a link that
-    adds), the label, and the density strip."""
+    """Draw a locked panel's line or markers, annotation and optional density strip.
+
+    Uses exponentiated factors on a log y-axis when ``panel.multiplies`` is True,
+    and additive link-scale values on a linear y-axis otherwise.
+    """
     from superglm.plotting.common import (
         _EXP_EDGE,
         _EXP_EDGE_LW,

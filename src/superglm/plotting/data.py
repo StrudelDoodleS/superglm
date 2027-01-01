@@ -129,7 +129,7 @@ def build_interaction_plot_data(
                 parent_names[0]: X1.ravel(),
                 parent_names[1]: X2.ravel(),
                 "relativity": z.ravel(),
-                "log_relativity": np.log(np.maximum(z.ravel(), 1e-300)),
+                "log_relativity": np.ravel(raw["log_relativity"]),
             }
         )
         if X is not None and sample_weight is not None:

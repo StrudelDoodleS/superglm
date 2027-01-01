@@ -45,15 +45,11 @@ from superglm.plotting.common import (
     change_point_marks,
     mark_blank,
     parted_at_jumps,
-    piecewise_display_term,
     value_range,
 )
-from superglm.plotting.group_display import (
-    GroupedTermDisplay,
-    grouped_level_exposure,
-    project_grouped_term_for_display,
-)
+from superglm.plotting.group_display import GroupedTermDisplay, grouped_level_exposure
 from superglm.plotting.offset_panel import LockedPanel, draw_locked_panel
+from superglm.plotting.shown import FACTOR, Shown, panel_term
 
 if TYPE_CHECKING:
     from superglm.distributional.terms import ParameterTermEffect
@@ -84,13 +80,14 @@ def _mark_change_points(ax, ti: TermInference | ParameterTermEffect, levels=None
         )
 
 
-def _mark_blank(ax, ti: TermInference, interval: str | None, place: float) -> None:
+def _mark_blank(ax, ti: TermInference, interval: str | None, place: float, shown: Shown) -> None:
     """Draw the blank-row marker and interval at ``place`` after the main curve is plotted."""
     level = ti.missing
     if level is None or level.relativity is None:
         return
     ends = (None, None) if interval is None else (level.ci_lower, level.ci_upper)
-    mark = mark_blank(ti.name, level, ax.dataLim.intervaly, level.relativity, *ends)
+    drawn = ax.dataLim.intervaly
+    mark = mark_blank(ti.name, level, drawn, level.relativity, *ends, write=shown.write)
     if np.any(mark.arms):
         ax.errorbar(
             [place],
@@ -115,13 +112,13 @@ def _mark_blank(ax, ti: TermInference, interval: str | None, place: float) -> No
     ax.set_ylim(mark.axis)
 
 
-def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool, model=None):
+def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: bool, model, shown):
     """Render a spline/polynomial relativity panel."""
     ti = parted_at_jumps(ti)
     x = ti.x
     rel = ti.relativity
 
-    ax.axhline(1.0, linestyle="--", linewidth=_REF_LW, color=_REF_COLOR, zorder=0)
+    ax.axhline(shown.no_effect, linestyle="--", linewidth=_REF_LW, color=_REF_COLOR, zorder=0)
 
     # Simultaneous band (outer)
     if interval in ("simultaneous", "both") and ti.ci_lower_simultaneous is not None:
@@ -187,12 +184,16 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
             zorder=4,
         )
 
-    ax.plot(x, rel, color=_LINE_COLOR, linewidth=_LINE_WIDTH, label="Relativity", zorder=5)
+    ax.plot(x, rel, color=_LINE_COLOR, linewidth=_LINE_WIDTH, label=shown.name, zorder=5)
     # Beside an unpenalised-line sz term on this variable, cap the y-axis at 3x the curve maximum
     # so wide confidence bands do not flatten the line.
     terms = () if model is None else model._interaction_specs.values()
     if any(getattr(t, "_own_rows", None) is not None and t.variable == ti.name for t in terms):
-        ax.set_ylim(top=min(ax.get_ylim()[1], 3.0 * np.max(rel)))
+        low, high = ax.get_ylim()
+        if shown.multiplies:
+            ax.set_ylim(top=min(high, 3.0 * np.nanmax(rel)))
+        elif reach := np.nanmax(rel) - np.nanmin(rel):  # Curve keeps at least 1/3 of height.
+            ax.set_ylim(max(low, np.nanmin(rel) - reach), min(high, np.nanmax(rel) + reach))
 
     if show_knots and ti.spline is not None and ti.spline.interior_knots.size > 0:
         knots = ti.spline.interior_knots
@@ -210,7 +211,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
     if ti.missing is not None:  # Draw blank level past the upper axis limit behind a dotted line.
         place, line = blank_place(x)
         ax.axvline(line, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
-        _mark_blank(ax, ti, interval, place)
+        _mark_blank(ax, ti, interval, place, shown)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -254,6 +255,7 @@ def _plot_numeric_panel_continuous(
     ti: TermInference,
     interval: str | None,
     x_grid: NDArray,
+    shown: Shown,
 ):
     """Render a numeric term as a flat line + flat CI band over the feature range.
 
@@ -264,7 +266,7 @@ def _plot_numeric_panel_continuous(
     x = x_grid
 
     # Reference line
-    ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=_REF_LW, zorder=0)
+    ax.axhline(shown.no_effect, linestyle="--", color=_REF_COLOR, linewidth=_REF_LW, zorder=0)
 
     # CI band (flat, constant across x range)
     if interval is not None and ti.ci_lower is not None:
@@ -297,12 +299,12 @@ def _plot_numeric_panel_continuous(
         )
 
     # Flat relativity line
-    ax.plot(x, np.full_like(x, rel), color=_LINE_COLOR, linewidth=_LINE_WIDTH, label="Relativity")
+    ax.plot(x, np.full_like(x, rel), color=_LINE_COLOR, linewidth=_LINE_WIDTH, label=shown.name)
     if ti.missing is not None:  # Whole factor against 0: show in legend rather than per-unit axis.
-        value = ti.missing.relativity
+        value = shown.write(ti.missing.relativity)
         ax.plot([], [], " ", label=blank_name(ti.name, ti.missing, value, "against a value of 0"))
 
-    ax.set_ylabel("Relativity")
+    ax.set_ylabel(shown.name)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -319,6 +321,7 @@ def plot_term(
     title: str | None = None,
     subtitle: str | None = None,
     grouped_level_display: str = "auto",
+    shown: Shown = FACTOR,
 ) -> Figure:
     """Plot a single term's relativity.
 
@@ -345,6 +348,8 @@ def plot_term(
         Figure size.
     title, subtitle : str, optional
         Title and subtitle.
+    shown : Shown
+        Display scale and labels for plotted values; defaults to multiplicative factors.
 
     Returns
     -------
@@ -365,22 +370,14 @@ def plot_term(
     weight_label = "Weight" if weighted else "Count"
     has_density = show_exposure and frame is not None and sample_weight is not None
 
-    display: GroupedTermDisplay | None = None
-    if ti.kind == "categorical":
-        display = project_grouped_term_for_display(model, ti, grouped_level_display)
-        ti = display.term
-    elif ti.kind == "piecewise":
-        # Bands and density both need a display grid: the knot grid draws a
-        # CI band whose interior linearly interpolates the knot limits, which
-        # the covariance says is wrong between knots.
-        ti = piecewise_display_term(ti)
+    ti, display = panel_term(ti, shown, model, grouped_level_display)
 
     if ti.kind in ("spline", "polynomial", "piecewise"):
         needs_strip = has_density and ti.name in frame.columns
         fig, ax, ax_den = _make_continuous_figure(needs_strip, figsize)
 
-        _plot_spline_panel(ax, ti, interval, show_knots, model)
-        ax.set_ylabel("Relativity")
+        _plot_spline_panel(ax, ti, interval, show_knots, model, shown)
+        ax.set_ylabel(shown.name)
 
         if ax_den is not None:
             knots = ti.spline.interior_knots if ti.spline is not None else None
@@ -396,7 +393,7 @@ def plot_term(
             x_grid = np.linspace(0.0, 1.0, 200)
 
         fig, ax, ax_den = _make_continuous_figure(needs_strip, figsize)
-        _plot_numeric_panel_continuous(ax, ti, interval, x_grid)
+        _plot_numeric_panel_continuous(ax, ti, interval, x_grid, shown)
 
         if ax_den is not None:
             _plot_density_strip(ax_den, ti, frame, sample_weight, x_grid, False, None)
@@ -411,6 +408,7 @@ def plot_term(
             ax,
             ti,
             interval,
+            shown=shown,
             X=frame,
             sample_weight=sample_weight if has_density else None,
             weight_label=weight_label,
@@ -427,6 +425,7 @@ def plot_term(
             ax,
             ti,
             interval,
+            shown=shown,
             X=frame,
             sample_weight=sample_weight if has_density else None,
             weight_label=weight_label,
@@ -506,6 +505,7 @@ def _plot_ordered_spline_panel(
     ti: TermInference,
     interval: str | None,
     *,
+    shown: Shown,
     X: EagerFrame | None = None,
     sample_weight: NDArray | None = None,
     weight_label: str = "Weight",
@@ -541,7 +541,7 @@ def _plot_ordered_spline_panel(
     if ax_support is not None:
         _plot_level_support(ax_support, x_pos, X, sample_weight, weight_label, display)
 
-    ax.axhline(1.0, linestyle="--", linewidth=_REF_LW, color=_REF_COLOR, zorder=0)
+    ax.axhline(shown.no_effect, linestyle="--", linewidth=_REF_LW, color=_REF_COLOR, zorder=0)
 
     # Fitted smooth curve (never an interpolation through the markers)
     if curve is not None:
@@ -557,7 +557,7 @@ def _plot_ordered_spline_panel(
     # any trailing blank-row level is drawn by ``_mark_blank``.
     free = is_special & (ti.missing is None or np.arange(n_levels) < n_levels - 1)
     marker_specs = (
-        ("Relativity", ~is_special, "o", _LINE_COLOR),
+        (shown.name, ~is_special, "o", _LINE_COLOR),
         ("Free levels", free, "D", _SPECIAL_COLOR),
     )
     if interval is not None and ti.ci_lower is not None:
@@ -594,7 +594,7 @@ def _plot_ordered_spline_panel(
                 label=label,
             )
 
-    _mark_blank(ax, ti, interval, float(x_pos[-1]))
+    _mark_blank(ax, ti, interval, float(x_pos[-1]), shown)
     if is_special.any() and (~is_special).any():
         divider = 0.5 * (float(x_pos[~is_special].max()) + float(x_pos[is_special].min()))
         ax.axvline(divider, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
@@ -614,7 +614,7 @@ def _plot_ordered_spline_panel(
             lo = min(lo, float(curve_x.min()))
             hi = max(hi, float(curve_x.max()))
     ax.set_xlim(lo, hi)
-    ax.set_ylabel("Relativity")
+    ax.set_ylabel(shown.name)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -623,6 +623,7 @@ def _plot_categorical_panel_vertical(
     ti: TermInference,
     interval: str | None,
     *,
+    shown: Shown,
     X: EagerFrame | None = None,
     sample_weight: NDArray | None = None,
     weight_label: str = "Weight",
@@ -654,18 +655,18 @@ def _plot_categorical_panel_vertical(
             ecolor=_LINE_COLOR,
             elinewidth=1.0,
             capsize=3,
-            label="Relativity",
+            label=shown.name,
             zorder=5,
         )
     else:
-        ax.scatter(x_pos, rel, color=_LINE_COLOR, s=25, zorder=5, label="Relativity")
+        ax.scatter(x_pos, rel, color=_LINE_COLOR, s=25, zorder=5, label=shown.name)
     if ti.missing is not None and ti.missing.held_by is not None:
         # Categorical blanks plot with the other levels; add a legend entry naming the holder.
         ax.plot([], [], " ", label=blank_name(ti.name, ti.missing))
 
-    ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=_REF_LW, zorder=0)
+    ax.axhline(shown.no_effect, linestyle="--", color=_REF_COLOR, linewidth=_REF_LW, zorder=0)
     _set_level_ticks(ax if ax_support is None else ax_support, levels, x_pos)
-    ax.set_ylabel("Relativity")
+    ax.set_ylabel(shown.name)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -684,6 +685,7 @@ def plot_relativities(
     title: str | None = None,
     subtitle: str | None = None,
     grouped_level_display: str = "auto",
+    shown: Shown = FACTOR,
 ) -> Figure:
     """Create a grid of relativity plots from ``TermInference`` objects.
 
@@ -716,6 +718,8 @@ def plot_relativities(
         Show interior knot positions as minor x-axis ticks (default *False*).
     title, subtitle : str, optional
         Figure-level title and subtitle.
+    shown : Shown
+        Display scale and labels for plotted values; defaults to multiplicative factors.
 
     Returns
     -------
@@ -784,21 +788,14 @@ def plot_relativities(
         ax_den = density_axes[idx]
         if isinstance(ti, LockedPanel):
             draw_locked_panel(ax, ax_den, ti)
-            label = "Relativity" if ti.multiplies else "Added amount"
-            ax.set_ylabel(label if idx % ncols == 0 else "")
+            ax.set_ylabel(shown.name if idx % ncols == 0 else "")
             if ax_den is not None:
                 ax_den.set_ylabel(density_label if idx % ncols == 0 else "", fontsize=8)
             continue
-        display: GroupedTermDisplay | None = None
-        display_ti = ti
-        if ti.kind == "categorical":
-            display = project_grouped_term_for_display(model, ti, grouped_level_display)
-            display_ti = display.term
-        elif ti.kind == "piecewise":
-            display_ti = piecewise_display_term(ti)
+        display_ti, display = panel_term(ti, shown, model, grouped_level_display)
 
         if display_ti.kind in ("spline", "polynomial", "piecewise"):
-            _plot_spline_panel(ax, display_ti, interval, show_knots, model)
+            _plot_spline_panel(ax, display_ti, interval, show_knots, model, shown)
 
             if ax_den is not None:
                 knots = display_ti.spline.interior_knots if display_ti.spline is not None else None
@@ -812,6 +809,7 @@ def plot_relativities(
                 ax,
                 display_ti,
                 interval,
+                shown=shown,
                 X=X,
                 sample_weight=sample_weight if has_density else None,
                 weight_label=weight_label,
@@ -824,6 +822,7 @@ def plot_relativities(
                 ax,
                 display_ti,
                 interval,
+                shown=shown,
                 X=X,
                 sample_weight=sample_weight if has_density else None,
                 weight_label=weight_label,
@@ -837,7 +836,7 @@ def plot_relativities(
                 x_grid = np.linspace(*value_range(x_vals), 200)
             else:
                 x_grid = np.linspace(0.0, 1.0, 200)
-            _plot_numeric_panel_continuous(ax, display_ti, interval, x_grid)
+            _plot_numeric_panel_continuous(ax, display_ti, interval, x_grid, shown)
 
             if ax_den is not None:
                 _plot_density_strip(ax_den, display_ti, X, sample_weight, x_grid, False, None)
@@ -846,7 +845,7 @@ def plot_relativities(
         else:
             ax.set_visible(False)
 
-        ax.set_ylabel("Relativity" if idx % ncols == 0 else "")
+        ax.set_ylabel(shown.name if idx % ncols == 0 else "")
         if ax_den is not None:
             support_label = weight_label if display_ti.kind == "categorical" else density_label
             ax_den.set_ylabel(support_label if idx % ncols == 0 else "", fontsize=8)

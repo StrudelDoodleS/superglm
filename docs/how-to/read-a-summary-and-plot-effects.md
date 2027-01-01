@@ -222,7 +222,38 @@ model.plot("value:year", X=df, sample_weight=exposure)
 
 `engine="matplotlib"` is the chart/export path. `engine="plotly"` is the multi-term main-effect explorer path and requires at least two main effects (or `terms=None`).
 
-Options: `ci` (`"pointwise"`, `"simultaneous"`, `"both"`, `None`, `False`), `show_knots`, `show_density`, `title`, `subtitle`, `engine`.
+Options: `ci` (`"pointwise"`, `"simultaneous"`, `"both"`, `None`, `False`), `scale`, `show_knots`, `show_density`, `title`, `subtitle`, `engine`.
+
+**Factors vs added amounts.** By default (`scale=None`), `plot()` draws each term on the scale on
+which it acts under the model's link, and the axis label states which scale is shown:
+
+| Link | Drawn | Axis label | No effect |
+|---|---|---|---|
+| log, floored log | multiplicative factor `exp(effect)` | `Relativity` | 1 |
+| logit | odds ratio `exp(effect)` | `Relativity` | 1 |
+| identity | amount added to the mean | `Added amount` | 0 |
+| any other (e.g. probit, square root) | amount added to the linear predictor | `Added amount (probit link)` | 0 |
+
+In a Gaussian model with an identity link where group B is 2.0 above the base group, `plot()` draws
+B at 2.0 with the no-effect line at 0. Pass `scale=` to override the default on any link:
+`scale="response"` always draws `exp(effect)`, and `scale="link"` always draws the additive effect
+on the linear predictor:
+
+```python
+# Gaussian model fitted to log(y): show exp(effect) as multiplicative factors on y
+model.plot("x", scale="response")
+
+# Log-link model: show additive effects on the linear predictor instead of factors
+model.plot("x", scale="link")
+```
+
+`relativities()` and `term_inference()` keep the same column and attribute names on every link. On
+an additive link, read the link-scale effect rather than `relativity` (which is `exp` of it):
+`log_relativity` for main effects and most interactions, `log_relativity_per_unit` in
+`relativities()` and `log_relativities_per_unit` in `term_inference()` for a numeric-by-factor
+slope, `log_total_relativity` (and `log_extra_relativity`) for a varying slope along a curve, and
+`coef` or `pair_log_relativity` in `term_inference()` for numeric-by-numeric or factor-by-factor
+interactions.
 
 For terms that opt in to blank values, both `matplotlib` and `plotly` (in `SuperGLM` and `SuperLSS`) draw a numeric term's blank level past the upper end of the axis behind a dotted divider, and draw a factor's or ordered term's `(missing)` with its other levels. The vertical axis expands to include the marker and its interval while the curve keeps at least half the height (or expands freely beside a flat curve), clipping wider intervals and placing out-of-range values at the axis edge with their value in the legend. On a `Numeric` slope, `SuperGLM` reports the blank's whole factor in the legend (`against a value of 0`), while `SuperLSS` draws both the line and the blank marker against the column's median; where another term holds the level, the legend names it. Model-comparison plots include `(missing)` on factors and ordered terms and draw numeric curves over non-blank values alone (see [Rate policies with a blank value](rate-blank-values.md)).
 

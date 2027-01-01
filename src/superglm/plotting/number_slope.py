@@ -20,6 +20,7 @@ from superglm.inference._number_slope import average_slope
 from superglm.inference._term_helpers import _build_spline_metadata
 from superglm.inference._term_types import TermInference, _safe_exp, critical_value
 from superglm.plotting.common import _LINE_COLOR, _style_matplotlib_axis
+from superglm.plotting.shown import FACTOR, Shown
 
 # Quantile endpoints used when ``X`` is provided so sparse extreme tails do not dominate the axes.
 _ENDS = np.array([0.001, 0.999])
@@ -33,6 +34,7 @@ def slope_panel(
     alpha: float,
     X: EagerFrame | None,
     sample_weight: NDArray | None,
+    shown: Shown = FACTOR,
 ) -> dict[str, Any]:
     """Build the plot payload for ``SplineNumeric`` term ``name`` using validated ``sample_weight``.
 
@@ -61,16 +63,17 @@ def slope_panel(
     step = f"{number} up by {_fmt(read.per)}"
     log, se = read.log_total_relativity, read.se_log_total_relativity
     if se is not None and np.isnan(se).all():
-        average, over, label = None, [], f"Extra relativity for {step}"
+        average, over, label = None, [], f"Extra {shown.name.lower()} for {step}"
         log, se = read.log_extra_relativity, read.se_log_extra_relativity
         caption = (
-            f"Showing extra relativity only: the data cannot determine the overall slope of "
+            f"Showing extra {shown.name.lower()} only: the data cannot determine the overall slope of "
             f"{number} (shared with another term, or only one value in the rows)"
         )
     else:
         average, over = average_slope(name, specs, model._groups, model.result.beta)
-        average, label = float(np.exp(average)), f"Relativity for {step}"
-        caption = f"Dashed line: {average:.4f}, averaged over training rows"
+        average = float(np.exp(average) if shown.multiplies else average)
+        label = f"{shown.name} for {step}"
+        caption = f"Dashed line: {shown.write(average, '.4f')}, averaged over training rows"
     if over:
         caption += f"; slope also averages over {', '.join(map(str, over))}"
         for factor, out in ispec._levels_out.items():
@@ -92,6 +95,7 @@ def slope_panel(
             df = shared.freedom(np.concatenate([np.arange(1 + g.start, 1 + g.end) for g in own]))
         z = critical_value(alpha, df)
         band = {"ci_lower": _safe_exp(log - z * se), "ci_upper": _safe_exp(log + z * se)}
+        band |= {"se_log_relativity": se, "interval_df": df}
     term = TermInference(
         name=curve,
         kind="categorical" if levels else "spline",
@@ -109,6 +113,7 @@ def slope_panel(
         "average": average,
         "caption": caption,
         "label": label,
+        "shown": shown,
         "X": X,
         "sample_weight": sample_weight,
     }
@@ -126,9 +131,10 @@ def draw_slope_mpl(panel: dict[str, Any], name: str, figsize: tuple[float, float
         figsize=figsize,
         # Wrap at ~11 characters per inch to match subtitle font size.
         subtitle=fill(panel["caption"], int(11 * width)),
+        shown=panel["shown"],
     )
     ax = fig.axes[0]
-    # Keep the 1.0 reference line dotted so dashed marks the average line.
+    # Dotted no-effect line so the dashed line marks only the training-row average.
     next(line for line in ax.lines if line.get_zorder() == 0).set_linestyle(":")
     if panel["average"] is not None:
         ax.axhline(panel["average"], linestyle="--", linewidth=1.2, color=_LINE_COLOR, zorder=4)
@@ -148,8 +154,9 @@ def draw_slope_plotly(panel: dict[str, Any], name: str) -> Any:
         sample_weight=panel["sample_weight"],
         title=name,
         subtitle=fill(panel["caption"], 90).replace("\n", "<br>"),
+        shown=panel["shown"],
     )
-    fig.layout.shapes[0].line.dash = "dot"  # Keep 1.0 dotted so dashed marks the average line.
+    fig.layout.shapes[0].line.dash = "dot"  # Dotted no-effect line; average is dashed.
     if panel["average"] is not None:
         fig.add_hline(y=panel["average"], line_dash="dash", line_color=_LINE_COLOR, row=1, col=1)
     # Remove the link-scale toggle (it would not rescale the average line) and let Plotly

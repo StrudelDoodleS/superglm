@@ -222,11 +222,12 @@ def test_a_refit_of_a_clone_saved_without_curves_names_every_held_term(offset_mo
 
 @pytest.mark.parametrize("scale", [1.0, 50.0], ids=["amounts", "amounts_past_exp_range"])
 def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(scale):
-    """Held terms read under the model's link: an identity link adds, so each renderer draws
-    the held amounts themselves on a linear axis, as it does the caller's offset.
+    """Pin identity-link held panels to amounts by default and factors with ``scale="response"``.
 
-    At amounts past 700, ``plot_data``'s factor stays finite, read relative to the middle
-    of the held range, as the offset's panel is.
+    Held terms follow the figure's scale: additive amounts on a linear axis by default, and
+    exponentiated factors on a log axis with ``scale="response"``; without this, locked panels
+    mismatch the surrounding terms. At amounts past 700, ``plot_data`` keeps factors finite
+    relative to the midpoint of the held range, matching the offset panel.
     """
     rng = np.random.default_rng(0)
     n = 600
@@ -247,6 +248,11 @@ def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(sca
     assert locked.get_yscale() == "linear"
     (points,) = [line for line in locked.lines if len(line.get_xdata()) == 3]
     np.testing.assert_array_equal(points.get_ydata(), by_level)
+    factors = next(ax for ax in clone.plot(scale="response").axes if ax.get_title() == "g (locked)")
+    middle = 0.0 if scale == 1.0 else 0.5 * (by_level.min() + by_level.max())
+    (points,) = [line for line in factors.lines if len(line.get_xdata()) == 3]
+    np.testing.assert_array_equal(points.get_ydata(), np.exp(by_level - middle))
+    assert factors.get_yscale() == "log"
 
     held = {term["name"]: term for term in clone.plot_data()["terms"]}["g"]
     effect = held["effect"]
@@ -265,8 +271,10 @@ def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(sca
     names = [trace.name for trace in figure.data]
     trace = figure.data[names.index("g: held at the edit, not estimated")]
     np.testing.assert_array_equal(trace.y, by_level)
-    relayouts = {button.label: button.args[1] for button in figure.layout.updatemenus[1].buttons}
+    (menu,) = figure.layout.updatemenus
+    relayouts = {button.label: button.args[1] for button in menu.buttons}
     assert all(relayout.get("yaxis.type", "linear") == "linear" for relayout in relayouts.values())
+    assert {relayout["yaxis.title.text"] for relayout in relayouts.values()} == {"Added amount"}
 
 
 def test_a_refit_offsets_clone_without_a_user_offset_draws_only_held_terms():

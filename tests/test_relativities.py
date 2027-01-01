@@ -620,7 +620,7 @@ class TestPlotRelativity:
             trace
             for trace in fig.data
             if isinstance(trace, go.Scatter)
-            and trace.name == "Relativity"
+            and trace.name == "Added amount"
             and trace.mode == "markers"
         ]
         assert len(marker_traces) == 1

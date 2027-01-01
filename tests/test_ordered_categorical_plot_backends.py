@@ -116,7 +116,7 @@ def test_matplotlib_ordered_panel_draws_the_fitted_curve(ordered_spline_model):
 
     curve_x, curve_y = _matplotlib_curve(fig.axes[0], len(ti.smooth_curve.x))
     np.testing.assert_allclose(curve_x, np.asarray(ti.smooth_curve.x, dtype=np.float64))
-    np.testing.assert_allclose(curve_y, np.asarray(ti.smooth_curve.relativity, dtype=np.float64))
+    np.testing.assert_allclose(curve_y, ti.smooth_curve.log_relativity)
 
 
 def test_matplotlib_ordered_panel_places_levels_at_fitted_positions(ordered_spline_model):

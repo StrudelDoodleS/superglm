@@ -2315,6 +2315,15 @@ class SuperGLM:
         distinct covariate values or no weight (not for count, Tweedie, or binary
         responses).
 
+        On additive links (any link other than log, floored log or logit), read
+        the ``log_`` column for the amount added to the linear predictor:
+        ``log_relativity`` for most terms, ``log_relativity_per_unit`` for a
+        numeric-by-factor slope, and ``log_total_relativity`` (or
+        ``log_extra_relativity``) for a varying slope along a curve. The
+        paired non-``log_`` column is ``exp`` of that effect on every link and
+        is only a multiplier on the response when the response itself is
+        logged.
+
         Parameters
         ----------
         with_se : bool, default False
@@ -2395,6 +2404,15 @@ class SuperGLM:
         When combining reported curves or relativities with an intercept to
         reconstruct predictions, use ``summary()["intercept"]`` rather than
         ``result.intercept`` (see :meth:`relativities`).
+
+        On additive links (any link other than log, floored log or logit), read
+        ``log_relativity`` and ``se_log_relativity`` for the amount added to
+        the linear predictor; ``relativity``, ``ci_lower`` and ``ci_upper``
+        are exponentiated on every link. For interactions, the added amount is
+        ``log_relativities_per_unit`` (numeric by factor), ``coef`` (numeric
+        by numeric), ``pair_log_relativity`` (factor by factor), or
+        ``log_total_relativity`` and ``log_extra_relativity`` (varying slope
+        along a curve).
 
         Parameters
         ----------
@@ -2807,7 +2825,7 @@ class SuperGLM:
         show_density: bool = True,
         show_knots: bool = False,
         show_bases: bool = False,
-        scale: str = "response",
+        scale: str | None = None,
         ci_style: str = "band",
         categorical_display: str = "auto",
         grouped_level_display: str = "auto",
@@ -2842,7 +2860,8 @@ class SuperGLM:
         ``X`` adds a density strip underneath and, for a spline, trims the
         horizontal axis to the 0.1% and 99.9% quantiles of ``X`` (weighted by
         ``sample_weight`` when given); without ``X`` — or for an ordered term —
-        the full range is drawn.
+        the full range is drawn. On an additive scale (see ``scale``), the plot
+        draws the amount added for one step instead of a factor.
 
         Parameters
         ----------
@@ -2870,17 +2889,26 @@ class SuperGLM:
             Show interior knot ticks (spline terms only).
         show_bases : bool
             Initial visibility for coefficient-weighted spline basis
-            contributions in the Plotly explorer.  Only meaningful when
-            ``scale="link"``; ignored in response-scale mode and by
-            the matplotlib renderer.
-        scale : {"response", "link"}
-            ``"response"`` (default) shows the fitted effect on the
-            inverse-link scale (relativities).  With ``centering="native"``,
-            this is the exponentiated fitted term contribution under the
-            model's identifiability constraint — not a portfolio-average
-            relativity. ``"link"`` shows the additive link-scale
-            contribution eta(x) = B(x) @ beta, with optional basis
-            decomposition overlays.  Only used by the Plotly renderer.
+            contributions in the Plotly explorer. Drawn whenever the explorer
+            displays link-scale effects: with ``scale="link"``, and by default
+            on additive links. Ignored by matplotlib.
+        scale : {None, "response", "link"}, default None
+            Scale of the plotted values, respected by both engines and every
+            term type:
+
+            - ``None`` (default) matches the model's link: the factor
+              ``exp(effect)`` on log or floored log links and the odds ratio on
+              a logit link (labelled ``"Relativity"``, no effect at 1); the
+              amount added to the linear predictor on any other link (no effect
+              at 0, and in response units on an identity link).
+            - ``"response"`` draws ``exp(effect)`` on every link (useful, for
+              example, when fitting a Gaussian model to ``log(y)``).
+            - ``"link"`` draws the additive effect on the linear predictor for
+              every link.
+
+            With ``centering="native"``, each view shows the fitted term
+            contribution under the model's identifiability constraint rather
+            than a comparison against the average row.
         ci_style : {"band", "lines"}
             Plotly CI presentation. ``"band"`` (default) draws filled
             confidence bands. ``"lines"`` draws line-only CI bounds with
@@ -2897,10 +2925,13 @@ class SuperGLM:
         engine : {"matplotlib", "plotly"}
             Plotting backend. ``"matplotlib"`` is the chart/export path for
             single terms and grids. ``"plotly"`` is the interactive
-            main-effect explorer path, with a response/link scale toggle and
-            term selector. For main effects, Plotly requires at least two
-            terms (or ``terms=None``); use ``engine="matplotlib"`` for a
-            single-term chart. Requires the ``plotly`` optional dependency
+            main-effect explorer path, with a term selector. Where the link
+            uses factors (or with ``scale="response"``), the explorer also
+            includes buttons to switch between factors and the link scale; on
+            an additive view it displays one scale. For main effects, Plotly
+            requires at least two terms (or ``terms=None``); use
+            ``engine="matplotlib"`` for a single-term chart. Requires the
+            ``plotly`` optional dependency
             (``pip install superglm[plotting]``).
         centering : {"native", "mean"}
             ``"native"`` (default) returns the canonical fitted term
