@@ -510,7 +510,7 @@ def search(
     return _outcome(problem, descent, first)
 
 
-def _fit_box(problem: NCVProblem, stiffness: float) -> LambdaBox:
+def _fit_box(problem: NCVProblem, stiffness: float = 1.0) -> LambdaBox:
     return glm_lambda_box(
         distribution=problem.distribution,
         link=problem.link,
