@@ -21,6 +21,7 @@ from superglm._group_matrix._binned_codes import carry_binned_codes, certify_bin
 from superglm._group_matrix._group_matrix_discretized import SqueezedLevelCurveMatrix
 from superglm._group_matrix._group_matrix_kernels import _bincount_levels, _level_sums
 from superglm._group_matrix._level_partition import carry_level_support, certify_level_partitions
+from superglm._link_display import link_name
 from superglm._parallel import pooled_passes
 from superglm._predictor_compiler import (
     BinnedRows,
@@ -1374,7 +1375,7 @@ def build_design_matrix(
         if any(_has_free_lines(s) and s.group not in specs for s in interaction_specs.values())
         else None,
         response_ends=response_ends,
-        link=link,
+        rule_link=link_name(link),
     )
     warn_no_level([(compiled.specs, ())])
     if compiled.left_out:

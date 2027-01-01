@@ -24,7 +24,6 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._group_matrix._group_matrix_support import gather_rows
-from superglm._link_display import link_name
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller, warn_feature
 from superglm.features._change_point_rows import stretch_at, stretches_to_find
@@ -110,7 +109,6 @@ from superglm.types import DiscreteTensorBuildResult, FeatureSpec, GroupInfo, Gr
 
 if TYPE_CHECKING:
     from superglm.diagnostics.separation import LevelClaims
-    from superglm.links import Link
 
 # The built-in builds as defined, which the design builder replaces by its own
 # (row support found on distinct values or cells). A subclass override, or a
@@ -1710,7 +1708,7 @@ def compile_predictor_design(
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
     least_blank_rows: int = 1,
-    link: Link | None = None,
+    rule_link: str = "log",
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1734,8 +1732,8 @@ def compile_predictor_design(
     is its average relativity as predicted (``SplineCategorical._centred_as_scored``).
     SuperLSS keeps the shared centring.  Each spline curve is centred, and any
     relativity cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the predictor, whose own
-    curves a cap against a fitted model reads, and NEON: ``link`` its link, on which a cap's, a step
-    limit's and an anchor's numbers are read (``read_on_link``).  ``claims`` supplies per-row response counts
+    curves a cap against a fitted model reads, and NEON: ``rule_link`` the name of its link, on which
+    the numbers of a cap, a step limit and an anchor are read (``read_on_link``).  ``claims`` supplies per-row response counts
     determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
     level's curve).  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
@@ -1796,9 +1794,8 @@ def compile_predictor_design(
         interaction_specs = cast("dict[str, Any]", interaction_specs)
         interaction_order = cast("list[str]", interaction_order)
         pending_interactions = cast("list[tuple[str, str]]", pending_interactions)
-    if link is not None:
-        for terms in (specs, interaction_specs):
-            read_on_link(terms, link_name(link), parameter)
+    for terms in (specs, interaction_specs):
+        read_on_link(terms, rule_link, parameter)
 
     build = _Build(
         X=X,

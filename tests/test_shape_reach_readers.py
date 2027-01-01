@@ -573,38 +573,27 @@ def test_the_superlss_summary_says_why_a_split_tensor_has_no_bilinear_part():
     assert _notes(model)["mean", "a:b:wiggly"] == _NO_BILINEAR
 
 
-def test_a_dropped_cap_is_named_on_no_surface_though_its_declaration_still_reaches():
-    """What a rule reaches is read from the terms the fit was compiled from, never the declaration.
-
-    On a link that adds, SuperLSS drops a cap from the term and from its
-    interactions; the term's other rules still reach them.
-    """
-    from superglm.features.constraint import rules_of
-
+def test_a_cap_on_a_link_that_adds_is_named_on_every_surface_it_reaches():
+    """NEON: SuperLSS dropped a cap there, from the term and from its interactions; now it holds."""
     df, rng, _ = _frame(400)
     y = 2.0 + np.where(df["r"] == "S", -0.2, 0.15) * df["a"] + rng.normal(0, 0.5, len(df))
     family = sg.GaussianLS()
-    cap = C.cap(0.8, 1.25)
+    cap = C.cap(-0.3, 0.3)
     location = family.location(
         sg.s("a", kind="ps", k=8, constraint=(C.increasing & cap).with_interactions),
         sg.cat("r", base="N", constraint=cap.with_interactions),
         sg.interaction(SplineCategorical("a", "r")),
     )
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", ShapeConstraintIgnoredWarning)
+        warnings.simplefilter("error", ShapeConstraintIgnoredWarning)
         model = sg.SuperLSS(family, location, family.scale()).fit(df, y, lambdas=1.0)
-    declared = model._model.fit_state.predictor_templates[0].features
-    assert rules_of(declared["a"]).describe().endswith("cap(0.8, 1.25).with_interactions")
-    assert rules_of(declared["r"]).reaches_interactions
-    notes = _notes(model)
-    assert notes["location", "a"] == (
-        "increasing.with_interactions together with a:r (21 checkpoints)"
-    )
-    assert notes["location", "r"] == ""
-    assert notes["location", "a:r[E]"] == notes["location", "a:r[S]"] == _HELD_AB
-    assert "cap" not in " ".join(notes.values())
-    (only,) = _rule_findings(model)
-    assert only.startswith("The rule 'increasing.with_interactions' on location:a ")
+    notes, held = _notes(model), "cap(-0.3, 0.3)"
+    for term, rules in [("a", "increasing.with_interactions & cap"), ("r", "cap")]:
+        says = f"{rules}(-0.3, 0.3).with_interactions together with a:r ("
+        assert notes["location", term].startswith(says)
+    assert notes["location", "a:r[S]"] == f"held with a: increasing & {held}; held with r: {held}"
+    for term, said in zip("ar", _rule_findings(model), strict=True):
+        assert held in said and f"on location:{term} binds" in said
 
 
 def test_a_refit_that_could_not_apply_the_rules_says_so_on_both_rows(monkeypatch):

@@ -205,10 +205,10 @@ def test_where_the_terms_add_a_cap_bounds_what_the_interaction_adds(counts, engi
     def added(rule):
         terms, family = [x, s, sg.interaction(x, s, constraint=rule)], sg.GaussianLS()
         if engine == "glm":
-            model = sg.SuperGLM(family="gaussian", selection_penalty=0.0, terms=terms)
+            model = sg.SuperGLM(family="gaussian", selection_penalty=0.0, terms=terms).fit(*counts)
         else:
             model = sg.SuperLSS(family, family.location(*terms), family.scale())
-        model.fit(*counts)
+            model.fit(*counts, lambdas=1.0)
         at = (pd.DataFrame({"x": counts[0].x, "s": level}) for level in ("M", "F"))
         apart = np.subtract(*(np.asarray(model.predict(rows)) for rows in at))
         return apart - apart.mean()

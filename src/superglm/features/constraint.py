@@ -154,7 +154,7 @@ class ConstraintSpec:
         if not rule._fits(shown.no_effect):
             needs = _NEEDS[self.kind, shown.no_effect]
             raise ValueError(
-                f"NEON: {self.describe()} is read here as {shown.number}; give {needs}"
+                f"NEON: {self.describe()} is read here as {shown.number}; give {needs}, or drop it"
             )
         return rule
 
@@ -628,7 +628,8 @@ def read_on_link(specs: Mapping[Any, Any], link: str, parameter: str) -> None:
             if (found := getattr(spec, "_found", None)) is not None:
                 spec._found = found._replace(rules=found.rules.on(link))
         except ValueError as exc:
-            raise ValueError(f"Feature {name!r} on the {parameter}: {exc}") from None
+            kind = "Interaction" if hasattr(spec, "parent_names") else "Feature"
+            raise ValueError(f"{kind} {name!r} on the {parameter}: {exc}") from None
 
 
 def end_data(x: Any, plain: Callable[[Any], Any]) -> Any:

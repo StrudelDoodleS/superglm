@@ -1045,7 +1045,7 @@ def _rising_bands(n: int = 200, seed: int = 47) -> tuple[pd.DataFrame, np.ndarra
 
 
 def test_ordered_cap_refused_under_identity_link():
-    """A cap on an ordered term's basis is refused under an identity link, naming the feature.
+    """NEON: A factor's bounds on an ordered term's basis are refused under an identity link, naming it.
 
     The one link check every capped term passes through covers ordered terms.
     Mutation: before the check the identity-link fit ran with no refusal.
@@ -1061,7 +1061,9 @@ def test_ordered_cap_refused_under_identity_link():
             )
         },
     )
-    with pytest.raises(ValueError, match=r"Feature 'band': cap\(0\.6, 1\.8\).*log link"):
+    with pytest.raises(
+        ValueError, match=r"Feature 'band' on the mean.*cap\(0\.6, 1\.8\).*contain 0"
+    ):
         model.fit(X, y.astype(float))
 
 

@@ -184,8 +184,8 @@ def test_a_slope_limit_is_refused_where_every_fit_time_rule_is():
         with pytest.raises(NotImplementedError, match=told):
             _fit({"x": Spline(kind=kind, k=7, constraint=limit)})
     features = {"x": Spline(kind="ps", k=7, constraint=limit)}
-    with pytest.raises(ValueError, match="log link"):
-        SuperGLM(family="gaussian", selection_penalty=0.0, features=features).fit(X, y)
+    with pytest.raises(ValueError, match="a step down below 1"):
+        _fit({"x": Spline(kind="ps", k=7, constraint=C.max_step(1.5, per=5))})
     with pytest.raises((ValueError, NotImplementedError), match="selection_penalty"):
         SuperGLM(family="poisson", selection_penalty=0.1, features=features).fit(X, y)
 

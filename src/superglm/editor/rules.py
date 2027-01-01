@@ -78,8 +78,8 @@ _AGAINST = "A cap against another curve is set in code."
 _RANGES = "{term!r} has shaped ranges, which take no rule, jump or kink; undo the ranges first."
 _SHRUNK = "{term!r} shrinks (Shrink, in the Knots tool), which takes no rule, jump or kink; turn Shrink off first."
 _NOT_LOG = (
-    "NEON: The editor sets a cap, step limit or point anchor on a log link, and {term!r} is fitted "
-    "on a {link} link; set one in code."
+    "NEON: The editor sets a cap, step limit or point anchor on a log link, and {term!r} is on "
+    "the {link} link; set one in code."
 )
 _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
 # The spline kinds a fit-time rule is not built for.

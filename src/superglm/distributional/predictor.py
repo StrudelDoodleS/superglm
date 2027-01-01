@@ -14,6 +14,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame
+from superglm._link_display import link_name
 from superglm._predictor_compiler import CompiledPredictorDesign, compile_predictor_design
 from superglm._row_arrays import row_array
 from superglm._warn import FeatureBuildError
@@ -782,7 +783,7 @@ def compile_predictors(
                     term_coordinates=True,
                     intercept=predictor.intercept,
                     parameter=predictor.name,
-                    link=link,
+                    rule_link=link_name(link),
                     claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
                     # Non-mean parameters require at least ten informative blank rows for

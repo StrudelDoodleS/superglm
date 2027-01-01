@@ -47,7 +47,8 @@ is written. `C.cap(0.8, 1.25)` on an identity link is refused when the model is 
   must show the same kind of number; a table holds amounts.
 
 NEON: The sections below describe a log link and show factors. On a logit link they hold for odds
-ratios. Elsewhere read "1" as "0" and a ratio as a difference.
+ratios. Elsewhere read "1" as "0" and a ratio as a difference. There `relativities()` has the amount
+added in its column `log_relativity`; the column `relativity` is the exponential of it.
 
 ## Rules on one curve and on levels
 
