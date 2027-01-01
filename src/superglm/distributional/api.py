@@ -2904,32 +2904,40 @@ class SuperLSS:
         return python_text(self)
 
     def to_c(self, *, within: float | None = None, name: str = "score") -> str:
-        """NEON: Return the fitted model as a C99 header with one function for each parameter.
+        """Return the fitted model as a self-contained C99 header with one function per parameter.
 
-        For a program that scores one row at a time where Python is not. ``name="vol"`` on a model
-        of a location and a scale defines ``vol_location(...)`` and ``vol_scale(...)``. Each
-        returns for one row what :meth:`predict_parameters` has in that column, to floating-point
-        rounding. It takes only the columns its own parameter reads, in term order, and
-        ``double offset`` last where that parameter has an offset: the sum of its offsets.
+        Use this when a compiled C or C++ program, another language calling C, or a small device
+        needs single-row parameter predictions in nanoseconds without Python. With
+        ``name="wind"``, a location-and-scale model defines ``wind_location(...)`` and
+        ``wind_scale(...)``. Each function returns one row's entry of :meth:`predict_parameters`
+        for that parameter to floating-point rounding. It takes only the columns its own parameter
+        reads, in term order, followed by ``double offset`` if that parameter has an offset (the
+        sum of its offsets). A parameter with no terms and no offset takes ``void``.
 
-        The head of the file says which function is :meth:`predict`. Where :meth:`predict` combines
-        several parameters, as the mean of a zero-inflated count in ``parametrisation="base"``
-        does, no function returns it. Where a row's parameters together form no distribution,
-        :meth:`predict_parameters` has ``NaN`` and the function of the mean, which reads its own
-        columns only, a number; the head says so for the families that have such rows. Blanks, levels never seen, values past a curve's ends and
-        rows without an answer are as in :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`, and so is
-        the C: it needs ``<math.h>`` and ``<stdint.h>`` only, and compiles as C99 or C++. Two
-        parameters that read one factor have an ``enum`` each, as their levels may differ.
+        The comment at the top of the header states which function matches :meth:`predict`, or
+        states that no single function returns it when :meth:`predict` combines several parameters
+        (such as ``ZIP(parametrisation="base")`` or ``LogNormalLS(parametrisation="location")``).
+        For families that admit rows whose parameters together form no valid distribution,
+        :meth:`predict_parameters` puts ``NaN`` in the mean column (and :meth:`predict` returns
+        ``NaN``), whereas the C function for the mean reads only its own columns and returns its
+        value; the header comment notes this where applicable. Blanks, unseen levels,
+        extrapolation, refused inputs, thread safety and compiler requirements follow
+        :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`: the header needs only ``<math.h>`` and
+        ``<stdint.h>``, compiles as C99 or C++, and refuses ``-ffast-math``. Two parameters
+        reading the same factor each define their own ``enum`` constants, because their fitted
+        levels can differ.
 
         Parameters
         ----------
         within : float, optional
-            Write each curve as a look-up table of whole numbers, each function never further than
-            ``within`` from :meth:`predict_parameters` on the scale of its own linear predictor.
-            See :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`.
+            Write each curve as a look-up table of whole numbers, keeping each function within
+            ``within`` of :meth:`predict_parameters` on the scale of its own linear predictor,
+            along with a whole-number ``<name>_<parameter>_core()`` helper. See
+            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`.
         name : str, default "score"
-            What the name of each function starts with: a free C identifier of at most 31
-            characters. The parameter's name follows after an underscore.
+            Prefix for the generated C function names: a free C identifier of at most 31
+            characters. Each parameter name is appended after an underscore (sanitised to a free
+            C identifier).
 
         Returns
         -------
@@ -2939,8 +2947,9 @@ class SuperLSS:
         Raises
         ------
         NotImplementedError
-            If a parameter has a term, an interaction or a link that
-            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>` refuses, or a link of your own.
+            If any parameter contains a term, interaction or link refused by
+            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`, including a curve by factor with
+            ``within`` set or a custom link.
         ValueError
             If ``name`` is not a free C identifier, ``within`` is not a positive finite number,
             or the requested ``within`` exceeds the cell limit or 32-bit whole-number precision.

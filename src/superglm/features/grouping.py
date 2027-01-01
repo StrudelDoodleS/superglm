@@ -42,7 +42,7 @@ class LevelGrouping:
     grouped_levels: list[str]
 
     def _members_of(self, levels: Iterable[Any]) -> list[str]:
-        """NEON: The original levels whose group is one of the fitted ``levels``, in their order."""
+        """Return original levels whose group appears in ``levels``, in original order."""
         fitted, group = set(map(str, levels)), self.original_to_group
         return [level for level in self.all_original_levels if str(group[level]) in fitted]
 

@@ -1,7 +1,7 @@
-"""NEON: ``SuperLSS.to_c()`` gives each parameter of a row in C as ``predict_parameters`` does.
+"""``SuperLSS.to_c()`` scores each parameter of a row in C as ``predict_parameters()`` does.
 
-If these tests fail, a system that reads a spread, a tail or a chance of zero from the header gets
-another number than the model, or the header does not compile.
+If these tests fail, a compiled caller reading a scale, tail or zero probability from the header
+receives a different value from the fitted model, or the generated header fails to compile.
 """
 
 import ctypes
@@ -57,7 +57,7 @@ def _agree(model, X, folder, within=None, offsets=None, name="score"):
     assert len(parts) == want.shape[1]
     for k, ((function, part), column) in enumerate(zip(parts.items(), want)):
         given = _arguments(part, X, None if offsets is None else offsets[column])
-        if not given:  # NEON: a constant, see test_a_parameter_without_terms_takes_nothing
+        if not given:  # Constant (void) scorer; see test_a_parameter_without_terms_takes_nothing.
             continue
         got = _call(text, given, folder, function)
         if within is None:
@@ -88,10 +88,10 @@ FAMILIES = {
 @needs_cc
 @pytest.mark.parametrize("name", FAMILIES)
 def test_every_link_to_the_ends_of_its_parameter(name, tmp_path):
-    """NEON: A parameter would pass its floor or its wall, or have a value where the model has none.
+    """Pin every LSS link across extreme offsets; else C breaches support or disagrees on NAN.
 
-    An offset on every parameter takes each linear predictor from far below to far above its range.
-    NEON: The cloglog link of a hurdle's zeros read as ``1 - z`` would give the chance of no zero.
+    Sweeps each linear predictor from -800 to 800 so floor shifts, bounded-logit walls, overflow
+    to ``NAN`` and ``ZeroCloglogLink`` (probability of zero, not its complement) all match Python.
     """
     family, y = FAMILIES[name]
     names = [parameter.name for parameter in family.parameters]
@@ -129,9 +129,10 @@ TERMS = {
 @pytest.mark.parametrize("terms", TERMS)
 @pytest.mark.parametrize("parameter", ["location", "scale"])
 def test_every_term_on_the_first_and_on_a_later_parameter(parameter, terms, tmp_path):
-    """NEON: A term of the spread would be read with the coefficients of another parameter.
+    """Pin every term type on location and scale; else a later parameter reads wrong coefficients.
 
-    The other parameter reads one of the same columns, with other numbers for it.
+    The companion parameter also reads column ``z`` with distinct coefficients, checking both
+    fresh and unpickled fits with and without ``within=``.
     """
     X, lift, rng = _data()
     if terms == "curves":
@@ -154,7 +155,7 @@ def test_every_term_on_the_first_and_on_a_later_parameter(parameter, terms, tmp_
 
 @needs_cc
 def test_a_row_one_parameter_cannot_read_still_has_the_other(tmp_path):
-    """NEON: A blank, a new level or an infinite value would give a number, or take the other's."""
+    """Pin per-parameter refusal; else bad scale inputs return numbers or NAN for location."""
     X, lift, rng = _data()
     scale = [sg.s("x", k=6, extrapolation="error"), sg.cat("area")]
     model = _fit(
@@ -177,7 +178,7 @@ def test_a_row_one_parameter_cannot_read_still_has_the_other(tmp_path):
 
 @needs_cc
 def test_each_parameter_has_its_own_offset(tmp_path):
-    """NEON: One parameter would be given the other's offset, or the file not say what to pass."""
+    """Pin per-parameter offsets and comments; else parameters swap offsets or omit their sum."""
     X, lift, rng = _data()
     X["size"], X["days"] = rng.normal(0, 0.3, (2, N))
     family, given = sg.GammaLS(), rng.normal(0, 0.3, N)
@@ -206,7 +207,7 @@ def test_each_parameter_has_its_own_offset(tmp_path):
 
 @needs_cc
 def test_a_parameter_without_terms_takes_nothing(tmp_path):
-    """NEON: The function of a constant would ask for a column, or the whole file not compile."""
+    """Pin ``void`` for a constant parameter; else it asks for inputs or fails to compile."""
     X, lift, rng = _data()
     model = _fit(sg.GaussianLS(), lift + rng.normal(size=N), X, location=[sg.s("x", k=6)])
     for within in (None, 0.01):
@@ -223,11 +224,10 @@ def test_a_parameter_without_terms_takes_nothing(tmp_path):
 @needs_cc
 @pytest.mark.skipif(CXX is None, reason="no C++ compiler (c++, g++ or clang++) here")
 def test_no_two_functions_share_a_name(tmp_path):
-    """NEON: Two parameters would define one name twice, and the file not compile.
+    """Pin unique C/C++ identifiers across parameters; else colliding names fail to compile.
 
-    The helper of the column "pool" in the function of "car" has the name of the class "car_pool",
-    and that of its column "pool_z" the name of the helper of "z" in the function of "car_pool". A
-    class may also be a word of C, or not be ASCII, and the name given be as long as it can.
+    Exercises prefix collisions (``car`` + ``pool`` vs ``car_pool``, ``car`` + ``pool_z`` vs
+    ``car_pool`` + ``z``), C keywords, non-ASCII class names, 63-char limits and 31-char ``name=``.
     """
     X, _, rng = _data()
     X = X.rename(columns={"x": "pool", "area": "level"})
@@ -265,10 +265,11 @@ def test_no_two_functions_share_a_name(tmp_path):
     ids=["gamma", "hurdle", "hurdle, base"],
 )
 def test_the_head_says_which_function_is_predict(family, mean):
-    """NEON: A reader would take the mean of the rows above 0 for the model's prediction.
+    """Pin the header's ``predict()`` note; else callers treat a base parameter as ``predict()``.
 
-    NEON: A family whose parameters always fit together is not said to have rows without a
-    distribution."""
+    Also checks that families whose parameters always form a valid distribution omit the
+    no-distribution notice.
+    """
     y = np.where(_COUNT > 1, _Y, 0.0) if isinstance(family, type(sg.Hurdle(sg.GammaLS()))) else _Y
     model = _fit(family, y, scale=[sg.term("z", sg.Numeric())])
     text = model.to_c()
@@ -282,22 +283,29 @@ def test_the_head_says_which_function_is_predict(family, mean):
 
 
 def test_the_head_names_the_rows_without_a_distribution():
-    """NEON: A hurdle of counts has no distribution where its mean is below its chance of a count
-    above 0. ``predict()`` gives NaN there and the function of the mean a number, unsaid."""
+    """Pin the no-distribution notice on count hurdles; else C's mismatch with ``NaN`` goes unsaid.
+
+    In mean-parametrised count hurdles, rows whose mean falls below ``P(Y > 0)`` have no
+    distribution: ``predict()`` returns ``NaN``, while the single-parameter C mean scorer still
+    returns a number.
+    """
     X = _data()[0]
     family = sg.Hurdle(sg.PoissonLS(), parametrisation="mean")
     model = _fit(family, _COUNT, X, mean=[sg.term("z", sg.Numeric())], zero=[sg.s("x", k=5)])
     head, _, text = model.to_c().partition("*/")
     assert "Some rows have no distribution" in head
     assert text.count("except one whose parameters together form no distribution") == 1
-    # NEON: a mean near 0 or far too large, whatever the slope's sign
+    # Regardless of the fitted slope's sign, one extreme drives the mean below P(Y > 0).
     assert np.isnan(model.predict(X.head(2).assign(z=[-50.0, 50.0]))).any()
 
 
 @needs_cc
 def test_two_files_with_one_function_name_do_not_compile_together(tmp_path):
-    """NEON: The second file's function was left out in silence, so the first model answered for the
-    second: ZIP named "a" and a hurdle named "a_extra" both define a_extra_zero()."""
+    """Pin header-level include guards; else a colliding second header is silently shadowed.
+
+    A ``ZIP`` header named ``"a"`` and a count hurdle named ``"a_extra"`` both define
+    ``a_extra_zero()``; including both must fail to compile, while including one twice compiles.
+    """
     from tests.test_c_header import CC
 
     line = [sg.term("z", sg.Numeric())]
@@ -313,8 +321,11 @@ def test_two_files_with_one_function_name_do_not_compile_together(tmp_path):
 
 @needs_cc
 def test_a_level_known_to_the_other_piece_of_a_splice_is_scored(tmp_path):
-    """NEON: A group without a row above the threshold read NAN from the tail's file, where the
-    tail itself gives it the average group's scale."""
+    """Pin splice levels absent from one piece; else the tail returns ``NAN`` or duplicates them.
+
+    A level seen only below the threshold is still known to the tail model and must appear once
+    in its header ``enum`` with the same score as ``tail_.predict_parameters()``.
+    """
     rng = np.random.default_rng(815)
     X = pd.DataFrame({"region": np.tile(["east", "west", "south"], 400)})
     y = rng.gamma(2.5, 1.0, len(X))
@@ -328,13 +339,13 @@ def test_a_level_known_to_the_other_piece_of_a_splice_is_scored(tmp_path):
             )
         rows = X.iloc[:3]
         assert np.isfinite(model.tail_.predict_parameters(rows)["scale"]).all()
-        assert model.tail_.to_c().count('/* "south" */') == 1  # NEON: listed once
+        assert model.tail_.to_c().count('/* "south" */') == 1  # Deduplicated in the enum.
         _agree(model.tail_, rows, tmp_path)
 
 
 @needs_cc
 def test_a_curve_repaired_after_the_fit_is_written_as_repaired(tmp_path):
-    """NEON: The file would hold the curve of the fit, which the model no longer predicts with."""
+    """Pin post-fit shape repair in C export; else the header scores the unrepaired curve."""
     X, lift, rng = _data()
     rule = sg.Constraint.postfit.increasing
     scale = [sg.s("x", kind="ps", k=9, constraint=rule)]
@@ -346,7 +357,7 @@ def test_a_curve_repaired_after_the_fit_is_written_as_repaired(tmp_path):
 
 
 def test_a_link_of_the_users_own_is_refused_by_name():
-    """NEON: The inverse of a link written in Python has no C, and would be left out in silence."""
+    """Pin refusal of custom links and bad names; else a custom link silently emits wrong C."""
 
     class Shifted(type(sg.GaussianLS().parameters[1].default_link)):
         """A floor of the user's own."""

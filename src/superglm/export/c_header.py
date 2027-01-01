@@ -1,14 +1,14 @@
 """C99 header exporter for single-row scoring of a fitted ``SuperGLM`` (``SuperGLM.to_c``).
 
-NEON: ``c_text`` validates ``name`` and ``within`` and puts the scorers behind one include guard.
-``text_of`` writes one scorer, as piecewise-cubic C or with ``c_tables.fixed_text``, from the terms
-of ``_c_parts.parts_of`` and the ``Answer`` that says which number it returns, so that
-``lss_c_header`` writes each parameter of a ``SuperLSS`` with the same code. Both routes share
-``whole_text``, ``reading``, ``function``, ``table``, ``number`` and ``said``.
-Text derived from user data reaches the header only through ``said`` and ``_c_parts.Names``.
+``c_text`` validates ``name`` and ``within`` and wraps the emitted scorers behind one include
+guard. ``text_of`` writes one scorer, as piecewise-cubic C or via ``c_tables.fixed_text``, from
+``_c_parts.parts_of`` and an ``Answer``, allowing ``lss_c_header`` to emit each parameter of a
+``SuperLSS`` through the same path. Both routes share ``inverse_of``, ``whole_text``,
+``reading``, ``function``, ``table``, ``number`` and ``said``. Text derived from user data
+reaches the header only through ``said`` and ``_c_parts.Names``.
 
-Not here: whole-number look-up tables for ``within=`` (``c_tables``) and NEON: the parameters of a
-``SuperLSS`` (``lss_c_header``).
+Not here: whole-number look-up tables for ``within=`` (``c_tables``) and per-parameter
+``SuperLSS`` export (``lss_c_header``).
 
 Method: floating-point constants use Python's shortest round-trip decimal representation (at
 most 17 significant digits), reading back to the identical binary64 value (Goldberg 1991,
@@ -78,10 +78,11 @@ _MEANS: dict[type, Callable[[Any], str]] = {
 
 
 def inverse_of(link: Any, means: dict, everywhere: tuple | None) -> tuple[list[str], str]:
-    """NEON: The C that leaves with ``NAN`` outside a link's domain, and the C of its inverse.
+    """Return ``(guard_lines, inverse_expr)`` for ``link`` from the mapping ``means``.
 
-    ``means`` holds the C of each link's inverse by class. ``everywhere`` is the domain to hold a
-    link to that declares none, unless it is the identity; with ``None`` there is no check.
+    ``means`` maps supported link classes to builders returning the C inverse-link expression.
+    When ``link`` declares no ``eta`` domain and its inverse is not ``eta``, ``everywhere``
+    supplies the fallback open interval to guard against (``None`` omits the guard).
     """
     if type(link) not in means or _has_arithmetic_override(link):
         raise refuse(
@@ -134,10 +135,11 @@ def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:
 
 
 def whole_text(answer: Answer, parts: Parts, gap: list[str], before: str, body: list[str]) -> str:
-    """NEON: Assemble the text of one scorer: its comment, then its enums, helpers and body.
+    """Assemble one C scorer from its header comment, ``enum`` definitions, helpers and body.
 
-    ``gap`` supplies the comment lines stating accuracy against ``predict()``, ``before`` holds
-    helper definitions emitted before the scorer, and ``body`` computes ``eta`` in the scorer.
+    ``gap`` supplies the comment lines stating accuracy against ``answer.reader``, ``before``
+    holds helper definitions emitted ahead of the scorer, and ``body`` computes ``eta`` before
+    ``answer.lines`` converts and returns it.
     """
     names, f, count = parts.names, parts.names.function, len(parts.parts)
     lines = [
@@ -265,7 +267,7 @@ static inline double {piece}(const double (*p)[5], int n, double x) {{
 
 
 def text_of(answer: Answer, parts: Parts, within: float | None) -> str:
-    """NEON: The text of one scorer, as cubic pieces or, with ``within``, as tables."""
+    """Return one C scorer as piecewise cubics, or as look-up tables when ``within`` is set."""
     if within is None:
         return _exact_text(answer, parts)
     from superglm.export.c_tables import fixed_text
@@ -274,7 +276,7 @@ def text_of(answer: Answer, parts: Parts, within: float | None) -> str:
 
 
 def _mean_text(model: Any, within: float | None, name: str) -> str:
-    """NEON: The scorer of a fitted ``SuperGLM``, which returns ``predict()``."""
+    """Return the C scorer for a fitted ``SuperGLM`` matching ``model.predict()``."""
     from superglm.export.rating_tables import _fit_used_offset
 
     parts = parts_of(model, Names(name), "as in predict(offset=)" * _fit_used_offset(model))
@@ -284,10 +286,12 @@ def _mean_text(model: Any, within: float | None, name: str) -> str:
 
 
 def c_text(model: Any, within: float | None, name: str, write: Callable = _mean_text) -> str:
-    """NEON: Return the C99 header string for ``to_c``.
+    """Return the complete C99 header string for ``to_c``.
 
-    ``write(model, within, name)`` gives a comment and the scorers. The scorers stand behind one
-    include guard, so that two files with a function of the same name do not compile together.
+    Validates ``name`` and ``within``, calls ``write(model, within, name)`` for the leading
+    comment and scorer text, and wraps all scorers behind one header-level include guard
+    (``SUPERGLM_<name>_H``) so that including two different headers with a colliding function
+    name fails to compile rather than silently dropping one definition.
     """
     if not isinstance(name, str) or len(name) > 31 or not is_free(name):
         raise ValueError(

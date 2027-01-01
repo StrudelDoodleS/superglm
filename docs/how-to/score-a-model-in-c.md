@@ -83,7 +83,7 @@ With `within=`, the header also defines the core (`score_core()`), evaluating th
 
 ## A model of several parameters
 
-NEON: `SuperLSS.to_c()` writes one header with one function for each parameter of the distribution. A model of a location and a scale:
+`SuperLSS.to_c()` writes one header with one function for each parameter of the distribution. Here is a wind-speed model with both a location and a scale:
 
 ```python
 wind = pd.DataFrame({"hour": rng.uniform(0, 24, n), "site": rng.choice(["coast", "hill"], n)})
@@ -102,11 +102,11 @@ double centre = wind_location(18.25, WIND_LOCATION_SITE_HILL);
 double spread = wind_scale(WIND_SCALE_SITE_HILL);
 ```
 
-- NEON: Each function returns what `predict_parameters()` has in that column, and takes only the columns its own parameter reads. An offset of that parameter comes last, as the sum of its offsets.
-- NEON: The head of the file says which function is `predict()`. Where `predict()` combines several parameters, the head says that, and no function returns it.
-- NEON: Some families have rows without a distribution: each parameter is fine on its own, but together they describe none. Examples are a hurdle of counts in its mean form, whose mean must be above the chance of a count above 0, and the mean form of the generalised gamma and of GB2. `predict_parameters()` and `predict()` give `NaN` for such a row. A C function reads the columns of one parameter and returns its number; the head of the file says so.
-- NEON: Each function has its own `enum` constants, also for a factor that two parameters read: `WIND_LOCATION_SITE_HILL` and `WIND_SCALE_SITE_HILL`.
-- NEON: With `within=`, each function keeps to that gap on the scale of its own linear predictor. An inverse link has an edge at 0: a row closer to it than the gap may get a very large number where the model refuses the row, or `NAN` where the model has a number. Leave `within=` out there.
+- **Arguments and return values:** Each function returns one column of `predict_parameters()`. It takes only the columns its own parameter reads, or `void` if that parameter has no terms and no offset. When that parameter has offsets, pass their sum as the final `double offset` argument; the comment above the function says which columns and arrays to add.
+- **Which function is `predict()`:** The comment at the top of the header names the function that matches `predict()`. Where `predict()` combines several parameters, the comment says so and no single function returns it.
+- **Rows without a distribution:** In some families, each parameter can be valid on its own while the combination defines no distribution. Examples are a count hurdle in its mean parametrisation (whose mean must exceed the probability of a count above 0), and the mean form of the generalised gamma or GB2. On such a row, `predict_parameters()` puts `NaN` in the mean column and `predict()` returns `NaN`. Because each C function reads only its own parameter's columns, the mean function still returns a number; the header comment notes this whenever the family has such rows.
+- **Factor constants:** Each function defines its own `enum` constants, even when two parameters read the same column (`WIND_LOCATION_SITE_HILL` and `WIND_SCALE_SITE_HILL`), because their fitted levels can differ.
+- **Look-up tables (`within=`):** With `within=`, each function keeps within that gap on the scale of its own linear predictor. A link whose domain ends at `0` — such as `"inverse"`, `"inverse_squared"` or a negative-power link — needs care. A linear predictor closer to `0` than the gap can cross `0` when rounded to a table cell: a row the model refuses may get a very large number, and a valid row may get `NAN`. Leave `within=` out for those links.
 
 ## Every night together with `update()`
 

@@ -1,13 +1,13 @@
-"""NEON: C99 header of a fitted ``SuperLSS``, one function for each parameter (``SuperLSS.to_c``).
+"""C99 header exporter for single-row scoring of a fitted ``SuperLSS`` (``SuperLSS.to_c``).
 
-``parameters_text`` shows each parameter to ``_c_parts.parts_of`` with the attributes of a
-``SuperGLM`` (``_as_glm``) and joins what ``c_header.text_of`` writes for each under one head;
-``c_header.c_text`` makes a file of it.
-``value_lines`` is the step a ``SuperLSS`` has of its own: from the linear predictor to a
-parameter that stays inside its support.
+``parameters_text`` adapts each fitted predictor into the attributes ``_c_parts.parts_of`` reads
+from a ``SuperGLM`` and emits one scoring function per parameter via ``c_header.text_of`` under
+a file-level summary comment, for ``c_header.c_text`` to wrap behind one include guard.
+``value_lines`` emits the C statements that map a linear predictor through its inverse link and
+enforce its parameter support.
 
-Not here: the terms (``_c_parts``), the C of curves and levels (``c_header``) and look-up tables
-(``c_tables``).
+Not here: term extraction (``_c_parts``), shared C formatting and ``SuperGLM`` export
+(``c_header``), and whole-number look-up tables for ``within=`` (``c_tables``).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def _logistic(link: Any) -> str:
 
 
 def _between(value: str, lower: float, upper: float) -> str:
-    """NEON: ``value`` held one float inside both walls, as the two links that use it do."""
+    """Return a C expression clamping ``value`` one float strictly inside ``(lower, upper)``."""
     least, most = math.nextafter(lower, upper), math.nextafter(upper, lower)
     return f"fmin(fmax({value}, {number(least)}), {number(most)})"
 
@@ -47,11 +47,11 @@ _VALUES: dict[type, Callable[[Any], str]] = {
 
 
 def value_lines(link: Any, support: ParameterSupport) -> list[str]:
-    """NEON: Return the C statements that turn ``eta`` into the parameter, or into ``NAN``.
+    """Return C statements that map ``eta`` through ``link`` into ``support``, or return ``NAN``.
 
-    The order is that of ``model.values_or_gaps``: ``NAN`` outside the link's domain, the inverse
-    link, a value rounded onto an open end other than 0 moved one float inside, ``NAN`` outside the
-    support.
+    Follows ``model.values_or_gaps``: return ``NAN`` outside the link's ``eta`` domain, apply
+    the inverse link, move a value that rounded onto a non-zero open support endpoint one float
+    inside, and return ``NAN`` outside ``support`` (including overflow and underflow).
     """
     lines, value = inverse_of(link, _VALUES, (-math.inf, math.inf))
     if value != "eta":
@@ -70,7 +70,7 @@ def value_lines(link: Any, support: ParameterSupport) -> list[str]:
 
 
 def _as_glm(fitted: Any, k: int) -> SimpleNamespace:
-    """NEON: Parameter ``k`` of a fit with the attributes ``parts_of`` reads of a ``SuperGLM``."""
+    """Return a ``SuperGLM``-like adapter exposing predictor ``k`` for ``_c_parts.parts_of``."""
     state, compiled = fitted.layout.predictors[k], fitted.compiled_predictors[k].compiled
     own, first = fitted.prediction_coefficients[state.coefficient_slice], state.intercept_index
     intercept, beta = (0.0, own) if first is None else (own[0], own[1:])
@@ -87,24 +87,28 @@ def _as_glm(fitted: Any, k: int) -> SimpleNamespace:
 
 
 def _offset_said(template: Any) -> str:
-    """NEON: What a parameter's ``offset`` argument is the sum of; empty without an offset."""
+    """Return the header description of a predictor's ``offset`` sum, or ``""`` without one."""
     sources = sources_of(template)
     terms = [f'"{said(source)}"' for source in sources if isinstance(source, str)]
-    # NEON: a row array, given with each prediction
+    # Any array offset source is supplied as one combined entry in predict_parameters(offsets=).
     terms += [f'offsets["{said(template.name)}"]'] * (len(terms) < len(sources))
     return f"{' + '.join(terms)} of predict_parameters()" if terms else ""
 
 
 def parameters_text(model: Any, within: float | None, name: str) -> str:
-    """NEON: The head of a fitted ``SuperLSS`` and the scorer of each parameter, for ``c_text``."""
+    """Return the file-level summary comment and C scorers for every parameter of ``model``.
+
+    Intended as the ``write`` callback for ``c_header.c_text``. Names are allocated across all
+    parameters so no two functions, helpers or ``enum`` constants collide in the combined header.
+    """
     fitted = model._require_fitted()
     family, allocated = fitted.family, Names(name)
     title, mean = f"{said(family_label(family))} family", _single_parameter(family, "mean")
-    # NEON: A mean that exists only where the other parameters allow it (``has_law``).
+    # True when the mean exists only on rows whose parameters jointly satisfy family.has_law().
     tied = getattr(family, "mean_needs_law", False)
     functions = [allocated.own(parameter) for parameter in fitted.parameter_names]
     head, texts = [f"Fitted superglm model: {title}, one function for each parameter."], []
-    others = set(functions)  # NEON: no two functions share a name; arguments may
+    others = set(functions)  # Reserve function, helper and enum names; arguments may repeat.
     for k, template in enumerate(fitted.fit_state.predictor_templates):
         link, column = fitted.layout.predictors[k].link, f'"{said(template.name)}"'
         told = ", which is what model.predict() returns" * (k == mean)
@@ -122,6 +126,6 @@ def parameters_text(model: Any, within: float | None, name: str) -> str:
     head += ["No function here returns what model.predict() does."] * (mean is None)
     if tied:
         head.append("Some rows have no distribution: their parameters do not fit together. There")
-        head.append("model.predict_parameters() and model.predict() give NaN, and a function here,")
-        head.append("which reads the columns of one parameter, still returns its number.")
+        head.append("model.predict() and the mean in model.predict_parameters() are NaN. The")
+        head.append("functions here each read the columns of one parameter, and return its number.")
     return "/* " + "\n * ".join(head) + "\n */\n" + "".join(texts)

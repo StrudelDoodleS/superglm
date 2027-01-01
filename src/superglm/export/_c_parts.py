@@ -3,7 +3,7 @@
 ``parts_of`` walks a fitted model's terms once into ``Parts``, holding the function's
 ``Input`` arguments (named safely by ``Names`` and ``is_free``) and one ``Part`` per term
 describing what it adds to the linear predictor as piecewise cubic polynomials or per-level
-values. NEON: ``Answer`` says which number the function returns.
+values; ``Answer`` records the quantity and C return statements for the function.
 ``at`` evaluates a polynomial table as the emitted C does, and ``refuse`` builds a
 ``NotImplementedError`` for unsupported models or options.
 
@@ -178,11 +178,13 @@ class Parts:
 
 @dataclass(frozen=True)
 class Answer:
-    """NEON: The number one C function returns.
+    """Specification of the value returned by one generated C scoring function.
 
-    ``title`` names its family and link, ``reader`` is the Python that gives the same number,
-    ``lines`` are the C statements that turn ``eta`` into it and return it, and ``but`` names rows
-    that ``reader`` refuses and the function cannot tell.
+    ``title`` describes the family, parameter (if any) and link for the header comment, ``reader``
+    is the Python expression returning the same quantity, ``link`` is the link object, ``lines``
+    are the C statements that map ``eta`` to the returned value, and ``but`` is an optional clause
+    naming rows that ``reader`` blanks to ``NaN`` but the single-parameter C function cannot
+    detect.
     """
 
     title: str
@@ -370,8 +372,11 @@ def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
 
 
 def _labels(spec: Any) -> list:
-    """NEON: The labels a fitted factor knows: a merged group's each on its own, and a random
-    effect's from the other pieces of a splice."""
+    """Return the deduplicated known labels of a fitted factor or random-effect ``spec``.
+
+    Expands merged groups to their original levels and includes levels known only from another
+    piece of a splice (``_levels_elsewhere``).
+    """
     levels = spec._ordered_levels if spec._term_kind == "ordered" else spec._levels
     if (grouping := getattr(spec, "_grouping", None)) is not None:
         return grouping._members_of(levels)
@@ -428,8 +433,9 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
 def parts_of(model: Any, names: Names, offset: str) -> Parts:
     """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name.
 
-    NEON: ``model`` may also be one parameter of a ``SuperLSS`` (``lss_c_header``). ``offset`` says
-    in the file where the offset comes from, and is empty for a fit without one.
+    ``model`` may also be the single-parameter adapter built for a ``SuperLSS`` parameter
+    (``lss_c_header``). A non-empty ``offset`` adds a trailing ``offset`` input and supplies
+    its source description for the header comment; an empty string omits it.
     """
     from superglm.model.base import _prediction_plan, prediction_centred_state
 
