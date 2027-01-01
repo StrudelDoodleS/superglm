@@ -7,6 +7,7 @@ reference refits.
 
 from __future__ import annotations
 
+import json
 import pickle
 import warnings
 from dataclasses import replace
@@ -1173,6 +1174,64 @@ def test_every_smooth_term_of_every_parameter_is_a_row(prices):
         w, near = made.first.weight, 5e-4 if made.curve.part.index else 1e-4
         again, own = (f - np.average(f, weights=w) for f in (made.start.cells, made.curve.height))
         assert np.sqrt(w @ (again - own) ** 2) < near * np.sqrt(w @ own**2 + 1.0)
+
+
+def _wave_in_one_parameter(case):
+    """Return a law, its terms, 1,000 rows and fit settings whose search leaves the three-wave curve of ``x`` straight."""
+    rng = np.random.default_rng(16 if case == "spread" else 10)
+    x, z = rng.uniform(size=(2, 1_000))
+    X, wave = pd.DataFrame({"x": x, "z": z}), np.sin(6 * np.pi * x)
+    if case == "spread":
+        y = np.sin(6 * z) + np.exp(0.22 * wave) * rng.normal(size=len(x))
+        terms = {"location": [sg.s("z", k=10)], "scale": [sg.s("x", k=12)]}
+        return GaussianLS(), terms, X, y, {}
+    claims = 1.0 + rng.poisson(np.exp(0.5 + 0.3 * np.sin(6 * z)))
+    y = np.where(rng.uniform(size=len(x)) < 0.4 + 0.16 * wave, 0.0, claims)
+    terms = {"mean": [sg.s("z", k=10)], "zero": [sg.s("x", k=12)]}
+    given = {"initial_lambda": 1e6, "lambdas": {"mean:z#wiggle": 5.0}}
+    return sg.Hurdle(sg.PoissonLS()), terms, X, y, given
+
+
+@pytest.mark.parametrize(("case", "curve"), [("spread", "scale:x"), ("zeros", "zero:x")])
+def test_a_superlss_curve_lost_to_a_straight_line_is_named_with_the_refit_that_finds_it(
+    case, curve, monkeypatch
+):
+    """Verify ``SuperLSS.curve_check`` names a curve left straight with a confirmed ``fit_reml``.
+
+    Checks that the printed ``lambdas`` preserves caller-supplied starts, reproduces the noted REML
+    criterion drop, recovers the wave, and stays silent when the confirming refit fails to improve.
+    """
+    from superglm.distributional.smoothing import loop
+
+    law, terms, X, y, given = _wave_in_one_parameter(case)
+    fitted = SuperLSS(law, **terms).fit_reml(X, y, **given)
+    assert fitted.result_.converged
+    table = fitted.curve_check()
+    parameter, term = curve.split(":")
+    row = table.iloc[0]
+    assert (row["parameter"], row["term"]) == (parameter, term)
+    assert row["try"].startswith("fit_reml(X, y, lambdas={")
+    assert (table["try"] != "").sum() == 1
+
+    # The printed call, beside the user's own settings, gives the fit the row promises.
+    lambdas = json.loads(row["try"].split("lambdas=")[1].removesuffix(")"))
+    assert lambdas.keys() == {*given.get("lambdas", {}), f"{curve}#wiggle"}
+    refit = SuperLSS(law, **terms).fit_reml(X, y, **{**given, "lambdas": lambdas})
+    criterion = [model._require_fitted().fit_state.smoothing.objective for model in (fitted, refit)]
+    assert refit.result_.converged
+    assert f"{criterion[0] - criterion[1]:,.1f}" in row["note"]
+    grid = pd.DataFrame({"x": np.linspace(0.02, 0.98, 97), "z": 0.5})
+    wave = np.sin(6 * np.pi * grid["x"].to_numpy())
+    followed = [
+        np.corrcoef(model.predict_link(grid)[parameter], wave)[0, 1] for model in (fitted, refit)
+    ]
+    assert abs(followed[0]) < 0.5 < 0.9 < followed[1]
+    assert (refit.curve_check()["try"] == "").all()
+
+    # Without a refit that confirms it, the curve is not named.
+    search = fitted._require_fitted().fit_state.smoothing
+    monkeypatch.setattr(loop, "fit_distributional_efs", lambda *_, **__: search)
+    assert not fitted.curve_check()["try"].str.startswith("fit_reml").any()
 
 
 def test_a_superlss_check_reads_the_rows_that_were_fitted():
