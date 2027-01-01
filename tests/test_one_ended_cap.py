@@ -76,6 +76,9 @@ def test_a_bound_of_one_is_for_levels_and_not_for_a_curve():
         curve = sg.s("x", constraint=rule)
         with pytest.raises(ValueError, match="averages 1.0, so the curve could only be flat"):
             sg.SuperGLM(family="poisson", terms=[curve]).fit(*_rows()[:2])
+    curve = sg.s("x", constraint=C.increasing & C.cap(1, 1.5))
+    with pytest.raises(ValueError, match="averages 1.0, so the curve could only be flat"):
+        sg.SuperLSS(sg.PoissonLS(), mean=[curve]).fit(*_rows()[:2])
 
 
 def test_at_most_ten_percent_above_last_years():

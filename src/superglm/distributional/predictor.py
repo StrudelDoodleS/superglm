@@ -814,8 +814,9 @@ def compile_predictors(
                     raise
                 spec = predictor.features[refused[0]]
                 rules = rules_of(spec)
-                # These are newer than that, so their rules are refused.
-                anchored = any(rule.kind == "anchor" for rule in rules)
+                # These are newer than that, so their rules are refused. NEON: So are those beside a
+                # cap, which has held since: dropped with it, they would leave a curve that breaks them.
+                anchored = any(rule.kind in ("anchor", "cap") for rule in rules)
                 newer = isinstance(spec, Piecewise) or getattr(spec, "_points", ()) or anchored
                 if rules_must_hold or rules.change_points or rules.against or newer:
                     raise

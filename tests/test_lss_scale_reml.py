@@ -1214,24 +1214,30 @@ def test_an_interaction_cell_without_an_estimate_is_named_under_every_reference(
         assert np.isnan(errors).tolist() == [True, False, False, False]
 
 
-@pytest.mark.parametrize("shift", [0.0, 0.2])
-def test_a_tweedie_whose_power_runs_to_2_is_read_as_the_gamma_it_is(shift):
+@pytest.mark.parametrize("case", ["alone", "one fold", "the base level"])
+def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case):
     """NEON: Pin the error of a truncated Tweedie's dispersion on gamma amounts to ``GammaLS``'s.
 
     Nothing is left to curve in the power there. Taken for an anchor, the criterion's -5e-9 ended
     ``fit_reml()`` in an error, or made the dispersion's error a sixth too small.
     """
-    rng = np.random.default_rng(5 if shift else 0)
-    x = rng.random(600 if shift else 400)
-    kept = slice(None)
-    if shift:  # The rows of one fold, on which the fit ended in an error.
+    rng, n = np.random.default_rng({"alone": 0, "one fold": 5}.get(case, 1)), 400
+    if case == "one fold":  # Its rows are those on which the fit ended in an error.
+        x = rng.random(600)
         rng.choice(list("ab"), 600)
-        x = x + rng.normal(0.0, shift, 600)
         kept = np.sort(np.random.RandomState(2).permutation(600)[200:])
-    y = np.ceil(rng.gamma(4.0, np.exp(1.0 + x) / 4.0))[kept]
-    frame = pd.DataFrame({"x": x[kept]})
-    power = sg.SuperLSS(sg.TweedieLSS(), mean=[]).fit_reml(frame, y, truncation=(0.0, None))
+        x = x + rng.normal(0.0, 0.2, 600)
+        y = np.ceil(rng.gamma(4.0, np.exp(1.0 + x) / 4.0))[kept]
+    else:
+        y = np.ceil(rng.gamma(4.0, np.exp(1.0 + rng.random(n)) / 4.0))
+    frame, terms = pd.DataFrame({"group": ["A"] * n}), {"mean": []}
     gamma = sg.SuperLSS(sg.GammaLS(), mean=[]).fit_reml(frame, y)
-    assert power.result_.converged and power.result_.coefficients[2] > 15.0
-    found, cv = (np.sqrt(model.covariance_[1, 1]) for model in (power, gamma))
+    if case == "the base level":
+        frame = pd.DataFrame({"group": ["A"] * n + ["B"] * n})
+        y = np.r_[y, rng.gamma(np.maximum(rng.poisson(5.0, n), 1))]
+        terms = {name: [sg.cat("group", base="A")] for name in ("mean", "dispersion", "power")}
+    model = sg.SuperLSS(sg.TweedieLSS(), **terms).fit_reml(frame, y, truncation=(0.0, None))
+    assert model.result_.converged and model.predict_parameters(frame[:1])["power"][0] > 1.94
+    found = model.predict_link(frame[:1], se_fit=True)[1]["dispersion"][0]
+    cv = gamma.predict_link(frame[:1], se_fit=True)[1]["scale"][0]
     assert found == pytest.approx(2.0 * cv, rel=0.02)
