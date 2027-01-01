@@ -382,7 +382,7 @@ class SpliceModelView:
         the terms of every fitted piece, the chance above's included: a column some term reads
         with levels is held at the most common level every such term fitted, any other at the
         median of its values. Computed once per fit; each call returns a copy."""
-        from superglm.distributional.terms import _reference_value
+        from superglm.distributional.terms import centre_row
 
         reading = self._reading
         if reading.reference_row is None:
@@ -394,10 +394,7 @@ class SpliceModelView:
             )
             frame = as_eager_frame(as_eager_frame(train.X).take_rows(np.flatnonzero(counts > 0)))
             terms = _every_piece_terms(reading.models)
-            reading.reference_row = pd.DataFrame(
-                {name: [_reference_value(terms, frame, name)] for name in self.data_columns()},
-                index=[0],
-            )
+            reading.reference_row = centre_row(terms, frame, self.data_columns())
         return reading.reference_row.copy()
 
 

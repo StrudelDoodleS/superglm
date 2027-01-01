@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from superglm.features.change_point import ChangePoint, FoundChangePoint
     from superglm.inference._sandwich_core import SandwichCovariance
     from superglm.inference._term_types import InteractionInference, TermInference
+    from superglm.inference.explanation import Explanation
     from superglm.inference.factor_smooths import FactorSmoothResult
     from superglm.inference.metrics import ModelMetrics
     from superglm.inference.random_effects import RandomEffectResult
@@ -3494,6 +3495,41 @@ class SuperGLM:
                 random_effects=random_effects,
                 covariance=covariance,
             )
+
+    def typical_row(self, X: FrameLike) -> pd.DataFrame:
+        """Return a one-row reference from ``X`` for use with ``explain()``.
+
+        Numeric and date columns take their median (blanks ignored); columns read by their levels
+        take their commonest fitted level in ``X``, ties broken by fitted level order.
+        """
+        from superglm.inference.explanation import typical_row
+        from superglm.inference.prediction_errors import _glm_predictor
+
+        return typical_row([_glm_predictor(self).predictor], X)
+
+    def explain(
+        self,
+        X: FrameLike,
+        offset: NDArray | None = None,
+        *,
+        reference: Any,
+        reference_offset: Any = None,
+        random_effects: str = "conditional",
+    ) -> Explanation:
+        """Explain why each row's prediction differs from a reference row's.
+
+        Moves each input alone from ``reference`` to ``X`` and gives each pair its extra beyond
+        both single moves; moves sum on the link scale to
+        ``predict_link(X) - predict_link(reference)`` regardless of base levels, unlike
+        :meth:`term_contributions`. ``reference`` is one row (e.g. :meth:`typical_row`) or one per
+        row of ``X``; other arguments match :meth:`predict_link`, with ``reference_offset=None``
+        reusing ``X``'s offset (no offset step).
+        """
+        from superglm.inference.explanation import glm_explanation
+
+        own = {"offset": offset, "random_effects": random_effects}
+        its = {"reference": reference, "reference_offset": reference_offset}
+        return glm_explanation(self, X, own, its)
 
     def mean_interval(
         self,

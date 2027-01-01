@@ -156,6 +156,7 @@ from superglm.terms import check_column_texts, resolve_label
 
 if TYPE_CHECKING:
     from superglm.inference._sandwich_core import SandwichCovariance
+    from superglm.inference.explanation import Explanation
 
 
 @dataclass(frozen=True)
@@ -1719,6 +1720,37 @@ class SuperLSS:
             return frames[0]
         self._warn_if_hand_edited(alone=True)
         return frames[0], frames[1]
+
+    def typical_row(self, X: FrameLike) -> pd.DataFrame:
+        """Return a one-row reference from ``X`` for use with ``explain()``.
+
+        Matches :meth:`SuperGLM.typical_row`, plus the median of each declared offset column.
+        """
+        from superglm.distributional.offsets import offset_columns
+        from superglm.inference.explanation import typical_row
+
+        model = self._require_fitted()
+        offsets = offset_columns(model.fit_state.predictor_templates)
+        return typical_row(model.compiled_predictors, X, offsets)
+
+    def explain(
+        self,
+        X: FrameLike,
+        *,
+        offsets: Mapping[str, NDArray] | None = None,
+        reference: Any,
+        reference_offsets: Mapping[str, Any] | None = None,
+    ) -> Explanation:
+        """Explain why each row's predicted parameters differ from a reference row's.
+
+        Like :meth:`SuperGLM.explain`, per parameter; arguments match :meth:`predict_link`. For
+        each parameter, ``reference_offsets`` or a declared offset column in ``reference`` sets
+        the reference offset; otherwise the reference uses ``X``'s offset (no offset step).
+        """
+        from superglm.inference.explanation import lss_explanation
+
+        its = {"reference": reference, "reference_offsets": reference_offsets}
+        return lss_explanation(self, X, {"offsets": offsets}, its)
 
     def mean_interval(
         self,

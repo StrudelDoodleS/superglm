@@ -183,6 +183,7 @@ if _typing.TYPE_CHECKING:
         qq_envelope,
         residual_bins,
     )
+    from superglm.inference.explanation import Explanation
     from superglm.inference.factor_smooths import FactorSmoothResult
     from superglm.inference.metrics import ModelMetrics
     from superglm.inference.random_effects import RandomEffectResult
@@ -408,6 +409,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "qq_envelope",
         "residual_bins",
     ),
+    "superglm.inference.explanation": ("Explanation",),
     "superglm.inference.factor_smooths": ("FactorSmoothResult",),
     "superglm.inference.metrics": ("ModelMetrics",),
     "superglm.inference.random_effects": ("RandomEffectResult",),
@@ -747,6 +749,7 @@ __all__ = [
     "MissingLevel",
     "ConvergenceWarning",
     "ExperimentalWarning",
+    "Explanation",
     "FitPrecisionWarning",
     "FactorSmoothGroupTermWarning",
     "InteractionCellLabelWarning",

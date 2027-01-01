@@ -275,6 +275,7 @@ When you see that warning, work through these steps in order:
 Two further notes when combining models:
 
 - If you combine posterior draws from two separate models draw by draw, pass **different `seed` values** to each model so their draws stay independent.
+- To draw what moves a prediction one input at a time, with each pair's extra step separated out and unaffected by base levels, see [Explain one prediction](explain-one-prediction.md).
 - A `Splice` does not expose `mean_interval`, `term_contributions`, or `predict_link`; call them on `splice.body_` and `splice.tail_` for each piece separately.
 
 ## When an interval is blank

@@ -32,8 +32,8 @@ from superglm.distributional.terms import (
     _compiled_predictor,
     _free_level_slice,
     _reference_design,
-    _reference_value,
     _resolve_term,
+    centre_row,
     repaired_terms,
 )
 from superglm.distributional.weights import LikelihoodWeightError
@@ -472,14 +472,7 @@ class LSSModelView:
         reading = self._reading
         if reading.reference_row is None:
             frame = as_eager_frame(self.X_train)
-            # One row, even for a model that reads no column.
-            reading.reference_row = pd.DataFrame(
-                {
-                    name: [_reference_value(self._fitted, frame, name)]
-                    for name in self.data_columns()
-                },
-                index=[0],
-            )
+            reading.reference_row = centre_row(self._fitted, frame, self.data_columns())
         return reading.reference_row.copy()
 
     def _term_blocks(self, key: str) -> tuple[Any, tuple[slice, ...]]:
