@@ -1269,3 +1269,32 @@ def test_columns_of_one_length_give_one_statistic(seed, alike, linked):
         nudge[6 * level + longest] += 2.0**-50
         printed.append(wood_test_smooth(beta, rows * nudge, inverse[1:, 1:], edf1)[0])
     np.testing.assert_allclose(printed, printed[0], rtol=1e-9)
+
+
+def test_a_curve_beside_a_near_copy_of_its_column_is_tested_on_all_its_columns():
+    """NEON: The p-value of an unpenalised curve beside a copy 1.5e-8 apart is the partial F test's.
+
+    NEON: The copy's variance is about 1e15 times the curve's other directions'. Reference: the
+    residual sums of squares with and without the curve, on orthonormal columns in which the
+    copy is replaced by its own difference from the column.
+    """
+    from superglm import Numeric, Spline, SuperGLM
+
+    rng = np.random.default_rng(1)
+    x, apart = rng.uniform(size=400), rng.normal(size=400)
+    X = pd.DataFrame({"x": x, "near": x + 1.5e-8 * apart})
+    y = 0.35 * np.sin(6.0 * x) + rng.normal(size=400)
+    terms = {"x": Spline(n_knots=5), "near": Numeric()}
+    model = SuperGLM(family="gaussian", features=terms, spline_penalty=0.0).fit(X, y)
+    row = next(row for row in model.metrics(X, y)._build_coef_rows() if row.is_spline)
+
+    def left(*columns):
+        basis = np.linalg.qr(np.column_stack([np.ones(400), *columns]))[0]
+        return np.sum((y - basis @ (basis.T @ y)) ** 2)
+
+    curve = model._dm.group_matrices[0].toarray()
+    size, spare = curve.shape[1], 400 - curve.shape[1] - 2
+    full = left(curve, apart)
+    ratio = (left(X["near"] - x.mean()) - full) / size / (full / spare)
+    assert row.ref_df == pytest.approx(size)
+    assert row.wald_p == pytest.approx(f_dist.sf(ratio, size, spare), rel=1e-3)
