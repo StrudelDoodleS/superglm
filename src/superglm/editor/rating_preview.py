@@ -36,9 +36,10 @@ class RatingTables:
     """One revision's rating tables as the editor reads them, whichever model built them.
 
     ``blocks`` holds each table by its term key; ``write`` writes the workbook
-    to a path or buffer. For a SuperLSS, ``lines`` says which quantity a term's
-    factors multiply and ``reasons`` gives the library's sentence for each term
-    of a parameter it left out.
+    to a path or buffer. ``lines`` holds the combining rule shown above each
+    term's table (every ``SuperLSS`` parameter, and any ``SuperGLM`` whose link
+    is not a plain log link). For a ``SuperLSS``, ``reasons`` gives the
+    library's sentence for each term of an omitted parameter.
     """
 
     blocks: Mapping[str, Any]
@@ -51,8 +52,9 @@ def glm_rating_tables(payload) -> RatingTables:
     """A SuperGLM payload's main effects, written to the workbook the export names."""
     from superglm.export.excel import write_rating_table_workbook
 
+    rated = {block.name: block for block in payload.main_effects}
     return RatingTables(
-        {block.name: block for block in payload.main_effects},
+        rated,
         lambda target: write_rating_table_workbook(
             payload,
             target,
@@ -60,6 +62,8 @@ def glm_rating_tables(payload) -> RatingTables:
             summary_sheet_name="Model Summary",
             impact_sheet_name="Discretization Impact",
         ),
+        # Plain log-link workbooks omit the rule banner, so the preview omits it too.
+        lines={name: payload.note for name in rated if payload.rule != "identity"},
     )
 
 
@@ -108,6 +112,8 @@ def term_rating_table(preview: RatingPreview, term: str) -> dict[str, Any]:
     """``term``'s main-effect block as ``{term, available, reason, columns, rows, ...}``."""
     if preview.payload is None:
         return _unavailable(term, preview.reason or EXPORT_REFUSED, preview.model_revision)
+    from superglm.export.excel import main_effect_formats
+
     tables = preview.payload
     block = tables.blocks.get(term)
     if block is None:
@@ -119,7 +125,7 @@ def term_rating_table(preview: RatingPreview, term: str) -> dict[str, Any]:
         "reason": None,
         "columns": [str(column) for column in table.columns],
         "rows": [[_cell(value) for value in row] for row in table.itertuples(index=False)],
-        "formats": _block_formats(block),
+        "formats": main_effect_formats(block),
         "note": " ".join(filter(None, (tables.lines.get(term), _block_note(block)))) or None,
         "model_revision": preview.model_revision,
     }
@@ -138,21 +144,6 @@ def _unavailable(term: str, reason: str, model_revision: int) -> dict[str, Any]:
     }
 
 
-def _block_formats(block) -> list[str | None]:
-    """The number format the workbook gives each column, in the order it applies them."""
-    from superglm.export.excel import _PIECEWISE_NUMBER_FORMAT, _main_effect_number_format
-
-    formats = [
-        _main_effect_number_format(block, str(column), offset)
-        for offset, column in enumerate(block.table.columns)
-    ]
-    if block.kind == "piecewise":
-        for offset in (1, 2):
-            if offset < len(formats):
-                formats[offset] = _PIECEWISE_NUMBER_FORMAT
-    return formats
-
-
 def _block_note(block) -> str | None:
     """The note the workbook writes above the block, or None where it writes none."""
     from superglm.export.excel import _piecewise_interpolation_note, _ppform_evaluation_note
@@ -162,7 +153,8 @@ def _block_note(block) -> str | None:
             block.table, block.extrapolation or "clip", block.centering_shift
         )
     if block.kind == "continuous_ppform":
-        return _ppform_evaluation_note(block.name, block.extrapolation, block.note)
+        value = block.table.columns[1]
+        return _ppform_evaluation_note(block.name, block.extrapolation, block.note, value)
     return block.note
 
 

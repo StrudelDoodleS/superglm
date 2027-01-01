@@ -76,6 +76,11 @@ header with `to_c()` (see [Score a fitted model in C](score-a-model-in-c.md)).
 For a fitted `SuperLSS`, see [Export rating tables for a distributional
 model](export-distributional-rating-tables.md).
 
+Rating tables work on every link (except `Binomial` on a log link). What each column holds and
+how tables combine depends on the link: see [Tables on every link](#tables-on-every-link). This
+section and the exact-smooth section below illustrate a log link, where tables hold
+multiplicative factors.
+
 For rating-table deployment, offsets are exported as an applied multiplier
 when the model was fitted with an offset. This is useful for policy-term
 adjustments such as a 36-month policy costing three times a 12-month policy.
@@ -165,6 +170,91 @@ to `offset_max_exact_levels`, and a single `per_unit` row above that. Neither is
 an approximation. Binning is opt-in — `offset_kind="binned"` writes the
 sample-weighted average multiplier per bin into the selected rating-table bin
 count, as a summary of the fitted exposure rather than something to rate from.
+
+### Tables on every link
+
+The value-column heading states what each block holds. On every link except a plain log link,
+cell `A4` of the workbook states the combining rule in words (`payload.note` in code, with its
+short name in `payload.rule`):
+
+| Link | Column heading | Base (`C2`) | Combining rule | `payload.rule` |
+| --- | --- | --- | --- | --- |
+| log | `Relativity` | base factor | `base × product of the relativities` | `identity` |
+| logit | `Odds ratio` | base odds | `odds = base × product of the odds ratios; Prediction = odds / (1 + odds)` | `odds` |
+| identity | `Amount` | base amount | `Prediction = base + the amount from each table` | `sum` |
+| any other | `Amount` | base amount | `sum = base + the amount from each table; Prediction = inverse(sum)` | `inverse_of_sum` |
+
+For links in the last row, cell `A4` writes the inverse as a spreadsheet formula — for example
+`Prediction = NORM.S.DIST(sum, TRUE)` for probit, `Prediction = sum ^ 2` for square root, and
+`Prediction = 1 / sum` for inverse — and notes any link-domain restriction or working-mean
+clipping interval.
+
+**Binary outcome (logit link).** A model of whether plants survived, given `soil` and `feed`:
+
+```text
+base 0.736680
+soil  Odds ratio            feed  Odds ratio
+clay    1.000000        per_unit    1.111795    factor = Odds ratio ^ feed
+loam    2.105121
+sand    0.584688
+```
+
+For a plant in loam with `feed = 4`, the odds are
+`0.736680 × 2.105121 × 1.111795⁴ = 2.36949`, giving a predicted probability of
+`2.36949 / (1 + 2.36949) = 0.703219`, matching `model.predict()`.
+
+**Continuous outcome (Gaussian identity link).** Plant height in centimetres on the same data:
+
+```text
+base 39.462526
+soil     Amount             feed    Amount
+clay   0.000000         per_unit  1.801589    amount = Amount * feed
+loam  10.279690
+sand  -6.863576
+```
+
+For the same plant, the predicted height is
+`39.462526 + 10.279690 + 1.801589 × 4 = 56.948572` cm, matching `model.predict()`.
+
+What else changes on additive links (where amounts add rather than multiply):
+
+- A `Numeric` row is linear (`amount = Amount * feed`), not a power.
+- An exact spline (`continuous_kind="ppform"`) evaluates `amount = a + u*(b + u*(c + u*d))`, with
+  no `exp`.
+- A `Piecewise` block has two columns (knot and `Amount`), and linear interpolation runs directly
+  on `Amount`.
+- No effect is `0`, not `1`: the base level, `(any other level)` of a random effect, and blank
+  entries in an interaction.
+- Offsets add. Without `offset_source`, the block is named `Offset` (not `Offset Multiplier`). A
+  declared source must map linearly (`amount = source × Amount` for `per_unit`) or have one
+  amount per discrete level.
+- `band_max_error` is ignored because amounts carry link-scale units rather than dimensionless
+  factor ratios; passing a non-default value emits a warning. Use `band_se` to limit
+  `bin_strategy="exact"`, and `n_bins` (with the curve's even-share splitting rule) for other
+  strategies.
+
+On a logit link, an undeclared offset is keyed on `Offset Multiplier = EXP(offset)`, and the note
+above the block states that formula.
+
+A continuous interaction surface (`grid` block) is read at the nearest tabulated value on each
+numeric axis, taking the lower value halfway between two values. This applies on every link;
+log-link workbooks omit the note so their layout stays unchanged.
+
+Ordinary `Odds ratio` and `Amount` columns format to six decimal places (`0.000000`). Per-unit
+columns and any `Odds ratio` or `Amount` column (or interaction block) containing a non-zero value
+below `0.001` switch to eleven significant digits (`0.0000000000E+00`, matching `Base` in `C2`)
+so small values do not display as zero. Column widths expand to fit formatted numbers.
+
+On every link except a plain log link, the `Discretization Impact` sheet reports prediction
+changes in prediction units (`mean_abs_prediction_change`, `max_abs_prediction_change`) rather
+than as percentages.
+
+On a binary logit model, a separated level where every response is 0 produces an odds ratio close
+to zero (such as `0.000000001`). That value is where the solver stopped rather than a finite
+estimate, and the note above the block names the affected level.
+
+A `Binomial` model on a **log** link cannot be exported as rating tables; refit with
+`link="logit"` for an odds-ratio table.
 
 ### Exact Smooth Terms: `continuous_kind="ppform"`
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from itertools import zip_longest
 from os import PathLike
 from pathlib import Path
 from typing import BinaryIO
@@ -32,14 +34,11 @@ _TERM_NUMERIC_COLUMNS = frozenset(
     {"Estimate", "Std Error", "Statistic", "P Value", "CI Lower", "CI Upper", "EDF", "Lambda"}
 )
 
-# Width of an ordinary main-effect block: key, relativity, weight. Blocks are placed by
-# their own widths (``_main_effect_start_columns``; a ppform block is seven wide). The
-# downstream loader finds blocks by a header signature with ``relativity`` at +1 and
-# ``weight`` at +2, so anything a block adds goes to the right of these three.
-_MAIN_EFFECT_BLOCK_STRIDE = 3
-
-# Blocks sit end to end with no blank column, so an all-three-wide layout lands on
-# columns 1, 4, 7.
+# Blocks are placed by their own widths (``_main_effect_start_columns``): an ordinary one is
+# key, relativity and weight, a ppform block is seven wide. The downstream loader finds blocks
+# by a header signature with ``relativity`` at +1 and ``weight`` at +2, so anything a block adds
+# goes to the right of these three. Blocks sit end to end with no blank column, so an
+# all-three-wide layout lands on columns 1, 4, 7.
 _MAIN_EFFECT_BLOCK_GAP = 0
 
 
@@ -57,13 +56,14 @@ def _main_effect_start_columns(blocks) -> list[int]:
     return starts
 
 
+# Payload rules whose blocks hold multiplicative relativities.
+_PRODUCT_RULES = {"identity", "floor_plus_product", "reciprocal"}
+
 _MAIN_EFFECT_TITLE_ROW = 5
 _MAIN_EFFECT_NOTE_ROW = 6
 _MAIN_EFFECT_HEADER_ROW = 7
 
-# The piecewise block's two numeric columns are re-formatted after the per-block pass;
-# ``Log relativity`` is not a role that pass knows, and two decimals would defeat
-# publishing it.
+# Piecewise Relativity and log-value columns are interpolated directly: twelve decimal places.
 _PIECEWISE_NUMBER_FORMAT = "0.000000000000"
 
 # The ppform exact-form columns: coefficients are signed log-space numbers of unbounded
@@ -89,14 +89,10 @@ _PER_UNIT_KINDS = ("numeric", "offset_per_unit")
 # the format is scientific, not fixed-decimal. ``General`` is rejected because ECMA-376
 # s18.8.30 budgets it in display characters (leading zeros count) and then switches to
 # exponential with no pinned precision; ``0.0000000000E+00`` gives eleven significant
-# digits at every magnitude.
+# digits at every magnitude. Per-unit odds-ratio and amount columns, and any
+# odds-ratio or amount column containing a non-zero value below 0.001, share it.
 _BASE_RELATIVITY_CELL = "C2"
 _BASE_RELATIVITY_NUMBER_FORMAT = "0.0000000000E+00"
-
-# A format Excel cannot fit renders as ``########``, and ``_autosize`` measures the raw
-# float. Width derived from the format: 1 digit, separator, 10 decimals, ``E``, sign and 3
-# exponent digits = 17 characters, plus the two columns of padding ``_autosize`` adds.
-_BASE_RELATIVITY_MIN_WIDTH = 17 + 2
 
 # A block's key column is not prose, so it is exempt from ``_autosize``'s 36-character
 # cap: Excel clips an interval string, leaving a plausible but wrong right edge. A float64
@@ -221,16 +217,21 @@ def _write_summary_sheet(ws, summary) -> None:
     ws.freeze_panes = "A5"
 
 
-def _write_dataframe(ws, df: pd.DataFrame, start_row: int, start_col: int) -> tuple[int, int]:
+def _write_dataframe(
+    ws, df: pd.DataFrame, start_row: int, start_col: int, formats: Sequence[str | None] = ()
+) -> int:
+    """Write ``df`` with bold headers and per-column ``formats``, returning the last row index."""
     from openpyxl.styles import Font
 
     for c, column in enumerate(df.columns, start=start_col):
         cell = _put(ws, start_row, c, column)
         cell.font = Font(bold=True)
     for r, row in enumerate(df.itertuples(index=False), start=start_row + 1):
-        for c, value in enumerate(row, start=start_col):
-            _put(ws, r, c, value)
-    return start_row + len(df), start_col + len(df.columns) - 1
+        for c, (value, number_format) in enumerate(zip_longest(row, formats), start=start_col):
+            cell = _put(ws, r, c, value)
+            if number_format is not None:
+                cell.number_format = number_format
+    return start_row + len(df)
 
 
 def _piecewise_interpolation_note(
@@ -248,9 +249,10 @@ def _piecewise_interpolation_note(
     """
     table = table[[label != LEVEL for label in table.iloc[:, 0]]]
     knots = [float(value) for value in table.iloc[:, 0]]
-    interpolate = (
-        "Interpolate linearly on Log relativity (equivalently, geometrically on Relativity). "
-    )
+    # Piecewise interpolation acts on the last column: the log factor, or Amount on additive links.
+    value, line = table.columns[1], table.columns[-1]
+    interpolate = f"Interpolate linearly on {line}"
+    interpolate += f" (equivalently, geometrically on {value}). " if value != line else ". "
     # The exactness claim, stated in the sheet itself, with the centering
     # constant named so a reader can check the two exports against each other.
     # Printed at full round-trip precision for the same reason the boundary
@@ -260,12 +262,12 @@ def _piecewise_interpolation_note(
         if centering_shift == 0.0
         else (
             " Exact reproduction of the fitted model holds in either centering: "
-            f"these Log relativity values are the fitted ones less {centering_shift}, "
-            "and the base relativity carries that constant back."
+            f"these {line} values are the fitted ones less {centering_shift}, "
+            f"and the base{' relativity' if value == 'Relativity' else ''} carries that constant back."
         )
     )
     if extrapolation == "extend":
-        log_relativity = [float(value) for value in table["Log relativity"]]
+        log_relativity = [float(value) for value in table[line]]
         slope_low = (log_relativity[1] - log_relativity[0]) / (knots[1] - knots[0])
         slope_high = (log_relativity[-1] - log_relativity[-2]) / (knots[-1] - knots[-2])
         return (
@@ -297,74 +299,41 @@ def _piecewise_interpolation_note(
     )
 
 
-def _main_effect_number_format(block, column_name: str, offset: int) -> str | None:
-    """The format one column of one block should carry, or ``None`` for plain.
+def _decimals_or_digits(values, per_unit: bool) -> str:
+    """Return six-decimal format, or eleven-digit scientific format when precision requires it.
 
-    ``Relativity`` and ``Weight`` are recognised by name wherever they appear, so the lookup
-    half of a ppform block renders like the binned block it stands in for. Everything past the
-    mandatory three-column prefix is the exact form and gets significant digits. Keyed on the
-    block's ``kind``, so a column renamed in ``rating_tables`` cannot fall back to the default.
+    Uses scientific format for per-unit columns (which scale with large inputs) and whenever any
+    non-zero value has magnitude below ``1e-3`` (where six decimals show fewer than four digits).
     """
-    role = _MAIN_EFFECT_ROLE_FORMATS.get(column_name)
-    if column_name == "Relativity" and block.kind in _PER_UNIT_KINDS:
+    sizes = pd.DataFrame(values).apply(pd.to_numeric, errors="coerce").abs()
+    small = ((sizes > 0.0) & (sizes < 1e-3)).any(axis=None)
+    return _BASE_RELATIVITY_NUMBER_FORMAT if per_unit or small else "0.000000"
+
+
+def _main_effect_number_format(block, column: str) -> str | None:
+    """Return the Excel number format for one column of a main-effect block, or ``None``.
+
+    ``Relativity`` and ``Weight`` are matched by heading so the lookup columns of a ppform block
+    format like a binned block, while its polynomial coefficients use scientific notation.
+    ``Odds ratio`` and ``Amount`` columns use :func:`_decimals_or_digits`.
+    """
+    per_unit = block.kind in _PER_UNIT_KINDS
+    if column in ("Odds ratio", "Amount"):
+        return _decimals_or_digits(block.table[column], per_unit)
+    if block.kind == "piecewise":
+        return _PIECEWISE_NUMBER_FORMAT
+    if column == "Relativity" and per_unit:
         return _PER_UNIT_NUMBER_FORMAT
-    if role is not None:
-        return role
-    if block.kind == "continuous_ppform" and offset >= _MAIN_EFFECT_BLOCK_STRIDE:
-        return _PPFORM_NUMBER_FORMAT
-    return None
+    other = _PPFORM_NUMBER_FORMAT if block.kind == "continuous_ppform" else None
+    return _MAIN_EFFECT_ROLE_FORMATS.get(column, other)
 
 
-def _format_main_effect_blocks(ws, main_effects) -> None:
-    """Apply each block's number formats within its own columns.
-
-    Per block rather than over the whole sheet, because a sheet-wide rule can
-    only be expressed in column arithmetic and column arithmetic stopped being
-    able to say which column is which the moment blocks could differ in width.
-    """
-    for block, start_col in zip(
-        main_effects, _main_effect_start_columns(main_effects), strict=True
-    ):
-        first_row = _MAIN_EFFECT_HEADER_ROW + 1
-        for offset, column_name in enumerate(block.table.columns):
-            number_format = _main_effect_number_format(block, str(column_name), offset)
-            if number_format is None:
-                continue
-            for row in range(first_row, first_row + len(block.table)):
-                ws.cell(row=row, column=start_col + offset).number_format = number_format
+def main_effect_formats(block) -> list[str | None]:
+    """Return per-column Excel number formats for ``block``, with ``None`` for the key column."""
+    return [None, *(_main_effect_number_format(block, name) for name in block.table.columns[1:])]
 
 
-def _annotate_piecewise_blocks(ws, main_effects) -> None:
-    """Re-format the piecewise cells and write each block's interpolation note.
-
-    Runs *after* the per-block format pass and touches nothing else: the block
-    placement stays exactly as it was, so every other block keeps its
-    coordinates and its formats.
-    """
-    starts = _main_effect_start_columns(main_effects)
-    for idx, block in enumerate(main_effects):
-        if block.kind != "piecewise":
-            continue
-        start_col = starts[idx]
-        first_row = _MAIN_EFFECT_HEADER_ROW + 1
-        for row in range(first_row, first_row + len(block.table)):
-            for offset in (1, 2):
-                cell = ws.cell(row=row, column=start_col + offset)
-                cell.number_format = _PIECEWISE_NUMBER_FORMAT
-        # Row 6 sits between the block title and the dataframe header and is
-        # otherwise unused, so the note needs no layout change to land in.
-        ws.cell(
-            row=_MAIN_EFFECT_NOTE_ROW,
-            column=start_col,
-            value=_piecewise_interpolation_note(
-                block.table,
-                block.extrapolation or "clip",
-                block.centering_shift,
-            ),
-        )
-
-
-def _per_unit_offset_note(name: str) -> str:
+def _per_unit_offset_note(name: str, value: str) -> str:
     """The multiply rule for one per-unit offset block, stated on the sheet.
 
     A ``Numeric`` block and a per-unit offset block have the same shape (one row keyed
@@ -376,10 +345,15 @@ def _per_unit_offset_note(name: str) -> str:
     consumer computes; ``Relativity`` is exactly 1.0) forms. It states that no rated range
     exists, since nothing is estimated and there is no extrapolation rule.
     """
+    if value == "Amount":
+        return (
+            f"Multiply {name} by the Amount below: amount = {name} x Amount. "
+            "Nothing here is estimated: the relation is exact at any value, with no range limits."
+        )
     return (
-        f"Multiply this risk's {name} by the Relativity below: "
-        f"factor = {name} x Relativity. "
-        f"NOT Relativity to the power of {name} -- a Numeric term exports an "
+        f"Multiply this risk's {name} by the {value} below: "
+        f"factor = {name} x {value}. "
+        f"NOT {value} to the power of {name} -- a Numeric term exports an "
         "identically shaped per_unit row that does take the power rule, and the "
         "block's kind is not written to this sheet, so this note is what "
         "separates them. "
@@ -390,7 +364,7 @@ def _per_unit_offset_note(name: str) -> str:
 
 
 def _ppform_evaluation_note(
-    name: str, extrapolation: str | None, one_turn: str | None = None
+    name: str, extrapolation: str | None, one_turn: str | None = None, value: str = "Relativity"
 ) -> str:
     """Return the sheet note explaining how to evaluate one ppform block.
 
@@ -398,9 +372,10 @@ def _ppform_evaluation_note(
     infinite bounds make ``u`` NaN. Under ``extrapolation="error"`` there are no tail rows. For a
     closed curve, ``one_turn`` (from ``one_turn_note``) replaces the tail sentence.
     """
+    cubic = "a + u*(b + u*(c + u*d))"
     formula = (
         f"Evaluate this block: u = ({name} - lower) / (upper - lower) from the "
-        "interval key, then factor = EXP(a + u*(b + u*(c + u*d)))."
+        f"interval key, then {f'amount = {cubic}' if value == 'Amount' else f'factor = EXP({cubic})'}."
     )
     if one_turn is not None:
         return f"{formula} {one_turn}"
@@ -413,51 +388,46 @@ def _ppform_evaluation_note(
         )
     return formula + (
         " EXCEPT on the first and last rows, whose interval is unbounded (-inf "
-        "or inf): those are CONSTANT pieces, so read Relativity and stop. Do "
+        f"or inf): those are CONSTANT pieces, so read {value} and stop. Do "
         "not apply the formula to them -- u is not a number on an infinite "
         "width, and the zero coefficients do not make it one."
     )
 
 
-def _annotate_ppform_blocks(ws, main_effects) -> None:
-    """Write each ppform block's evaluation rule into its note row.
+def _block_note(block) -> str:
+    """Return the note printed above ``block``: its kind-specific rule followed by ``block.note``.
 
-    Beside ``_annotate_per_unit_offset_blocks`` and for the same reason: the
-    sheet does not carry ``RatingTableBlock.kind``, so a consumer holding only
-    the workbook has to be told which arithmetic a block takes. Here the
-    consequence of guessing is sharper than a wrong factor -- applying the
-    polynomial to an unbounded row returns ``nan``.
+    Workbooks do not store ``RatingTableBlock.kind``, so this note tells readers how to evaluate
+    the block.
     """
-    starts = _main_effect_start_columns(main_effects)
-    for idx, block in enumerate(main_effects):
-        if block.kind != "continuous_ppform":
-            continue
-        note = block.note or ""
-        one_turn = note if note.startswith(ONE_TURN) else None
-        said = _ppform_evaluation_note(block.name, block.extrapolation, one_turn)
-        # Append any non-periodic block note (such as blank-row guidance) after the tail note.
-        said = said if one_turn else f"{said} {note}".rstrip()
-        ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=starts[idx], value=said)
-
-
-def _annotate_per_unit_offset_blocks(ws, main_effects) -> None:
-    """Write each per-unit offset block's multiply rule into its note row.
-
-    Separate from ``_annotate_piecewise_blocks`` and run beside it: that
-    function also re-formats the piecewise cells, and this block kind needs no
-    re-formatting at all -- its ``Relativity`` and ``Weight`` already carry the
-    formats their names earn from ``_MAIN_EFFECT_ROLE_FORMATS``.  All this adds
-    is the note, in the same otherwise-unused row 6.
-    """
-    starts = _main_effect_start_columns(main_effects)
-    for idx, block in enumerate(main_effects):
-        if block.kind != "offset_per_unit":
-            continue
-        ws.cell(
-            row=_MAIN_EFFECT_NOTE_ROW,
-            column=starts[idx],
-            value=_per_unit_offset_note(block.name),
+    value, own = block.table.columns[1], block.note or ""
+    if block.kind == "piecewise":
+        rule = _piecewise_interpolation_note(
+            block.table, block.extrapolation or "clip", block.centering_shift
         )
+    elif block.kind == "offset_per_unit":
+        rule = _per_unit_offset_note(block.name, value)
+    elif block.kind == "continuous_ppform":
+        one_turn = own if own.startswith(ONE_TURN) else None
+        rule = _ppform_evaluation_note(block.name, block.extrapolation, one_turn, value)
+        own = "" if one_turn else own
+    else:
+        return own
+    return f"{rule} {own}".rstrip()
+
+
+def _characters(cell) -> int:
+    """Return the greater of ``cell``'s stored text length and its formatted display width.
+
+    Prevents Excel from displaying ``########`` when formatted numbers exceed the raw text length.
+    """
+    shown = stored = "" if cell.value is None else str(cell.value)
+    whole, _, rest = cell.number_format.partition(".")
+    places, scientific, _ = rest.partition("E")
+    if places and isinstance(cell.value, int | float):
+        commas, kind = "," * ("," in whole), "E" if scientific else "f"
+        shown = f"{cell.value:{commas}.{len(places)}{kind}}"
+    return max(len(stored), len(shown))
 
 
 def _autosize(ws) -> None:
@@ -465,10 +435,8 @@ def _autosize(ws) -> None:
 
     for column_cells in ws.columns:
         letter = get_column_letter(column_cells[0].column)
-        max_length = max(
-            len(str(cell.value)) if cell.value is not None else 0 for cell in column_cells
-        )
-        ws.column_dimensions[letter].width = min(max(max_length + 2, 12), 36)
+        longest = max(map(_characters, column_cells))
+        ws.column_dimensions[letter].width = min(max(longest + 2, 12), 36)
 
 
 def _widen_block_key_columns(ws, main_effects) -> None:
@@ -494,51 +462,38 @@ def _widen_block_key_columns(ws, main_effects) -> None:
         )
 
 
-def _write_rating_blocks(ws, main_effects, interactions) -> None:
-    """Lay the main-effect blocks side by side from row 5, then the interaction blocks below."""
+def _write_rating_blocks(ws, tables) -> None:
+    """Write the base cell, side-by-side main effects from row 5, and interactions below them."""
     from openpyxl.styles import Font
 
-    max_main_row = 8
-    for block, start_col in zip(
-        main_effects,
-        _main_effect_start_columns(main_effects),
-        strict=True,
-    ):
-        title_cell = _put(ws, _MAIN_EFFECT_TITLE_ROW, start_col, block.name)
-        title_cell.font = Font(bold=True)
-        end_row, _ = _write_dataframe(ws, block.table, _MAIN_EFFECT_HEADER_ROW, start_col)
-        max_main_row = max(max_main_row, end_row)
-
-    _format_main_effect_blocks(ws, main_effects)
-
+    ws.freeze_panes = "A8"
+    ws["A2"] = "Base"
+    ws["A2"].font = Font(bold=True)
+    ws[_BASE_RELATIVITY_CELL] = float(tables.base_relativity)
     ws[_BASE_RELATIVITY_CELL].number_format = _BASE_RELATIVITY_NUMBER_FORMAT
-    _annotate_piecewise_blocks(ws, main_effects)
-    _annotate_per_unit_offset_blocks(ws, main_effects)
-    # Write each block's own note (separation, average-number, power rule or closed curve).
-    for block, start_col in zip(
-        main_effects, _main_effect_start_columns(main_effects), strict=True
-    ):
-        if getattr(block, "note", None):
-            cell = ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=start_col)
-            cell.value = f"{cell.value} {block.note}" if cell.value else block.note
-    _annotate_ppform_blocks(ws, main_effects)
 
-    interaction_row = max_main_row + 3
-    for block in interactions:
-        title_cell = _put(ws, interaction_row, 1, block.name)
-        title_cell.font = Font(bold=True)
-        if getattr(block, "note", None):
-            ws.cell(row=interaction_row + 1, column=1, value=block.note)
-        end_row, _ = _write_dataframe(ws, block.table, interaction_row + 2, 1)
-        for row in ws.iter_rows(
-            min_row=interaction_row + 3,
-            max_row=end_row,
-            min_col=2,
-            max_col=block.table.shape[1],
-        ):
-            for cell in row:
-                cell.number_format = "0.000000" if block.per is None else _PER_UNIT_NUMBER_FORMAT
-        interaction_row = end_row + 3
+    last_row = _MAIN_EFFECT_HEADER_ROW + 1
+    for block, start_col in zip(
+        tables.main_effects, _main_effect_start_columns(tables.main_effects), strict=True
+    ):
+        _put(ws, _MAIN_EFFECT_TITLE_ROW, start_col, block.name).font = Font(bold=True)
+        if note := _block_note(block):
+            ws.cell(row=_MAIN_EFFECT_NOTE_ROW, column=start_col, value=note)
+        formats = main_effect_formats(block)
+        end_row = _write_dataframe(ws, block.table, _MAIN_EFFECT_HEADER_ROW, start_col, formats)
+        last_row = max(last_row, end_row)
+
+    for block in tables.interactions:
+        title_row = last_row + 3
+        _put(ws, title_row, 1, block.name).font = Font(bold=True)
+        if block.note:
+            ws.cell(row=title_row + 1, column=1, value=block.note)
+        cells = block.table.iloc[:, 1:]
+        number_format = "0.000000" if block.per is None else _PER_UNIT_NUMBER_FORMAT
+        if tables.rule not in _PRODUCT_RULES:
+            number_format = _decimals_or_digits(cells, block.per is not None)
+        formats = [None, *[number_format] * cells.shape[1]]
+        last_row = _write_dataframe(ws, block.table, title_row + 2, 1, formats)
 
 
 def write_rating_table_workbook(
@@ -549,22 +504,22 @@ def write_rating_table_workbook(
     summary_sheet_name: str,
     impact_sheet_name: str,
 ) -> None:
-    """Write an exported rating table to an Excel workbook."""
+    """Write an exported rating-table payload to an Excel workbook.
+
+    Writes the base value in ``C2`` and, on every link except a plain log link, prints the
+    combining rule in ``A4``.
+    """
 
     from openpyxl import Workbook
-    from openpyxl.styles import Font
 
     out = _resolve_workbook_target(target)
     wb = Workbook()
     ws = wb.active
     ws.title = sheet_name
-    ws.freeze_panes = "A8"
+    if payload.rule != "identity":
+        ws["A4"] = payload.note
 
-    ws["A2"] = "Base"
-    ws["A2"].font = Font(bold=True)
-    ws[_BASE_RELATIVITY_CELL] = float(payload.base_relativity)
-
-    _write_rating_blocks(ws, payload.main_effects, payload.interactions)
+    _write_rating_blocks(ws, payload)
 
     impact_ws = wb.create_sheet(impact_sheet_name)
     _write_dataframe(impact_ws, payload.discretization_impact, 1, 1)
@@ -575,13 +530,6 @@ def write_rating_table_workbook(
     for sheet in wb.worksheets:
         _autosize(sheet)
 
-    # After ``_autosize``, and floors rather than assignments, so a column that
-    # is already wider keeps its width.
-    base_column = ws[_BASE_RELATIVITY_CELL].column_letter
-    ws.column_dimensions[base_column].width = max(
-        ws.column_dimensions[base_column].width,
-        _BASE_RELATIVITY_MIN_WIDTH,
-    )
     _widen_block_key_columns(ws, payload.main_effects)
 
     summary_ws.column_dimensions["A"].width = 32
@@ -603,8 +551,8 @@ def write_lss_rating_table_workbook(
     """Write a SuperLSS rating-table payload: one sheet per parameter, then a summary.
 
     A parameter's sheet holds its base in ``C2``, its floor in ``C3`` where the parameter is a
-    floor plus the product, and the sentence saying how the parameter follows from the product in
-    ``A4``; the blocks follow, laid out as on a SuperGLM sheet.
+    floor plus the product, and the sentence saying how the parameter follows from the base and
+    the blocks in ``A4``; the blocks follow, laid out as on a SuperGLM sheet.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Font
@@ -614,27 +562,21 @@ def write_lss_rating_table_workbook(
     wb.remove(wb.active)
     for table in payload.parameters:
         ws = wb.create_sheet(table.quantity)
-        ws.freeze_panes = "A8"
         ws["A1"] = f"{table.quantity} ({table.parameter} parameter)"
         ws["A1"].font = Font(bold=True)
-        ws["A2"] = "Base"
-        ws["A2"].font = Font(bold=True)
-        ws[_BASE_RELATIVITY_CELL] = float(table.base_relativity)
         if table.rule == "floor_plus_product":
             ws["A3"] = "Floor"
             ws["A3"].font = Font(bold=True)
             ws["C3"] = float(table.floor)
         ws["A4"] = table.note
-        _write_rating_blocks(ws, table.main_effects, table.interactions)
+        _write_rating_blocks(ws, table)
         _autosize(ws)
         ws.column_dimensions["A"].width = 32
-        ws.column_dimensions[
-            ws[_BASE_RELATIVITY_CELL].column_letter
-        ].width = _BASE_RELATIVITY_MIN_WIDTH
         _widen_block_key_columns(ws, table.main_effects)
 
     # Only a floored log link has a floor to read: the column is left out when no parameter has one.
     has_floor = any(t.floor for t in payload.parameters)
+    source = "product" if {t.rule for t in payload.parameters} <= _PRODUCT_RULES else "tables"
     summary = pd.DataFrame(
         [
             {
@@ -642,7 +584,7 @@ def write_lss_rating_table_workbook(
                 "Name in code": t.parameter,
                 "Table": t.quantity,
                 "Link": t.link,
-                "Parameter follows from the product by": t.rule,
+                f"Parameter follows from the {source} by": t.rule,
                 **({"Floor": t.floor} if has_floor else {}),
                 "Base": t.base_relativity,
                 "How to read it": t.note,
@@ -651,8 +593,7 @@ def write_lss_rating_table_workbook(
         ]
     )
     ws = wb.create_sheet(summary_sheet_name)
-    end_row, _ = _write_dataframe(ws, summary, 1, 1)
-    row = end_row + 2
+    row = _write_dataframe(ws, summary, 1, 1) + 2
     for sentence in payload.omitted.values():
         ws.cell(row=row, column=1, value=sentence)
         row += 1

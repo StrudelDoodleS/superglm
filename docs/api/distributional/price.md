@@ -44,8 +44,10 @@ tail probability does. {py:meth}`~superglm.SuperLSS.portfolio` simulates the
 total over a book of rows, optionally by segment, carrying the dependence the
 shared coefficient draws induce.
 {py:meth}`~superglm.SuperLSS.rating_table_payload` and
-{py:meth}`~superglm.SuperLSS.export_rating_tables` write one multiplicative rating table per
-parameter that has one, as objects or as a workbook; see the [how-to on exporting them](../../how-to/export-distributional-rating-tables.md).
+{py:meth}`~superglm.SuperLSS.export_rating_tables` write one rating-table set per
+qualifying parameter (multiplicative factors, odds ratios or additive amounts, according
+to the parameter's link), as Python objects or as an Excel workbook; see
+[the distributional rating-table guide](../../how-to/export-distributional-rating-tables.md).
 {py:meth}`~superglm.SuperLSS.to_python` writes the model as Python that refits it on the same
 rows. {py:meth}`~superglm.SuperLSS.to_c` writes a self-contained C99 header with one function
 per parameter for single-row scoring in nanoseconds; see

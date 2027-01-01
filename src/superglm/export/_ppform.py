@@ -165,11 +165,14 @@ def extract_ppform(
             "cannot be exported as ppform."
         )
     residual = float(np.abs(basis @ coef - f_fit).max())
-    if not np.isfinite(residual) or residual > _EXACTNESS_TOLERANCE:
+    # Scale the exactness tolerance with curve magnitude so float64 round-off on large
+    # additive curves does not trigger a false refusal.
+    tolerance = _EXACTNESS_TOLERANCE * max(1.0, float(np.abs(f_fit).max()))
+    if not np.isfinite(residual) or residual > tolerance:
         raise PpformNotExactError(
             f"Term {name!r} is not the piecewise polynomial its {len(meta.interior_knots)} "
             f"reported knots imply: the recovered form misses the fitted curve by "
-            f"{residual:.3e}, above the {_EXACTNESS_TOLERANCE:.0e} tolerance. Its rating "
+            f"{residual:.3e}, above the {tolerance:.0e} tolerance. Its rating "
             "block cannot be exported as ppform."
         )
 

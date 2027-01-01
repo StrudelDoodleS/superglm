@@ -187,13 +187,13 @@ def test_without_training_data_the_preview_gives_the_exports_sentence():
     assert preview["rows"] == []
 
 
+@pytest.mark.pins_behaviour
 def test_a_refused_export_gives_a_fixed_sentence_not_backend_text():
-    # A gaussian identity-link model: the multiplicative workbook refuses it.
+    """Pin the preview's own sentence for a model whose export is refused: a binomial on a log link."""
     X, y = _frame()
-    model = SuperGLM(family="gaussian", selection_penalty=0.0, features=_features()).fit(
-        X, np.log1p(y)
-    )
-    session = EditorSession.from_model(model, terms=TERMS)
+    features = {"region": Categorical(base="first")}
+    model = SuperGLM(family="binomial", link="log", selection_penalty=0.0, features=features)
+    session = EditorSession.from_model(model.fit(X, (y > 1.0) * 1.0), terms=["region"])
     widget = session.widget()
     try:
         preview = widget._rating_table("region")

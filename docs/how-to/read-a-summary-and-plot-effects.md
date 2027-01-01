@@ -308,21 +308,20 @@ model.export_rating_tables(
 )
 ```
 
-The exported table is **multiplicative**: a base relativity times one relativity per block
-reproduces `model.predict` row by row. That only holds under a **log link**, because only then is
-the mean a product of per-term factors — so the export is restricted to log-link models and raises
-`ValueError` for anything else. Under an identity link the same arithmetic would return
-`exp(linear predictor)` rather than the prediction, and under a logit link it would return the
-odds. Poisson, Gamma, Tweedie and negative-binomial fits all take the log link by default and are
-unaffected; a Gaussian fit left on its own default link is refused.
+Under a **log link**, the exported workbook is **multiplicative**: `Base` multiplied by one
+`Relativity` per block reproduces `model.predict` row by row. Under a **logit link**, blocks hold
+`Odds ratio` values whose product with `Base` gives the odds, and `odds / (1 + odds)` gives the
+prediction. Under any other link, blocks hold additive link-scale `Amount` values summed with
+`Base`, followed by the link's inverse where needed. On every link except a plain log link, cell
+`A4` states the combining rule; see
+[Tables on every link](deploy-a-fitted-model.md#tables-on-every-link) for worked examples.
 
-`Binomial` is refused outright, whatever its link. `model.predict` finishes by clamping a binomial
-mean into `[1e-7, 1 - 1e-7]`, and a clamp is not a factor, so no multiplicative table can carry it.
-Even on a log link the two agree only for `-16.118 <= eta <= -1e-7` — 20.1% of the permitted range —
-and outside it the workbook returns a "probability" above one, or below the clamp, while the model
-returns the clamped value. Predicting above one out of sample is the characteristic behaviour of
-log-binomial regression, so this is refused by family rather than checked per frame: the exported
-table is applied to risks the export never saw.
+A `Binomial` model on a **log link** is refused (refit with `link="logit"` to export an
+odds-ratio table). On a log link, `model.predict` finishes by clamping the mean to
+`[1e-7, 1 - 1e-7]`, which a multiplicative factor table cannot express: the two agree only for
+`-16.118 <= eta <= -1e-7` (20.1% of the permitted range), and outside it a factor table can return
+values above 1 or below the clamp. Predicting above 1 out of sample is characteristic of
+log-binomial regression, so this combination is refused regardless of the export frame.
 
 For the same reason the export refuses a fit that **saturates**. `model.predict` clips a log-link
 predictor to `[-80, 80]`, and a clip is not a factor either; a frame that already reaches it would
@@ -330,7 +329,9 @@ produce a workbook that silently disagrees with the model it came from. Such a f
 quasi-separated or mis-scaled — refit or rescale rather than export it. The same applies to every
 **individual relativity**, on a main-effect block and on an interaction cell alike: a factor a
 consumer cannot multiply by — `inf`, `nan`, `0.0`, negative, subnormal, or at or beyond the
-`exp(±500)` range `superglm` clips confidence bounds to — is refused rather than exported. Two
+`exp(±500)` range `superglm` clips confidence bounds to — is refused rather than exported.
+This magnitude check applies to multiplicative factors and odds ratios; additive amounts may be
+zero, negative or large and need only be finite. Two
 blocks whose contributions cancel can leave the prediction healthy while neither factor is the
 model's, so this is checked per block rather than on the product. A factor of exactly `0.0` is
 refused for the same reason an infinite base is: it zeroes every premium it touches while every
@@ -629,8 +630,8 @@ overflows or underflows to zero on some row at the exported `n_bins`, the export
 The `ModelOverview` and
 `TermInference` Excel tables use typed cells for metrics, estimates, intervals, and p-values instead
 of storing the formatted console summary as one text column. The editor exposes the same workbook
-through **Export > Excel rating workbook** when explicit training or retained fit data is available
-and the session's model meets the log-link requirement above.
+through **Export > Excel rating workbook** on every supported link when explicit training or
+retained fit data is available.
 
 Excel export remains expanded over the exact original categorical levels, regardless of the most
 recent summary view. `export_rating_tables()` does not accept `level_display` and does not emit the

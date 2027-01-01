@@ -41,7 +41,6 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
     "export/rating_tables.py::_emitted_relativities": (16, PR571),
     "export/rating_tables.py::_impact_sweep": (15, PR571),
     "export/rating_tables.py::_offset_per_unit_block": (19, PR571),
-    "export/rating_tables.py::_offset_per_unit_block_from_multiplier": (18, PR571),
     "export/rating_tables.py::_ppform_reachable_relativities": (20, PR571),
     "export/rating_tables.py::_require_supported_offset_kind": (13, PR571),
     "export/rating_tables.py::_require_unclamped_response_export": (31, PR571),

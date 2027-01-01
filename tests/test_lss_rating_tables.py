@@ -286,14 +286,15 @@ def test_negative_binomial_table_is_the_overdispersion():
     assert np.max(np.abs(overdispersion * truth - 1.0)) <= 16 * 8 * U
 
 
-def test_a_non_log_parameter_is_named_and_left_out_while_the_others_export():
+def test_a_parameter_on_an_identity_link_has_a_table_beside_the_others():
     model, X = gaussian()
     payload = model.rating_table_payload(X)
-    assert [t.parameter for t in payload.parameters] == ["scale"]
-    assert payload.omitted["location"].startswith(
-        "Parameter 'location' was left out: it is on an identity link"
-    )
-    check(payload.parameters[0], X, None, model)
+    assert [(t.parameter, t.rule) for t in payload.parameters] == [
+        ("location", "sum"),
+        ("scale", "floor_plus_product"),
+    ]
+    assert payload.omitted == {}
+    check(payload.parameters[1], X, None, model)
 
 
 @pytest.fixture(scope="module")

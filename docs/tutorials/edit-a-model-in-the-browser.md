@@ -83,7 +83,8 @@ a distribution function. Both set every offset to zero, whatever the training ro
 - A family without a distribution function gets one sentence in place of the plots, and the rest
   of the editor works.
 
-The rating table and its preview multiply factors, so they hold the terms on a log link.
+The exported rating table and its browser preview hold multiplicative factors on a log or
+floored log link, odds ratios on a logit link, and additive link-scale amounts on any other link.
 
 ### On Databricks and other hosted notebooks
 
@@ -696,10 +697,13 @@ the same data, so it shows what the workbook will hold: the same rows, number fo
   so.
 - Interaction terms are not shown.
 - When the export refuses the model, the table shows the reason instead.
-- In a SuperLSS session the table is the block for the term's own parameter. The note above it
-  says what the factors multiply: the Mean, the CV, σ above its floor (log-normal) or
-  overdispersion (1/θ). A parameter the export leaves out shows its reason; the others keep their
-  tables.
+- On any `SuperGLM` link other than a plain log link, the note above the preview states the
+  combining rule from cell `A4` of the workbook.
+- In a `SuperLSS` session the table is the block for the term's own parameter, and the note
+  above it states the full rule for that parameter's link (for example Mean, CV, σ above its
+  floor for a log-normal, overdispersion 1/θ on a log link, odds ratios on a logit link, or
+  additive amounts on an identity or bounded link). Any omitted parameter shows its omission
+  reason while the remaining parameters keep their tables.
 
 ## Undo, Redo and Revert
 

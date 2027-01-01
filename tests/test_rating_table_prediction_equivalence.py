@@ -1447,59 +1447,6 @@ def test_the_smallest_base_the_export_accepts_is_the_smallest_exact_one():
 # ── The product contract is a statement about the LINK ─────────────────────
 
 
-@pytest.mark.parametrize(
-    ("family", "link", "response"),
-    [
-        ("gaussian", "identity", "continuous"),
-        ("binomial", "logit", "bernoulli"),
-    ],
-)
-def test_a_non_log_link_model_cannot_be_exported_at_all(family, link, response):
-    """Every block is an ``exp``, so the product is the prediction only under log.
-
-    Under any other link the same arithmetic runs to completion and emits a
-    workbook of the wrong quantity, with nothing raised and every relativity
-    ratio internally consistent -- the shape of error this module keeps having
-    to refuse.  Measured before the guard, on a three-factor fit:
-
-        gaussian/identity: the product is ``exp(linear_predictor)``, 9.19
-            maximum relative error; row 0 reconstructs 25.5680 against a
-            prediction of 3.2413, and log(25.5680) = 3.2413.
-        binomial/logit:    the product is the ODDS; row 0 reconstructs 2.0201
-            against a predicted probability of 0.6689, and
-            0.6689 / (1 - 0.6689) = 2.0201.
-
-    Refused rather than repaired, because there is nothing to repair it into:
-    applying the inverse link to the product would stop the table being a table
-    of factors, and a logit model has no multiplicative tariff to export.  The
-    offset path has required this since before issue #253
-    (``test_fit_offset_export_rejects_non_log_link_model``); what was missing is
-    that a model WITHOUT an offset never reached a link check.
-    """
-    rng = np.random.default_rng(4)
-    n = 600
-    X = pd.DataFrame(
-        {"region": rng.choice(["A", "B", "C"], n), "density": rng.uniform(0.0, 1.0, n)}
-    )
-    region = X["region"].to_numpy()
-    eta = 2.0 + 0.5 * (region == "B") + 0.9 * (region == "C") + 0.7 * X["density"].to_numpy()
-    y = (
-        eta + rng.normal(0.0, 0.1, n)
-        if response == "continuous"
-        else (rng.random(n) < 1.0 / (1.0 + np.exp(-(eta - 2.5)))).astype(np.float64)
-    )
-    model = SuperGLM(
-        family=family,
-        link=link,
-        selection_penalty=0.0,
-        features={"region": Categorical(base="first"), "density": Numeric()},
-    )
-    model.fit(X, y)
-
-    with pytest.raises(ValueError, match="log-link models"):
-        build_rating_table_payload(model, X, y, n_bins=10, impact_bins=(10,))
-
-
 def test_the_log_link_families_this_export_exists_for_are_not_refused():
     """The guard rejects a link, not a family -- otherwise it would be untestable.
 
@@ -1652,7 +1599,7 @@ def test_a_saturated_export_frame_stops_the_export():
 
 
 def test_a_binomial_model_cannot_be_exported_whatever_its_frame_looks_like():
-    """``clip_mu`` bounds a binomial mean, so the family is refused, not the frame.
+    """Pin log-link Binomial refusal regardless of frame, else tables would bypass ``clip_mu``.
 
     ``clip_mu`` clamps a ``Binomial`` mean into [1e-7, 1 - 1e-7].  For the
     positive families the band is [1e-50, 1e50], which the eta clip already sits
@@ -1698,7 +1645,7 @@ def test_a_binomial_model_cannot_be_exported_whatever_its_frame_looks_like():
     assert float(np.abs(eta).max()) < 80.0
     assert 1.0 - 1e-3 < float(np.exp(eta).max()) < 1.0, "the level sits at the boundary"
 
-    with pytest.raises(ValueError, match="not supported for Binomial"):
+    with pytest.raises(ValueError, match="Binomial model on a log link"):
         build_rating_table_payload(model, X, y, n_bins=10, impact_bins=(10,))
 
     # And the case a frame-scoped gate would have let through: every fitted mean
@@ -1725,7 +1672,7 @@ def test_a_binomial_model_cannot_be_exported_whatever_its_frame_looks_like():
     assert float(np.exp(predict_eta_raw_exact(benign, far))[0]) > 1.0
     assert float(benign.predict(far)[0]) <= 1.0 - 1e-7
 
-    with pytest.raises(ValueError, match="not supported for Binomial"):
+    with pytest.raises(ValueError, match="Binomial model on a log link"):
         build_rating_table_payload(benign, X2, y2, n_bins=10, impact_bins=(10,))
 
 

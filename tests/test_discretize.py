@@ -211,6 +211,8 @@ class TestMetrics:
             "deviance_change_pct",
             "max_abs_prediction_change_pct",
             "mean_abs_prediction_change_pct",
+            "max_abs_prediction_change",
+            "mean_abs_prediction_change",
             "prediction_correlation",
         }
         assert set(result.metrics.keys()) == expected_keys
