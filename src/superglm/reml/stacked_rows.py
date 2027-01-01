@@ -224,6 +224,11 @@ class StackedRows(DesignMatrix):
         found += found[:, at] @ less
         if np.any(np.diag(whole) > _CENTRED_AFTER * np.diag(found)):
             found = sum((rows.T @ rows for rows in self.pieces()), np.zeros_like(whole))
+        # NEON: The mean of ``n`` equal values is off by up to ``n eps`` of them, so a column that
+        # never changes leaves no more than that about it. Taken as information, it gives the
+        # intercept an error of 1e14.
+        still = np.diag(found) <= (self.n * np.finfo(np.float64).eps) ** 2 * np.diag(whole)
+        found[still], found[:, still] = 0.0, 0.0
         return 0.5 * (found + found.T)
 
     def toarray(self) -> NDArray[np.float64]:
