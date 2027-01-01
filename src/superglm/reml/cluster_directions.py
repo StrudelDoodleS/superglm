@@ -22,7 +22,6 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.reml.cluster_levels import times
 from superglm.reml.cluster_mode import Mode, Part
 
 
@@ -30,35 +29,33 @@ class Directions:
     """Stacked part directions ``U = A^+ D'`` and reductions over each part's slice.
 
     ``each`` has a column a direction, over ``o``. Per coefficient of a solved-out level (level,
-    link predictor), ``part`` is the part it is measured in and ``column`` its own direction (one
-    past the last for none), ``weight`` its weight in the part and ``lifted`` its direction over
-    ``o``. ``mine`` maps the part of a random effect's levels, which has no columns in ``each``, to
-    its predictor; ``overall`` holds the intercepts' parts with their entries on the levels.
+    link predictor), ``column`` is its own direction (one past the last for none) and ``lifted``
+    its direction over ``o``. ``mine`` maps the part of a random effect's levels, which has no
+    columns in ``each``, to its predictor, and ``weight`` to each level's weight in it; ``overall``
+    holds the intercepts' parts with their entries on the levels.
     """
 
     def __init__(self, mode: Mode, parts: Sequence[Part]) -> None:
         width, levels = len(mode.data), mode.levels
         self.parts, self.mine = mode.parts(parts)
-        self.roots = np.hstack([np.zeros((width, 0)), *(_across(width, p) for p in self.parts)])
-        self.each, self.pull = mode.inverse @ self.roots, mode.pull
+        roots = np.hstack([np.zeros((width, 0)), *(_across(width, p) for p in self.parts)])
+        self.each, self.pull = mode.inverse @ roots, mode.pull
         self.first = np.cumsum([0] + [len(part.root) for part in self.parts])[:-1]
         self.empty = np.array([len(part.root) == 0 for part in self.parts], dtype=bool)
-        shape = levels.count + 1, levels.size
-        self.part, self.weight = np.full(shape, len(parts)), np.zeros(shape)
-        self.column = np.full(shape, self.each.shape[1])
+        self.column = np.full((levels.count + 1, levels.size), self.each.shape[1])
         self.lifted = mode.carry @ mode.inverse
         single = {int(p.at[0]): i for i, p in enumerate(parts) if isinstance(p.at, np.ndarray)}
         for at, column in enumerate(levels.columns.tolist()):
             if (i := single.get(column)) is not None:
                 own = divmod(at, levels.size)
-                self.part[own], self.column[own], self.weight[own] = i, self.first[i], 1.0
+                self.column[own] = self.first[i]
                 self.lifted[own] = self.each[:, self.first[i]]
+        self.weight = {i: np.append(np.sum(parts[i].root ** 2, axis=0), 0.0) for i in self.mine}
         #: ``C^+ F' m F C^+`` with ``m`` the weights of a random effect's levels.
         self.within = {}
         for i, a in self.mine.items():
-            self.part[:-1, a], self.weight[:-1, a] = i, np.sum(parts[i].root ** 2, axis=0)
             its = self.lifted[:, a]
-            self.within[i] = its.T @ (self.weight[:, a, None] * its)
+            self.within[i] = its.T @ (self.weight[i][:, None] * its)
         self.overall = []
         for at in np.flatnonzero(np.any(levels.centring != 0.0, axis=0)):
             if (i := single.get(int(mode.others[at]))) is not None:
@@ -93,13 +90,13 @@ class Directions:
 
     def shown(self, score: NDArray, level: NDArray, own: NDArray) -> NDArray[np.float64]:
         """Compute ``|U' s_g|^2`` per part from core scores ``score`` and level scores ``own``."""
-        moved, weight = pulled(self.pull[level], own), self.weight[level]
+        moved = pulled(self.pull[level], own)
         columns = score @ self.each + _placed(moved, self.column[level], self.each.shape[1])
         for i, evenly in self.overall:
             columns[:, self.first[i]] += np.sum(evenly[level] * own, axis=(1, 2))
         shown = self.total(columns**2)
         for i, a in self.mine.items():
-            its = weight[..., a] * moved[..., a]
+            its = self.weight[i][level] * moved[..., a]
             across = np.matmul(its[:, None], self.lifted[level][..., a, :])[:, 0]
             shown[:, i] = np.sum((score @ self.within[i] + 2.0 * across) * score, axis=1)
             shown[:, i] += np.sum(its * moved[..., a], axis=1)
@@ -111,18 +108,20 @@ class Directions:
         ``core`` is the ``o`` block, ``across`` gives the rows at ``level`` over ``o``, and ``own``
         holds the diagonal level blocks there. Parts in ``overall`` omit their level terms here.
         """
-        found = self.total(np.sum(self.each * (core @ self.each), axis=1))
-        for i, within in self.within.items():
-            found[:, i] = np.sum(core * within, axis=(1, 2))
         pull = self.pull[level]
-        beside = 2.0 * np.einsum("...d,...d->...", times(pull, across), self.lifted[level])
-        beside += np.sum(times(pull, own) * pull, axis=3)
-        return found + _placed(self.weight[level] * beside, self.part[level], len(self.parts))
+        beside = 2.0 * np.einsum("...d,...d->...", pull @ across, self.lifted[level])
+        beside += np.sum(pull @ own * pull, axis=3)
+        columns = np.sum(self.each * (core @ self.each), axis=1)
+        found = self.total(columns + _placed(beside, self.column[level], columns.shape[1]))
+        for i, a in self.mine.items():
+            found[:, i] = np.sum(core * self.within[i], axis=(1, 2))
+            found[:, i] += np.sum(self.weight[i][level] * beside[..., a], axis=1)
+        return found
 
 
 def pulled(pull: NDArray[np.float64], own: NDArray[np.float64]) -> NDArray[np.float64]:
     """Apply each level's inverse-precision block in ``pull`` to its vector entries in ``own``."""
-    return times(pull, own[..., None])[..., 0]
+    return (pull @ own[..., None])[..., 0]
 
 
 def _across(width: int, part: Part) -> NDArray[np.float64]:

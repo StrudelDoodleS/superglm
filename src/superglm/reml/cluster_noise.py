@@ -52,7 +52,7 @@ from numpy.typing import NDArray
 
 from superglm.group_matrix import DesignMatrix
 from superglm.reml.cluster_directions import Directions, pulled
-from superglm.reml.cluster_levels import eigh, over, times
+from superglm.reml.cluster_levels import over
 from superglm.reml.cluster_mode import (
     Mode,
     Part,
@@ -202,9 +202,8 @@ class _Batch:
 
     Per part: ``shown`` is ``|U' s_g|^2``, ``carried`` is ``tr(U' H_g U)``, and ``absorbed`` is
     ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds core ``change``, level change
-    ``own`` at ``level``, ``alone`` for directions over ``(centred intercept, slopes)`` settled by
-    one cluster or run, and ``settled`` as ``(level_codes, directions)`` for directions settled
-    within a solved-out level's own coefficients.
+    ``own`` at ``level``, and ``alone`` for directions over ``(centred intercept, slopes)`` settled
+    by one cluster or run.
     """
 
     shown: NDArray[np.float64]
@@ -214,7 +213,6 @@ class _Batch:
     level: NDArray[np.intp] | None = None
     own: NDArray[np.float64] | None = None
     alone: NDArray[np.float64] | None = None
-    settled: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None
 
 
 def noise_factors(
@@ -251,9 +249,6 @@ def measure(
     shown, expected, lost = np.zeros(count), np.zeros(count), np.zeros(count)
     before, after = np.zeros(count), np.zeros(count)
     spread, alone = Spread.empty(mode) if leave_out else None, np.zeros((0, len(mode.scale)))
-    settled = np.zeros((mode.levels.count, *(mode.levels.size,) * 2))
-    # Settled directions are told apart on standardised columns, so no coefficient's units decide.
-    unit = mode.scale[mode.levels.columns].reshape(-1, mode.levels.size)
     for batch in (_by_run if cover > 1 else _by_cluster)(mode, clusters, directions, leave_out):
         its, gone = batch.carried / cover, batch.absorbed / cover
         shown += np.sum(batch.shown, axis=0)
@@ -265,18 +260,10 @@ def measure(
             assert batch.change is not None and batch.level is not None and batch.own is not None
             spread.add(batch.change, batch.level, batch.own)
         if batch.alone is not None:
-            alone = _spanned(np.vstack([alone, batch.alone * mode.scale]))
-        if batch.settled is not None:
-            level, its = batch.settled
-            its = its * unit[level]
-            its = its / np.linalg.norm(its, axis=1, keepdims=True)
-            np.add.at(settled, level, its[:, :, None] * its[:, None])
-    values, axes = eigh(settled)
-    level, a = np.nonzero(values > 1e-8)
-    if len(level):
-        still = np.zeros((len(level), len(mode.data)))
-        still = mode.every(still, level[:, None], (axes[level, :, a] / unit[level])[:, None])
-        alone = _spanned(np.vstack([alone, still * mode.scale]))
+            alone = np.vstack([alone, batch.alone * mode.scale])
+            if len(alone) > 2 * len(mode.scale):
+                alone = _spanned(alone)
+    alone = _spanned(alone)
     left = np.maximum(expected - lost, 0.0)
     equal = np.minimum(_equal(expected, before), _equal(left, after)) / clusters.alike
     share = np.divide(lost, expected, out=np.zeros(count), where=expected > 0.0)
@@ -309,20 +296,10 @@ def prior_errors(mode: Mode, parts: Sequence[Part], scales: Sequence[float]) -> 
     each = np.repeat(np.asarray(scales, dtype=np.float64), [len(p.root) for p in directions.parts])
     spread.core += (directions.each * each) @ directions.each.T
     for i, a in directions.mine.items():
-        pull = mode.pull[:-1]
-        own = scales[i] * directions.weight[:-1, a, None] * pull[:, a]
-        spread.core += scales[i] * directions.within[i]
-        spread.across += directions.lifted[:-1, a].T @ _blocks(own[:, None])
-        spread.own += _blocks(own[:, :, None] * pull[:, a, None])
+        root = np.sqrt(scales[i] * directions.weight[i][:-1, None])
+        level, own = np.arange(len(root))[:, None], root * mode.pull[:-1, a]
+        spread.add(root * directions.lifted[:-1, a], level, own[:, None])
     return mode.whole(spread)
-
-
-def _blocks(values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Assemble a block-diagonal matrix from 3D ``values`` shaped ``(block, row, column)``."""
-    count, rows, columns = values.shape
-    found = np.zeros((count, rows, count, columns))
-    found[np.arange(count), :, np.arange(count)] = values
-    return found.reshape(count * rows, count * columns)
 
 
 def _equal(total, squares) -> NDArray[np.float64]:
@@ -442,7 +419,7 @@ def _by_cluster(mode: Mode, clusters: Clusters, directions, leave_out) -> Iterat
     for some in _batches(padded, 8 * padded * (3 * width + each_way + 3 * padded)):
         if padded[some.stop - 1]:
             yield from _from_rows(mode, clusters, order, small[some], directions, leave_out)
-    met = _levels_met(mode, clusters, order)
+    met = np.minimum(sizes, mode.levels.count)
     # Large clusters likewise by the levels they meet: one that meets them all is padded alone.
     large = np.flatnonzero(~few)[np.argsort(met[~few], kind="stable")]
     each = 8 * width * (4 * width + 3 * each_way + 6 * met[large] * mode.levels.size)
@@ -485,16 +462,6 @@ def _by_level(mode: Mode, clusters: Clusters) -> NDArray[np.intp]:
     return order[np.lexsort((mode.levels.code[order], clusters.codes[order]))]
 
 
-def _levels_met(mode: Mode, clusters: Clusters, order) -> NDArray[np.int64]:
-    """Return how many solved-out levels each cluster encounters."""
-    if not mode.levels.count:
-        return np.zeros(clusters.count, dtype=np.int64)
-    code, cluster = mode.levels.code[order], clusters.codes[order]
-    new = np.diff(code, prepend=-1) != 0
-    new |= np.diff(cluster, prepend=-1) != 0
-    return np.bincount(cluster[new], minlength=clusters.count)
-
-
 def _from_rows(
     mode: Mode, clusters: Clusters, order, members, directions, leave_out
 ) -> Iterator[_Batch]:
@@ -524,7 +491,7 @@ def _from_rows(
     carried = directions.total(np.einsum("gmd,gmd->gd", along, along))
     absorbed = directions.total(np.einsum("gmd,gmd->gd", along, own @ along))
     for part, a in directions.mine.items():
-        its, weight = pull[..., a], directions.weight[level][..., a]
+        its, weight = pull[..., a], directions.weight[part][level]
         across = (its * weight)[..., None] * directions.lifted[level][..., a, :]
         across = rows @ across.transpose(0, 2, 1)
         square = rows @ directions.within[part] @ rows.transpose(0, 2, 1)
@@ -632,17 +599,17 @@ def _from_sums(
     pull, flat = mode.pull[level], (len(met), -1, len(inverse))
     turned = np.swapaxes(met.reshape(flat), 1, 2)
     # H_g A^+ H_g, on the core and, for the levels met, across to it and on their own blocks.
-    through, across, bent = products @ inverse, met.reshape(flat) @ inverse, times(pull, met)
+    through, across, bent = products @ inverse, met.reshape(flat) @ inverse, pull @ met
     whole = through @ products + turned @ bent.reshape(flat)
-    beside = (across @ products).reshape(met.shape) + times(curvature, bent)
+    beside = (across @ products).reshape(met.shape) + curvature @ bent
     itself = np.einsum("gmad,gmbd->gmab", across.reshape(met.shape), met)
-    itself += times(curvature, times(pull, curvature))
+    itself += curvature @ pull @ curvature
     shown = directions.shown(score, level, sums.own)
     carried = directions.quadratic(products, met, curvature, level)
     absorbed = directions.quadratic(whole, beside, itself, level)
     for part, each in directions.overall:
         along, evenly = directions.each[:, directions.first[part]], each[level]
-        core = products @ along + _over_levels(evenly, met)
+        core = products @ along + np.einsum("gma,gmad->gd", evenly, met)
         own = met @ along + pulled(curvature, evenly)
         carried[:, part] = core @ along + np.sum(evenly * own, axis=(1, 2))
         absorbed[:, part] = np.sum(core @ inverse * core, axis=1)
@@ -653,16 +620,17 @@ def _from_sums(
     # factor-level direction settled by this cluster alone stays at its core shift, whereas a
     # random effect's level remains held by its smoothing penalty however small.
     half = mode.levels.half[level]
-    share, axes = eigh(np.swapaxes(half, 2, 3) @ curvature @ half)
+    share, axes = np.linalg.eigh(np.swapaxes(half, 2, 3) @ curvature @ half)
     rest, half = 1.0 - share, half @ axes
     settled = (rest < _LOST) & (not mode.levels.effect)
     weight = over(np.ones(rest.shape), np.where(settled, 0.0, rest))
     left = half * weight[:, :, None] @ np.swapaxes(half, 2, 3)
     g, m, a = np.nonzero(settled)
-    settled = level[g, m], half[g, m, :, a]
-    now = products + turned @ times(left, met).reshape(flat)
-    moved = score + _over_levels(pulled(left, sums.own), met)
-    system, alone = np.eye(len(inverse)) - now @ inverse, None
+    still = np.zeros((len(g), len(inverse)))
+    alone = mode.every(still, level[g, m, None], half[g, m, None, :, a])
+    now = products + turned @ (left @ met).reshape(flat)
+    moved = score + np.einsum("gma,gmad->gd", pulled(left, sums.own), met)
+    system = np.eye(len(inverse)) - now @ inverse
     sole = _may_settle(system, np.sum(now * inverse, axis=(1, 2)))
     change = np.empty(moved.shape)
     change[~sole] = np.linalg.solve(system[~sole], moved[~sole, :, None])[..., 0] @ inverse
@@ -671,16 +639,7 @@ def _from_sums(
         found, which, gone = _without(half.T @ now[sole] @ half, moved[sole] @ half)
         change[sole], gone = found @ half.T, gone @ half.T
         at = np.flatnonzero(sole)[which]
-        alone = mode.every(gone, level[at], pulled(left[at], _along_core(met[at], gone)))
-    own = pulled(left, sums.own + _along_core(met, change))
-    return _Batch(shown, carried, absorbed, change, level, own, alone, settled)
-
-
-def _over_levels(own: NDArray[np.float64], met: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Sum each cluster's level rows ``met`` weighted by its level entries ``own``."""
-    return np.einsum("gma,gmad->gd", own, met)
-
-
-def _along_core(met: NDArray[np.float64], change: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Project each cluster's core vector ``change`` onto its level rows ``met``."""
-    return np.einsum("gmad,gd->gma", met, change)
+        own = pulled(left[at], np.einsum("gmad,gd->gma", met[at], gone))
+        alone = np.vstack([alone, mode.every(gone, level[at], own)])
+    own = pulled(left, sums.own + np.einsum("gmad,gd->gma", met, change))
+    return _Batch(shown, carried, absorbed, change, level, own, alone)

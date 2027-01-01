@@ -215,16 +215,13 @@ class Mode:
 
         Sums are centred on each column's mean, except for the levels of ``effect``.
         """
-        own = self._information * (1.0 - np.sum(self.levels.centring, axis=1))
+        own = np.diagonal(self.levels.information, axis1=1, axis2=2).ravel()
+        own = own * (1.0 - np.sum(self.levels.centring, axis=1))
         size, total = self._every(np.diag(self.data)[1:], own), self.data[0, 0]
         size[0] = total
         if self.effect is not None:
-            size[self.effect] += self._mean_of(self.effect) ** 2 * total
+            size[self.effect] += np.append(0.0, self.middle)[self.effect] ** 2 * total
         return size
-
-    def _mean_of(self, at: slice) -> NDArray[np.float64]:
-        """Return ``middle`` for the slope slice ``at`` in ``(intercept, slopes)`` coordinates."""
-        return self.middle[at.start - 1 : at.stop - 1]
 
     @cached_property
     def empty(self) -> NDArray[np.bool_]:
@@ -243,11 +240,6 @@ class Mode:
         found = replace(self, data=data, penalty=penalty, levels=replace(self.levels, met=met))
         return replace(found, inverse=_inverse(found.told + penalty))
 
-    @property
-    def _information(self) -> NDArray[np.float64]:
-        """Diagonal curvature sum for each solved-out level coefficient, ordered level by level."""
-        return np.diagonal(self.levels.information, axis1=1, axis2=2).ravel()
-
     @cached_property
     def pull(self) -> NDArray[np.float64]:
         """Inverse precision ``(H_kk + S_kk)^+`` per level, with a trailing zero block.
@@ -261,11 +253,9 @@ class Mode:
     def scale(self) -> NDArray[np.float64]:
         """Curvature-weighted standard deviation per column of ``(centred intercept, all slopes)``.
 
-        Zero-variance columns (including the intercept) return ``1.0``.
+        Zero-variance columns (and the intercept) return ``1.0``.
         """
-        own = self._information / self.data[0, 0]
-        own = own * (1.0 - np.sum(self.levels.centring, axis=1))
-        size = self._every(np.diag(self.data)[1:] / self.data[0, 0], own)
+        size = self.spread / self.data[0, 0]
         return np.where(size > 0.0, np.sqrt(np.maximum(size, 0.0)), 1.0)
 
     @cached_property
@@ -334,13 +324,10 @@ class Mode:
         for a, each in enumerate(levels.times(self.score, np.arange(len(self.score))).T):
             own[:, a, 0] += np.bincount(levels.code, each, levels.count + 1)[: levels.count]
         whole = own.ravel() + met @ self._fitted
-        if self.tilt is not None:
-            beside = self.tilt[self.others]
-            core, whole = (
-                core + beside,
-                whole + self.tilt[levels.columns] + levels.centring @ beside,
-            )
-        return core, whole
+        if self.tilt is None:
+            return core, whole
+        beside = self.tilt[self.others]
+        return core + beside, whole + self.tilt[levels.columns] + levels.centring @ beside
 
     @cached_property
     def _fitted(self) -> NDArray[np.float64]:
@@ -364,22 +351,16 @@ class Mode:
         levels, o, k = self.levels, self.others, self.levels.columns
         data, penalty = np.zeros((2, len(o) + len(k), len(o) + len(k)))
         data[np.ix_(o, o)], penalty[np.ix_(o, o)] = self.data, self.penalty
-        across = levels.met.reshape(self.lifts.shape) - levels.centring @ self.data
-        data[np.ix_(k, o)], data[np.ix_(o, k)] = across, across.T
-        data[np.ix_(k, k)], penalty[k, k] = self._among_levels, levels.penalty.ravel()
+        met, moved = levels.met.reshape(self.lifts.shape), levels.centring @ self.data
+        data[np.ix_(k, o)], data[np.ix_(o, k)] = met - moved, (met - moved).T
+        among = (met - 0.5 * moved) @ levels.centring.T
+        data[np.ix_(k, k)], penalty[k, k] = -among - among.T, levels.penalty.ravel()
+        k = k.reshape(-1, levels.size)
+        data[k[:, :, None], k[:, None]] += levels.information
         right, (core, own) = np.zeros(len(data)), self._target
-        right[o], right[k] = np.append(0.0, core[1:]), own
-        right[k] -= levels.centring @ right[o]
+        right[o], right[levels.columns] = np.append(0.0, core[1:]), own
+        right[levels.columns] -= levels.centring @ right[o]
         return data, penalty, right
-
-    @property
-    def _among_levels(self) -> NDArray[np.float64]:
-        """Centred data Gram block ``H_kk`` over the solved-out levels' columns."""
-        centring, size = self.levels.centring, self.levels.size
-        across = (self.levels.met.reshape(centring.shape) - 0.5 * centring @ self.data) @ centring.T
-        found, k = -across - across.T, np.arange(len(across)).reshape(-1, size)
-        found[k[:, :, None], k[:, None]] += self.levels.information
-        return found
 
     def parts(self, parts: Sequence[Part]) -> tuple[list[Part], dict[int, int]]:
         """Map ``parts`` onto ``o``, with ``{index: predictor}`` of those on the solved-out levels.
@@ -392,7 +373,7 @@ class Mode:
             if isinstance(own, np.ndarray):
                 every = slice(0, len(self.data))
                 found.append(Part(every, root @ self.onto[own]) if levels.count else part)
-            elif levels.count and own in levels.at:
+            elif own in levels.at:
                 mine[i] = levels.at.index(own)
                 found.append(Part(slice(0, 0), np.zeros((0, 0))))
             else:
@@ -441,17 +422,13 @@ class Mode:
         carry no data information (such as the penalised part of a curve on a two-valued column)
         and are returned as ``inf``.
         """
-        (part,), mine = self.parts([Part(at, penalty)])
         if at == self.effect:
             data = self.spread[at]
             least = 1e-12 * max(float(np.mean(data)), 1e-300)
             values, own = np.diag(penalty) / (data + least), data / (data + least)
         else:
-            data = np.array(self.data[part.at, part.at])
-            if mine:
-                data = np.array(
-                    self._among_levels[mine[0] :: self.levels.size, mine[0] :: self.levels.size]
-                )
+            (part,), mine = self.parts([Part(at, penalty)])
+            data = self.dense()[0][at, at] if mine else np.array(self.data[part.at, part.at])
             least = 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
             data[np.diag_indices_from(data)] += least
             values, axes = scipy.linalg.eigh(penalty, data, check_finite=False)

@@ -2,8 +2,7 @@
 
 ``Levels`` stores each eliminated level's curvature, smoothing penalty, core cross-products and
 centring map. ``wide_terms`` selects candidate terms to eliminate, ``term_taken_out`` extracts one
-term from a ``DesignMatrix``, ``repeated`` detects collinearity in the reduced system, and
-``eigh``, ``times`` and ``over`` provide small-block linear algebra helpers.
+term from a ``DesignMatrix``, and ``repeated`` detects collinearity in the reduced system.
 
 Not here: the fitted mode (``reml.cluster_mode``), measured coefficient directions
 (``reml.cluster_directions``), cluster sums and jackknife covariances (``reml.cluster_noise``),
@@ -94,26 +93,13 @@ class Levels:
         whole[:-1, own, own] += self.penalty
         scale = np.sqrt(np.maximum(whole[:, own, own], 0.0))
         scale = over(np.ones(scale.shape), scale)[:, :, None]
-        values, axes = eigh(scale * whole * scale.transpose(0, 2, 1))
+        values, axes = np.linalg.eigh(scale * whole * scale.transpose(0, 2, 1))
         return scale * axes / np.sqrt(np.where(values > 1e-12, values, np.inf))[:, None]
 
     def times(self, values: NDArray, at: NDArray[np.intp]) -> NDArray[np.float64]:
         """Multiply row ``values`` at row indices ``at`` by each row's level-column entries."""
         each = values[..., None]
         return each if self.lever is None else each * self.lever[at]
-
-
-def eigh(blocks: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return ``numpy.linalg.eigh(blocks)``, bypassing LAPACK for 1x1 blocks."""
-    if blocks.shape[-1] == 1:
-        return blocks[..., 0], np.ones(blocks.shape)
-    values, axes = np.linalg.eigh(blocks)
-    return np.asarray(values, dtype=np.float64), np.asarray(axes, dtype=np.float64)
-
-
-def times(blocks: NDArray[np.float64], values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Return ``blocks @ values``, using elementwise multiplication for 1x1 blocks."""
-    return blocks * values if blocks.shape[-1] == 1 else blocks @ values
 
 
 def wide_terms(design: DesignMatrix, any_effect: bool = True) -> list[int]:
@@ -124,13 +110,11 @@ def wide_terms(design: DesignMatrix, any_effect: bool = True) -> list[int]:
     while random effects qualify at any width when ``any_effect=True`` and at least ``_WIDE``
     otherwise.
     """
-    width = [matrix.shape[1] for matrix in design.group_matrices]
+    least = {CategoricalGroupMatrix: _WIDE, RandomEffectGroupMatrix: 0 if any_effect else _WIDE}
     kinds: list[type] = [type(matrix) for matrix in design.group_matrices]
-    factors = [i for i, kind in enumerate(kinds) if kind is CategoricalGroupMatrix]
-    effects = [i for i, kind in enumerate(kinds) if kind is RandomEffectGroupMatrix]
-    if not any_effect:
-        effects = [i for i in effects if width[i] >= _WIDE]
-    wide = [i for i in factors if width[i] >= _WIDE] + effects
+    width = {i: matrix.shape[1] for i, matrix in enumerate(design.group_matrices)}
+    wide = [i for i, kind in enumerate(kinds) if width[i] >= least.get(kind, np.inf)]
+    effects = [i for i in wide if kinds[i] is RandomEffectGroupMatrix]
     each = [max(some, key=width.__getitem__) for some in (wide, effects) if some]
     return list(dict.fromkeys(each))
 
