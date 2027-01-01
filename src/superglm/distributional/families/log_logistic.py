@@ -98,10 +98,12 @@ class LogLogisticLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
-    # NEON: Without expected information REML would start at 0.1, where the shape runs off on rows
-    # that a level fits by itself: beside 200 levels of 5 rows it reached 2,420. GB2LSS starts here too.
+    # Start REML with stronger smoothing than the 0.1 default for families without expected
+    # information, matching GB2LSS so shape smooths stay bounded beside sparse levels on the
+    # first inner fit.
     starting_lambda: ClassVar[float] = 10.0
-    # NEON: On truncated rows a start of 10 lost fits that converge from 0.1, or took 11 times the passes.
+    # Keep the 0.1 default when any row is truncated, where starting at 10.0 can prevent
+    # convergence or require substantially more passes.
     truncated_start: ClassVar[float] = 0.1
 
     def _law_rows(self, y, plan):

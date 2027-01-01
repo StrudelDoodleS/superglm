@@ -1037,9 +1037,10 @@ def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolu
 
 
 def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
-    """NEON: Beside a variance close to zero the cheap Newton test never passes, and the rounds ran
-    out before the finish was tried: it starts once only its own steps are left, and not at once
-    in a search given few rounds.
+    """Pin that a held-scale search hands off once only ``_FINISH_ITERATIONS`` rounds remain
+    (and at least that many have run), even when ``_newton_is_near()`` returns ``False``; without
+    this guard an indefinite penalty-only Hessian near zero variance exhausts ``max_iterations``
+    before the Newton finish is tried.
     """
     search, _ = _search_on_a_linear_tail(0.95, 2.0)
     search.layout = SimpleNamespace(held=(0,), held_scales=(0,))

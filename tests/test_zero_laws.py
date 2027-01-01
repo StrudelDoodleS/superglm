@@ -450,12 +450,14 @@ def test_a_level_of_zeros_alone_is_predicted_near_zero(family, law):
 
 @pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
 def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
-    """NEON: A count hurdle's mean has no finite estimate in a level with no count above 1: the fit
-    converges, names the level once, blanks its standard error and keeps its prediction's interval.
+    """Pin that a base-form count hurdle beside a low-weight level whose positive counts are all 1
+    converges, warns naming the level, withholds its ``mean`` standard error (``NaN``), emits no
+    dropped-direction warning and keeps a finite prediction interval; without ``vanishes_at_walls``
+    covering ``mean`` or the zero-curvature check in ``_disclosures``, the fit either reports a
+    huge finite standard error (1e5 or more) or emits misleading collinear-column advice.
 
-    Mutation check: without ``mean`` in ``vanishes_at_walls`` its standard error is a finite 1e5 or more.
-    Its rows carry little weight, so its effect leaves the step while the mean is still above
-    ``_UNSEEN``: without the curvature in ``_disclosures`` the fit advises to centre a column.
+    The level's rows carry case weight ``1e-4`` so its effect is zeroed out of the step while its
+    fitted ``mean`` still exceeds ``_UNSEEN``, exercising the curvature branch of ``_disclosures``.
     """
     frame, y = _book(COUNT["poisson"])
     level = (frame["group"] == "c").to_numpy()
@@ -474,8 +476,9 @@ def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
 
 
 def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
-    """NEON: A crossed cell with no count above 1 and its own coefficient is named like a level, not
-    as a dropped direction: without the scan of cells the fit would say nothing of it.
+    """Pin that a crossed cell whose positive counts are all 1 is named in ``SeparationWarning``
+    and produces no dropped-direction warning; without scanning interactions alongside main
+    effects, the cell would have no finite estimate and go unmentioned.
     """
     frame, y = _book(COUNT["poisson"])
     frame["side"] = np.where(frame["x"] > -0.3, "right", "left")
@@ -491,11 +494,13 @@ def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
     "ones, column", [(True, "x"), pytest.param(False, "far", marks=pytest.mark.pins_behaviour)]
 )
 def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, column):
-    """NEON: A reference level with no count above 1 is named as such and not as a dropped direction,
-    and without an intercept, where its mean is fixed, it is not named at all.
+    """Pin that a reference level whose positive counts are all 1 emits ``SeparationWarning``
+    without a dropped-direction warning, and emits no ``SeparationWarning`` when
+    ``intercept=False`` fixes its mean; without the ``_UNSEEN`` exclusion in ``_disclosures``, a
+    reference level of ones triggers misleading dropped-direction advice.
 
-    NEON: The ``pins_behaviour`` control pins the advice on a column that the intercept nearly equals,
-    beside healthy levels.
+    The ``pins_behaviour`` control pins that a genuinely near-collinear column alongside healthy
+    levels still triggers the dropped-direction warning.
     """
     frame, y = _book(COUNT["poisson"])
     y = np.where(ones & (frame["group"] == "c"), np.minimum(y, 1.0), y)
@@ -511,8 +516,11 @@ def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, col
 
 @pytest.mark.parametrize("term", ["group", "flag", "rank"])
 def test_separation_says_what_a_level_of_ones_does(term):
-    """NEON: ``separation=`` refuses, names or passes over a level, a 0/1 column's value and a special
-    with no count above 1, as it does those with no count at all.
+    """Pin that ``separation`` refuses (``"error"``), warns at the caller's line (``"warn"``) or
+    silences (``"ignore"``) categorical levels, two-value numeric columns and
+    ``OrderedCategorical`` specials whose positive counts are all 1; without routing through
+    ``apply_separation_policy`` and ``_scan_design_cells``, these policies or term types would be
+    missed or warnings would point inside ``superglm``.
     """
     frame, y = _book(COUNT["poisson"])
     level = frame["group"] == "c"
@@ -538,8 +546,10 @@ def test_separation_says_what_a_level_of_ones_does(term):
     "base, size", [(sg.PoissonLS(), ()), (sg.NegativeBinomialLS(), (2.0,))], ids=["poisson", "nb"]
 )
 def test_a_count_above_zero_is_one_where_the_mean_ran_to_zero(base, size):
-    """NEON: Beside a level of ones the mean runs to 0 and the probability left to the count law rounds
-    to 1: its quantile and draw raised ``ValueError`` in place of 1.
+    """Pin that ``Hurdle`` count ``quantile`` and ``draw`` return ``1`` above the zero probability
+    even as the base ``mean`` approaches ``0``; without clamping the mapped base probability below
+    ``1`` and keeping positive hurdle outcomes at least ``1``, ``base.quantile`` raises
+    ``ValueError`` or returns ``0``.
     """
     law, chances = sg.Hurdle(base), np.array([0.2, 0.3001, 0.999, 1.0 - 1e-12])
     for mean in (1e-8, 2.5e-14, 1e-17, 1e-300):
@@ -848,12 +858,13 @@ def test_a_chance_inside_its_range_is_drawn_however_loose():
 
 @pytest.mark.parametrize("curves", (0, 1))
 def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
-    """In a base-form count hurdle, a level whose positive counts are all 1 must still return
-    finite mean intervals and predictive draws after both ``fit`` and ``fit_reml``.
+    """Pin that a base-form count hurdle beside a level whose positive counts are all 1 names
+    the level at fit time and returns finite mean intervals and predictive draws after both
+    ``fit`` and ``fit_reml``; without holding or fixing the undetermined level's effect while
+    drawing the zero probability, intervals would distort or predictive draws would fail.
 
-    NEON: The fit names the level. The base count ``mean`` is held at its fitted boundary (with a
-    warning after ``fit``) while the zero probability remains drawn, so the interval reflects
-    uncertainty in the claim probability.
+    After ``fit``, the base ``mean`` is held fixed at its boundary with a draw warning; after
+    ``fit_reml``, the level's effect has zero variance in draws, so no draw warning is emitted.
     """
     y = np.r_[np.zeros(180), np.ones(15), np.full(5, 2.0), np.zeros(90), np.ones(10)]
     frame = pd.DataFrame({"region": np.repeat(["main", "small"], [200, 100])})
@@ -865,7 +876,8 @@ def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
     assert "'mean:region' 'small'" in str(told[0])
     small = frame[-1:]
     eta, error = (table["zero"].item() for table in _links(model, small))
-    # NEON: fit_reml leaves the level's effect out of the draws, so no row is left to keep.
+    # After fit_reml, zeroed data curvature gives the level's effect zero draw variance, so
+    # open_at_an_end neither holds the row nor emits the draw warning.
     kept = ["1 row kept at the fitted mean"] * (1 - curves)
     interval, told = said_by(lambda: model.mean_interval(small))
     assert all(words in str(said) for words, said in zip(kept, told, strict=True))

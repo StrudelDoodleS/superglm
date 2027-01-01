@@ -1344,8 +1344,10 @@ def _disclosures(
     disclose = getattr(family, "limit_disclosure", None)
     if layout is not None and excluded is not None and theta is not None:
         if 0 in getattr(family, "run_to", ()):
-            # NEON: A level of ones takes a count hurdle's mean to 0, and the fit names it. At the
-            # reference level every other coefficient of the predictor loses its estimate too.
+            # Separation warnings already cover count-hurdle levels whose positive counts are
+            # all 1. Exclude zero-curvature mean coefficients (including low-weight levels) and,
+            # when any fitted mean falls below _UNSEEN, the full mean slice so reference levels
+            # (whose dropped direction spans the intercept and other factor levels) are excluded.
             mean = layout.predictors[0].coefficient_slice
             gone = solver_result.terminal_data_curvature.diagonal()[mean] == 0.0
             excluded[mean] |= gone | (theta[:, 0].min() < _UNSEEN)

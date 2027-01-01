@@ -138,10 +138,11 @@ def has_second_start(
 
 
 def unscaled_start(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> float:
-    """NEON: Return the smoothing start of a fit that has no expected information to scale one from.
+    """Return the starting smoothing parameter when expected information is unavailable.
 
-    NEON: That is ``family.starting_lambda``, else ``0.1``; ``family.truncated_start``, where declared,
-    replaces it as soon as one row of ``plan`` is truncated.
+    Uses ``family.starting_lambda`` if declared, otherwise ``0.1``. When ``plan`` contains any
+    truncated row and ``family`` declares ``truncated_start``, returns ``family.truncated_start``
+    instead.
     """
     start, bounds = getattr(family, "starting_lambda", 0.1), plan_observation(plan).bounds
     cut = bounds is not None and bounds.truncated_rows().size

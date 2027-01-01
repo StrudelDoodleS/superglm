@@ -1022,23 +1022,28 @@ def apply_separation_policy(
 def name_levels_of_ones(
     predictor: CompiledPredictor, frame: EagerFrame, y: NDArray, weights: NDArray, policy: Any
 ) -> None:
-    """NEON: Apply ``policy`` to the levels, cells and values of a count hurdle's mean with no count above 1.
+    """Apply ``policy`` to count-hurdle ``mean`` terms whose positive counts are all 1.
 
-    NEON: Counts from 1 up have a finite mean estimate only where one exceeds 1 (Barndorff-Nielsen
-    1978, *Information and Exponential Families*, Theorem 9.13). Zeros tell this predictor nothing, so
-    a level of zeros alone is left to ``scan_predictor_separation``. Nothing is recorded on the
-    terms: the zero part still gives such a level's predictions their intervals.
+    A zero-truncated count law on ``{1, 2, ...}`` has a finite mean estimate only where at least
+    one positive count exceeds 1 (Barndorff-Nielsen 1978, *Information and Exponential Families
+    in Statistical Theory*, Theorem 9.13). Zero responses are excluded from this scan (zeroed in
+    ``above``) so all-zero levels remain with ``scan_predictor_separation``. Nothing is recorded
+    on the term specs because predictions remain valid and the zero-probability predictor still
+    supplies interval uncertainty.
     """
     design, above = predictor.compiled, np.where(y > 0.0, weights, 0.0)
     found = _scan_design_cells(design, frame, y - 1.0, above, intercept=predictor.intercept)
     named = "; ".join(f"'{predictor.name}:{f.term}' {_format_labels(f.labels)}" for f in found)
     message = (
-        "NEON: No count is above 1 in these levels, cells or values, so the data give the mean of "
-        f"the count law no finite estimate there: {named}. Unless a fit-time rule holds it, it runs "
-        "towards 0 and a count above zero is then always 1; the chance of a zero is estimated as "
-        "usual. To get an estimate, group each with a similar level or fit the term as a RandomEffect; "
-        "where one is the reference level, choose another, or the effects of the other levels have no "
-        "estimate either. Set separation='warn' to fit with a warning, or 'error' to refuse."
+        "Every positive count is 1 in these levels, cells, specials or values, so the data "
+        f"provide no finite estimate for the count law's mean there: {named}. Unless constrained "
+        "by a fit-time rule, that mean approaches 0 and predicted positive counts equal 1; "
+        "the zero probability is estimated normally. If an affected level is the reference "
+        "level, choose another with base= (otherwise the other levels of that factor also have "
+        "no finite estimate). To obtain a finite estimate, group levels with neighbours "
+        "(collapse_levels or Categorical(grouping=...)), fit a factor as a RandomEffect, or "
+        "remove an affected numeric column. Pass separation='warn' to fit with a warning, "
+        "'error' to refuse, or 'ignore' to silence."
     )
     apply_separation_policy(found, policy, formatter=lambda _: message)
 

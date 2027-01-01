@@ -2035,15 +2035,20 @@ curves, clamping and held draws. Without an intercept, a number is flagged only
 when its off-boundary responses sit at `0`. `GaussianLS` and `GammaLS`
 have no reachable boundary and are never scanned for it.
 
-NEON: A count hurdle has a second such case. In `Hurdle(PoissonLS())` and
-`Hurdle(NegativeBinomialLS())`, in their default form, the count law's own
-`mean` has no finite estimate where every count above zero is 1, and runs
-towards 0. `separation="warn"` names such levels, crossed cells, specials and
-0/1 columns once, `"error"` refuses them and `"ignore"` says nothing. Their
-predictions stand: a count above zero is then always 1, and the interval of the
-prediction comes from the chance of a zero. To get an estimate, group the level
-with a similar one or use `RandomEffect`. Where it is the reference level, choose
-another reference: otherwise no level of that term has an estimate.
+Count hurdles have a second separation case. In `Hurdle(PoissonLS())` and
+`Hurdle(NegativeBinomialLS())` under their default `parametrisation="base"`,
+the untruncated count law's `mean` has no finite estimate in any group whose
+positive counts are all `1`. Unless constrained by a fit-time rule, that `mean`
+approaches `0` and every predicted positive count equals `1`.
+`separation="warn"` names affected categorical levels, crossed cells,
+`OrderedCategorical` `specials=` and two-value `Numeric` terms (such as `0`/`1`
+indicators, with the same no-intercept rule) once; `"error"` refuses the fit
+and `"ignore"` skips the scan. Predictions remain valid, and prediction
+intervals reflect uncertainty in the zero probability. To obtain a finite
+estimate, group affected levels with neighbours (`collapse_levels` or
+`Categorical(grouping=...)`) or fit the term as a `RandomEffect`. If an
+affected level is the reference level, choose another reference with `base=`
+(otherwise no level of that factor has a finite estimate).
 
 Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has

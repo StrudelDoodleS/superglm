@@ -1508,7 +1508,7 @@ def _fit_once(
         )
         if separation_policy == "error":
             apply_separation_policy(separation_findings, separation_policy)
-        if 0 in getattr(family, "run_to", ()):  # NEON: A count hurdle's own mean.
+        if 0 in getattr(family, "run_to", ()):  # Base-form count hurdle's mean predictor.
             name_levels_of_ones(
                 compiled[0], retained_frame, retained_y, resolved_weights.values, separation_policy
             )

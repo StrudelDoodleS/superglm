@@ -68,11 +68,12 @@ def test_log_logistic_reuses_adapter_without_false_optional_capabilities(family)
 def test_log_logistic_starts_its_smoothing_search_at_ten_without_truncation(
     family, truncated, start
 ):
-    """NEON: From 0.1, the start of other families without expected information, the shape runs off on
-    the rows that a thin level fits by itself and coefficient fits fail.
+    """Pin that ``LogLogisticLSS`` starts ``fit_reml`` (and ``curve_check``) at ``10.0`` without
+    truncation and converges beside sparse levels; without it, starting at ``0.1`` lets ``shape``
+    diverge on sparse levels so inner coefficient fits fail.
 
-    NEON: The ``pins_behaviour`` control pins 0.1 on truncated rows, where 10 lost fits that converge.
-    ``curve_check`` reads the same start.
+    The ``pins_behaviour`` control pins the ``0.1`` start on truncated rows, where starting at
+    ``10.0`` degrades convergence and pass counts.
     """
     rng = np.random.default_rng(7)
     frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
