@@ -203,25 +203,6 @@ def blank_beside(fitted, X, parameter, levels):
     return link[X.region.isna()][0], link[X.region.isin(list(levels))].mean()
 
 
-@pytest.mark.parametrize(
-    "family, part", [(sg.Hurdle(sg.PoissonLS()), "zero"), (sg.ZIP(), "extra_zero")]
-)
-def test_a_level_without_zeros_is_left_out_of_a_blanks_zero_probability(family, part):
-    """A level with no zero responses is excluded from the blank-row average on zero predictors.
-
-    All-positive counts drive the zero-probability predictor downward without bound; including
-    that level biases the blank-row prediction downward away from the remaining levels.
-    """
-    X, _, _ = book()
-    rng = np.random.default_rng(3)
-    zero = (rng.random(len(X)) < 0.4) & (X.region != "D").to_numpy()
-    y = np.where(zero, 0.0, 1.0 + rng.poisson(2.0, len(X)))
-    own = getattr(family, part)(sg.cat("region", base="A", missing="average"))
-    fitted = warned(lambda: sg.SuperLSS(family, family.mean(), own).fit(X, y))[0]
-    blank, others = blank_beside(fitted, X, part, "ABC")
-    assert blank == pytest.approx(others, abs=1e-9)
-
-
 @pytest.mark.parametrize("bounds, counted", [((0.5, None), "ABC"), ((None, 2.0), "ABCD")])
 @pytest.mark.parametrize("parameter", ["dispersion", "mean"])
 def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):

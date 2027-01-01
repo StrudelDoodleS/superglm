@@ -506,18 +506,13 @@ class _Build:
         """Return ``(direction, mask)`` pairs of positive-weight rows that anchor a level.
 
         ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
-        and ``"one"`` when it diverges upward. For ``"zero"`` and ``"extra_zero"`` predictors,
-        an extra ``"zero"`` entry marks positive-weight zero rows, whose absence drives the
-        predictor downward.
+        and ``"one"`` when it diverges upward.
         """
         from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
 
         up = self.parameter in RISE_ON_ZEROS
         ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
-        stops = list(zip(ways or ["zero"], self.informative, strict=True))
-        if self.parameter in ("zero", "extra_zero"):
-            stops.append(("zero", (self.sample_weight > 0.0) & ~self.informative[0]))
-        return stops
+        return list(zip(ways or ["zero"], self.informative, strict=True))
 
     @cached_property
     def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
@@ -530,7 +525,10 @@ class _Build:
             return None
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
-        seen = [each * rows for _, rows in self.stops]
+        seen = [each * at_end for at_end in self.informative]
+        # An all-positive stretch is also uninformative for a zero-probability predictor.
+        if self.parameter in ("zero", "extra_zero"):
+            seen.append(each * ((cover > 0.0) & ~self.informative[0]))
         if (offset := self.separation_offset) is not None:
             cover = cover * np.exp(offset - np.max(offset))
         return np.where(y == y, cover, 0.0), seen
@@ -815,7 +813,7 @@ def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
         if stretches := claimless_stretches(axis[live], cover[here][live], seen):
             on = off_stretches(axis, stretches)
             left_out = int(np.count_nonzero(~on & live))
-    known = [rows[here][on] for _, rows in build.stops]
+    known = [at_end[here][on] for at_end in build.informative]
     row = _average_row(spec, x[on], None if weight is None else weight[on], known)
     return {"row": row, "claimless": stretches, "left_out": left_out}
 
