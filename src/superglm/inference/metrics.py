@@ -303,12 +303,10 @@ def _penalized_factor(
 
     ``P`` is ``root`` when given, else ``penalty_factor(S)``.
     """
-    center, center_lo = _centre_pair(design, W) if centred else (None, None)
-    factor = streamed_weighted_factor(
-        iter_dense_chunks(design),
-        W,
-        center=center,
-        center_lo=center_lo,
+    factor = (
+        _centred_rows(design, W)
+        if centred
+        else streamed_weighted_factor(iter_dense_chunks(design), W)
     )
     smooth_factor = penalty_factor(penalty) if root is None else root
     if smooth_factor.shape[0]:
