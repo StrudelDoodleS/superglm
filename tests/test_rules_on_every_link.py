@@ -195,20 +195,20 @@ def test_a_capped_line_is_the_best_line_inside_the_cap(case):
 @pytest.mark.parametrize(
     "case, rule, says",
     [
-        ("identity", C.cap(0.8, 1.25), "bounds that contain 0, such as cap(-2, 3)"),
-        ("location", C.cap(0.8, 1.25), "bounds that contain 0, such as cap(-2, 3)"),
-        ("probit", C.cap(0.8, None), "bounds that contain 0"),
-        ("logit", C.cap(-2, 3), "an odds ratio; give bounds above 0 that contain 1"),
-        ("zero part", C.cap(None, 0.5), "bounds above 0 that contain 1"),
-        ("logit", C.max_step(1.5, per=1), "a step down below 1"),
-        ("share", C.anchor(at=5, value=0), "a value above 0"),
-        ("logit", C.cap(0.5, 2, against={0: 0.0, 10: 1.0}), "numbers above 0"),
+        ("identity", lambda: C.cap(0.8, 1.25), "bounds that contain 0, such as cap(-2, 3)"),
+        ("location", lambda: C.cap(0.8, 1.25), "bounds that contain 0, such as cap(-2, 3)"),
+        ("probit", lambda: C.cap(0.8, None), "bounds that contain 0"),
+        ("logit", lambda: C.cap(-2, 3), "an odds ratio; give bounds above 0 that contain 1"),
+        ("zero part", lambda: C.cap(None, 0.5), "bounds above 0 that contain 1"),
+        ("logit", lambda: C.max_step(1.5, per=1), "a step down below 1"),
+        ("share", lambda: C.anchor(at=5, value=0), "a value above 0"),
+        ("logit", lambda: C.cap(0.5, 2, against={0: 0.0, 10: 1.0}), "numbers above 0"),
     ],
 )
 def test_numbers_that_mean_nothing_on_the_link_are_refused_at_the_fit(case, rule, says):
     """NEON: Guards against a rule that is dropped or read in the wrong unit without a word."""
     with pytest.raises(ValueError, match=re.escape(says)):
-        _fitted(case, [sg.s("x", k=6, constraint=rule)])
+        _fitted(case, [sg.s("x", k=6, constraint=rule())])
 
 
 def test_a_cap_that_contains_no_effect_of_neither_kind_is_refused_as_it_is_written():

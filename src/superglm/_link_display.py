@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from superglm.inference._term_types import _MAX_LOG_REL
-from superglm.links import Link, _is_shifted_log_link
+from superglm.links import Link, _is_shifted_log_link, outside_eta_domain
 
 Kind = Literal["relativity", "inverse_theta", "additive"]
 
@@ -97,7 +97,13 @@ ADDITIVE = DisplayTransform("additive", "identity")
 
 
 def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10) -> bool:
-    """Whether ``link`` maps the probe points to ``expected`` within ``rtol``."""
+    """Whether ``link`` maps the probe points to ``expected`` within ``rtol``.
+
+    NEON: A link whose declared domain leaves one of them out does not, and is not called there.
+    """
+    outside = outside_eta_domain(link)
+    if outside is not None and outside(_LINK_PROBE).any():
+        return False
     try:
         values = np.asarray(link.inverse(_LINK_PROBE), dtype=np.float64)
     except (AttributeError, TypeError, ValueError, ArithmeticError):

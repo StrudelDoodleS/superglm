@@ -410,11 +410,12 @@ def test_anchor_roundtrips_plain_data_pickle_and_python():
         np.testing.assert_allclose(saved.predict(X), model.predict(X), rtol=1e-7)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize(
     "at,value", [(np.nan, 1.0), (np.inf, 1.0), (True, 1.0), (2, np.inf), (2, True)]
 )
 def test_anchor_rejects_nonfinite_positions_or_values(at, value):
-    """NEON: An anchor's point and its value are finite."""
+    """NEON: Pins that an anchor's point and its value are finite numbers, refused as it is written."""
     with pytest.raises(ValueError, match="anchor"):
         C.anchor(at=at, value=value)
 
