@@ -658,19 +658,20 @@ def disclose_predictor_separation(
 
 
 def warn_of_levels_of_ones(predictor: CompiledPredictor, y: NDArray, weights: NDArray) -> None:
-    """NEON: Name the levels of a count hurdle's ``mean`` whose counts above zero are all 1.
+    """NEON: Name the levels and crossed cells of a count hurdle's ``mean`` with no count above 1.
 
     NEON: Counts from 1 up have a finite mean estimate only where one exceeds 1 (Barndorff-Nielsen
     1978, *Information and Exponential Families*, Theorem 9.13). Nothing is recorded on the
     terms: the zero part still gives such a level's predictions their intervals. Call it before
-    ``scan_predictor_separation``, which uses up the level codes and names the all-zero levels.
+    ``scan_predictor_separation``, which uses up the level codes and names what is all zero.
     """
     lines, compiled = [], predictor.compiled
-    for kind, term, spec, *columns in compiled.separation_records:
-        if kind == "cat":
-            read = partial(scan_categorical_term, term, spec, columns[0])
-            codes = compiled.scan_codes.get(term)
-            none, least = (read(at, weights, ("zero",), codes) for at in (y, y - 1.0))
+    for kind, term, *columns in compiled.separation_records:
+        if kind != "curve":
+            one = kind == "cat"
+            read = partial(scan_categorical_term if one else scan_interaction_term, term, *columns)
+            codes = [compiled.scan_codes.get(term)] * one
+            none, least = (read(at, weights, ("zero",), *codes) for at in (y, y - 1.0))
             told = {label for found in none for label in found.labels}
             labels = [label for found in least for label in found.labels if label not in told]
             lines += [f"'{predictor.name}:{term}' {_format_labels(labels)}"] * bool(labels)

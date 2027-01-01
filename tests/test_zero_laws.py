@@ -470,6 +470,20 @@ def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
     assert low < model.predict(at)[0] < high < 1.0
 
 
+def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
+    """NEON: A crossed cell with no count above 1 and its own coefficient is named like a level, not
+    as a dropped direction: without the scan of cells the fit would say nothing of it.
+    """
+    frame, y = _book(COUNT["poisson"])
+    frame["side"] = np.where(frame["x"] > -0.3, "right", "left")
+    y = np.where((frame["group"] == "c") & (frame["side"] == "left"), np.minimum(y, 1.0), y)
+    group, side = cat("group"), cat("side")
+    mean = lambda: [group, side, sg.interaction(group, side), s("x")]  # noqa: E731
+    with pytest.warns(sg.SeparationWarning, match="'mean:group:side' .*'c' x 'left'"):
+        model = _model(sg.Hurdle(sg.PoissonLS()), mean, lambda: []).fit_reml(frame, y)
+    assert not any("dropped" in text for text in model.result_.warnings)
+
+
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize(
     "family, said",
