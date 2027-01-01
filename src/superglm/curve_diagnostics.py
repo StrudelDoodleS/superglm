@@ -39,6 +39,7 @@ import json
 import math
 import operator
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from itertools import pairwise
@@ -1301,6 +1302,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     from superglm.model.fit_state import fitted_lambda2, without_rows
     from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
+    from superglm.model.reml_setup import strip_qp_constraints
     from superglm.model.report_ops import shape_repaired_feature_names
     from superglm.reml.penalty_algebra import resolve_component_lambda, resolve_group_lambda
     from superglm.solvers._structured.selection import resolve_structured_backend
@@ -1347,6 +1349,9 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
 
     rule = {"reml": "reml", "ncv": "heldout", None: "fixed"}[fit_method.search_criterion(model)]
     given = fit_method.named_starts(model)
+    # NEON: fit-time rules are set aside while the smoothing search runs.
+    searched = [copy(group) for group in model._groups]
+    strip_qp_constraints(searched)
 
     @cache
     def twice(added: float) -> bool:
@@ -1361,7 +1366,7 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
             width <= _SECOND_SEARCH_MAX_COEFFICIENTS
             and not resolve_structured_backend(
                 list(model._dm.group_matrices),
-                model._groups,
+                searched,
                 direct_solve=getattr(model, "_direct_solve", "auto"),
                 coefficient_width=width,
                 lambda2=smoothing,

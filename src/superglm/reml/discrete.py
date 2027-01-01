@@ -827,12 +827,15 @@ def optimize_discrete_reml_cached_w(
     # centre, as every PIRLS state is, so a large column offset cannot cancel.
     trial_centre = prior_weighted_centre(dm, sample_weight)
     pair = pair_of(distribution, link)
+    # NEON: the search never holds an estimated component at zero, whatever it starts at, and the
+    # working fits choose their solver at the values searched.
+    free = (pc.name for pc, estimated in zip(penalties, estimated_mask) if estimated)
     structured_decision = resolve_structured_backend(
         list(dm.group_matrices),
         groups,
         direct_solve=direct_solve,
         coefficient_width=p,
-        lambda2=lambdas,
+        lambda2={**lambdas, **{name: box.clip(lambdas[name]) for name in free}},
         nesting_cache=getattr(dm, "_structured_layout_cache", None),
         wall_constrained=pair.mean_space_violation is not None,
     )

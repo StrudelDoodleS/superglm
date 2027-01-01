@@ -452,3 +452,20 @@ def test_discrete_structured_random_effect_with_smooth_companion_matches_dense(
         rel=2e-8,
         abs=2e-8,
     )
+
+
+@pytest.mark.parametrize("start", ["spline_penalty", "lambda2_init"])
+def test_a_binned_fit_estimates_a_random_effect_that_starts_at_zero(start):
+    """NEON: A zero starting value for an estimated random effect gives the fit any other start gives."""
+    rng = np.random.default_rng(42)
+    x, g = rng.random(1_000), rng.integers(40, size=1_000)
+    y = np.sin(8 * x) + rng.normal(size=40)[g] + rng.normal(size=1_000)
+    X = pd.DataFrame({"x": x, "g": pd.Categorical(g)})
+
+    def fit(configured, **fitted):
+        features = {"x": Spline(k=10), "g": RandomEffect()}
+        model = SuperGLM(family="gaussian", features=features, discrete=True, **configured)
+        return model.fit_reml(X, y, **fitted)
+
+    zero = fit({start: 0.0}) if start == "spline_penalty" else fit({}, **{start: 0.0})
+    np.testing.assert_allclose(zero.predict(X), fit({}).predict(X), rtol=1e-5)

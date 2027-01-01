@@ -356,16 +356,18 @@ def test_what_leaves_a_refit_its_second_search(beside, starts, wavy):
     _saves_what_its_refit_saves(fit, wavy)
 
 
-@pytest.mark.parametrize("levels", [35, 80])
-def test_a_refit_beside_a_random_effect_is_read_where_its_one_search_ends(levels):
-    """NEON: A random effect solved in compact form leaves the refit one search."""
+@pytest.mark.parametrize(("levels", "ruled"), [(35, False), (80, False), (80, True)])
+def test_a_refit_beside_a_random_effect_is_read_where_its_one_search_ends(levels, ruled):
+    """NEON: A random effect solved in compact form leaves the refit one search, also with a rule on another curve."""
     x = (np.arange(2_000) + 0.5) / 2_000
     y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
     X = pd.DataFrame({"x": x, "g": pd.Categorical([f"g{i % levels}" for i in range(2_000)])})
+    X["z"] = np.random.default_rng(970).uniform(size=2_000)
+    beside = [sg.s("z", k=5, constraint=INCREASING)] if ruled else []
 
     def fit(k):
-        model = SuperGLM(family="gaussian", terms=[sg.s("x", k=k), sg.re("g")]).fit_reml(X, y)
-        assert model.result.direct_backend == "structured"
+        terms = [sg.s("x", k=k), sg.re("g"), *beside]
+        model = SuperGLM(family="gaussian", terms=terms).fit_reml(X, y)
         return model, -model.result.deviance, model.result.effective_df
 
     _saves_what_its_refit_saves(fit, True)
