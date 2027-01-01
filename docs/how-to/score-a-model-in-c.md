@@ -81,6 +81,32 @@ With `within=`, the header also defines the core (`score_core()`), evaluating th
 - **Values outside and refused rows:** Past a curve's ends, the header follows the term's `extrapolation=`. With `within=`, a curve that is not flat past its ends returns `NAN` outside the range stated in the head, which extends the fitted range to the end of its outer cell. Any row that `predict()` refuses returns `NAN`.
 - **Compiler flags:** Building with `-ffast-math` stops with an `#error` directive, because `-ffast-math` breaks the `NAN` checks.
 
+## A model of several parameters
+
+NEON: `SuperLSS.to_c()` writes one header with one function for each parameter of the distribution. A model of a location and a scale:
+
+```python
+wind = pd.DataFrame({"hour": rng.uniform(0, 24, n), "site": rng.choice(["coast", "hill"], n)})
+speed = 8 + 2 * np.sin(wind["hour"] / 4) + rng.normal(0, 1 + (wind["site"] == "hill"))
+
+both = sg.SuperLSS(
+    sg.GaussianLS(),
+    location=[sg.s("hour"), sg.cat("site", base="coast")],
+    scale=[sg.cat("site", base="coast")],
+).fit_reml(wind, speed)
+Path("wind.h").write_text(both.to_c(name="wind"))
+```
+
+```c
+double centre = wind_location(18.25, WIND_LOCATION_SITE_HILL);
+double spread = wind_scale(WIND_SCALE_SITE_HILL);
+```
+
+- NEON: Each function returns what `predict_parameters()` has in that column, and takes only the columns its own parameter reads. An offset of that parameter comes last, as the sum of its offsets.
+- NEON: The head of the file says which function is `predict()`. Where `predict()` combines several parameters, the head says that, and no function returns it.
+- NEON: Each function has its own `enum` constants, also for a factor that two parameters read: `WIND_LOCATION_SITE_HILL` and `WIND_SCALE_SITE_HILL`.
+- NEON: With `within=`, each function keeps to that gap on the scale of its own linear predictor.
+
 ## Every night together with `update()`
 
 Combine `to_c()` with [nightly updates](update-with-new-rows.md) to refresh the C header without refitting from all past rows:
@@ -100,7 +126,6 @@ Each of the following is refused with a message stating the term and what to do 
 - a curve by factor combined with `within=`;
 - factor smooths;
 - curves of degree above 3;
-- a custom link or term class not shipped by superglm;
-- `SuperLSS`.
+- a custom link or term class not shipped by superglm.
 
 For models that have rating tables, use `export_rating_tables()` instead (see [Deployment](deploy-a-fitted-model.md) and the [Deploy API reference](../api/model/deploy.md)).

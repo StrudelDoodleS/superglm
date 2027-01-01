@@ -47,8 +47,9 @@ shared coefficient draws induce.
 {py:meth}`~superglm.SuperLSS.export_rating_tables` write one multiplicative rating table per
 parameter that has one, as objects or as a workbook; see the [how-to on exporting them](../../how-to/export-distributional-rating-tables.md).
 {py:meth}`~superglm.SuperLSS.to_python` writes the model as Python that refits it on the same
-rows. {py:meth}`~superglm.SuperLSS.to_c` is not supported yet and raises `NotImplementedError`: C
-header export currently supports {py:class}`~superglm.SuperGLM` only.
+rows. NEON: {py:meth}`~superglm.SuperLSS.to_c` writes a C99 header with one function for each
+parameter, which scores one row in nanoseconds; see [the example below](#each-parameter-in-c) and
+[Score a fitted model in C](../../how-to/score-a-model-in-c.md).
 
 ```{eval-rst}
 .. autosummary::
@@ -204,3 +205,20 @@ against an observed 5.83 million, and the 5% to 95% interval spans 4.6% of the
 mean: the aggregate is far tighter than any single policy because the row
 draws average out, while the coefficient draws they share keep it from being
 tighter still.
+
+### Each parameter in C
+
+NEON: `to_c()` writes the model as one C header. Each parameter has a function of its own, which
+takes only the columns that parameter reads. Here `quote_location` takes the age and the region,
+and `quote_scale` the age alone.
+
+```{code-cell} ipython3
+header = model.to_c(name="quote")
+print("\n".join(line for line in header.splitlines() if line.startswith(" *   quote_")))
+print("\n".join(line for line in header.splitlines() if "double quote_location(" in line))
+print("\n".join(line for line in header.splitlines() if "double quote_scale(" in line))
+```
+
+NEON: Each function returns what `predict_parameters()` has in its column, to rounding. This model
+is fitted on the location of the log amount, so its mean follows from both parameters: the head of
+the file says that no function returns `predict()`.

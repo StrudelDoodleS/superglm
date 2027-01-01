@@ -2903,17 +2903,63 @@ class SuperLSS:
 
         return python_text(self)
 
-    def to_c(self, **options: Any) -> str:
-        """Raise ``NotImplementedError``; C header export is not yet supported for ``SuperLSS``.
+    def to_c(self, *, within: float | None = None, name: str = "score") -> str:
+        """NEON: Return the fitted model as a C99 header with one function for each parameter.
 
-        Use :meth:`export_rating_tables` to export per-parameter rating tables, or fit a
-        single-predictor mean model with :meth:`~superglm.SuperGLM.to_c`.
+        For a program that scores one row at a time where Python is not. ``name="vol"`` on a model
+        of a location and a scale defines ``vol_location(...)`` and ``vol_scale(...)``. Each
+        returns for one row what :meth:`predict_parameters` has in that column, to floating-point
+        rounding. It takes only the columns its own parameter reads, in term order, and
+        ``double offset`` last where that parameter has an offset: the sum of its offsets.
+
+        The head of the file says which function is :meth:`predict`. Where :meth:`predict` combines
+        several parameters, as the mean of a zero-inflated count in ``parametrisation="base"``
+        does, no function returns it. Blanks, levels never seen, values past a curve's ends and
+        rows without an answer are as in :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`, and so is
+        the C: it needs ``<math.h>`` and ``<stdint.h>`` only, and compiles as C99 or C++. Two
+        parameters that read one factor have an ``enum`` each, as their levels may differ.
+
+        Parameters
+        ----------
+        within : float, optional
+            Write each curve as a look-up table of whole numbers, each function never further than
+            ``within`` from :meth:`predict_parameters` on the scale of its own linear predictor.
+            See :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`.
+        name : str, default "score"
+            What the name of each function starts with: a free C identifier of at most 31
+            characters. The parameter's name follows after an underscore.
+
+        Returns
+        -------
+        str
+            Text of the self-contained C99 header (also valid C++).
+
+        Raises
+        ------
+        NotImplementedError
+            If a parameter has a term, an interaction or a link that
+            :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>` refuses, or a link of your own.
+        ValueError
+            If ``name`` is not a free C identifier, ``within`` is not a positive finite number,
+            or the requested ``within`` exceeds the cell limit or 32-bit whole-number precision.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import superglm as sg
+        >>> rng = np.random.default_rng(0)
+        >>> X = pd.DataFrame({"hour": rng.uniform(0, 24, 800)})
+        >>> y = rng.normal(np.sin(X["hour"] / 4), 0.2 + 0.02 * X["hour"])
+        >>> model = sg.SuperLSS(
+        ...     sg.GaussianLS(), location=[sg.s("hour")], scale=[sg.s("hour")]
+        ... ).fit_reml(X, y)
+        >>> text = model.to_c(name="wind")
+        >>> "double wind_location(double hour)" in text, "double wind_scale(double hour)" in text
+        (True, True)
         """
-        raise NotImplementedError(
-            "SuperLSS.to_c() is not supported yet because a SuperLSS has a separate predictor for "
-            "each distribution parameter. Use export_rating_tables() to export per-parameter "
-            "tables, or fit the mean with SuperGLM.to_c()."
-        )
+        from superglm.export.lss_c_header import lss_c_text
+
+        return lss_c_text(self, within, name)
 
     def summary(
         self,

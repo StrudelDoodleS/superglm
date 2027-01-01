@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -86,10 +86,10 @@ class Names:
     identifier.
     """
 
-    def __init__(self, function: str) -> None:
+    def __init__(self, function: str, others: Iterable[str] = ()) -> None:
         self.function = function
         # Beside C's own words, the variables of the functions that take the user's names.
-        self.taken = {function, "eta", "sum", "no_answer"}
+        self.taken = {function, "eta", "sum", "no_answer", *others}
 
     def of(self, value: Any, before: str = "") -> str:
         """Return a unique safe identifier for ``value``, prefixed with ``before`` if given.
@@ -352,10 +352,20 @@ def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
         return [math.nan] if len(labels) == 1 else [_by_level(read, [one])[0] for one in labels]
 
 
+def _labels(spec: Any) -> list:
+    """NEON: The labels a fitted factor knows, a merged group's each on its own."""
+    grouping = getattr(spec, "_grouping", None)
+    levels = spec._ordered_levels if spec._term_kind == "ordered" else spec._levels
+    if grouping is None:
+        return list(levels)
+    fitted, group = set(map(str, levels)), grouping.original_to_group
+    return [label for label in grouping.all_original_levels if str(group[label]) in fitted]
+
+
 def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
     """Build a ``Part`` of per-level values for a categorical, ordered or random-effect term."""
     column, read = term["name"], _read_term(model, term)
-    labels = list(model.term_inference(column, with_se=False).levels)
+    labels = _labels(term["spec"])
     known = [(k, v) for k, v in zip(labels, _by_level(read, labels)) if not math.isnan(v)]
     other = _by_level(read, [_OTHER])[0]
     name = names.of(column)
@@ -399,15 +409,17 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 
 
-def parts_of(model: Any, function: str) -> Parts:
-    """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name."""
-    from superglm.export.rating_tables import _fit_used_offset
+def parts_of(model: Any, names: Names, offset: str) -> Parts:
+    """Extract ``Parts`` from a fitted ``SuperGLM``, refusing unsupported terms by name.
+
+    NEON: ``model`` may also be one parameter of a ``SuperLSS`` (``lss_c_header``). ``offset`` says
+    in the file where the offset comes from, and is empty for a fit without one.
+    """
     from superglm.model.base import _prediction_plan, prediction_centred_state
 
     intercept, _, rest = prediction_centred_state(model.result)
-    names, plan = Names(function), _prediction_plan(model)
+    plan = _prediction_plan(model)
     intercept += rest or 0.0
-    offset = _fit_used_offset(model)
     names.taken |= {"offset"} if offset else set()
     parts: list[Part] = []
     with unseen_routing_quiet():
@@ -437,6 +449,6 @@ def parts_of(model: Any, function: str) -> Parts:
             parts.append(_factor_part(model, term, inputs, abs(intercept)))
     if offset:
         given = inputs.pop(OFFSET, Input(OFFSET, "offset", ""))
-        about = "added to the linear predictor, as in predict(offset=)"
+        about = f"added to the linear predictor, {offset}"
         inputs[OFFSET] = replace(given, about=f"{about}; {given.about}" if given.about else about)
-    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), offset, names)
+    return Parts(tuple(inputs.values()), tuple(parts), float(intercept), bool(offset), names)
