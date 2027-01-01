@@ -137,7 +137,6 @@ class ColumnRepair:
     kept: NDArray
     recentred: tuple[RecentredColumns, ...]
     _retained: dict[GroupMatrix, NDArray | FactorRows] = field(default_factory=dict, init=False)
-    _retained_bytes: int = field(default=0, init=False)
 
     def _projection(self, gm, borrowed: Mapping) -> NDArray | FactorRows:
         """Borrow an existing projection or build one, keeping it only if it fits."""
@@ -146,9 +145,9 @@ class ColumnRepair:
         if gm in self._retained:
             return self._retained[gm]
         support = _project(gm)
-        if self._retained_bytes + support.nbytes <= _MAX_KEPT_PROJECTION_BYTES:
+        retained_bytes = sum(kept.nbytes for kept in self._retained.values())
+        if retained_bytes + support.nbytes <= _MAX_KEPT_PROJECTION_BYTES:
             self._retained[gm] = support
-            self._retained_bytes += support.nbytes
         return support
 
     def _product(self, gm, reader: _Reader, weighted: NDArray, borrowed: Mapping) -> NDArray:
