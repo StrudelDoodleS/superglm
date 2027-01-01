@@ -1202,6 +1202,7 @@ def test_a_count_hurdle_keeps_its_upper_tail_at_any_mean(size):
         np.testing.assert_allclose(family.cdf(0.0, theta), 1e-20)
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
 def test_a_count_hurdle_reads_its_parameters_from_a_list(base):
     """Pin that count-hurdle ``cdf``, ``quantile`` and ``draw`` accept list inputs on rare tails.
