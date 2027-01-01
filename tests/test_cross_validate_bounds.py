@@ -263,6 +263,16 @@ def test_what_cannot_be_read_is_refused_before_any_fold(rows, given, message, mo
         _cv(rows, model, **given)
 
 
+def test_a_family_of_several_responses_is_told_that_bounds_are_not_for_it(monkeypatch):
+    """NEON: Pin the words of ``fit`` for classes and shares, which have no single value to limit."""
+    law = sg.MultinomialLSS(("a", "b", "c"))
+    model = SuperLSS(law, **{law.parameters[0].name: [s("x", k=5)]})
+    X, y = pd.DataFrame({"x": np.linspace(0.0, 1.0, 60)}), np.tile(list("abc"), 20)
+    _never_fitted(monkeypatch)
+    with pytest.raises(LikelihoodWeightError, match="do not apply to vector responses"):
+        sg.cross_validate(model, X, y, cv=FOLDS, censored=True)
+
+
 @pytest.mark.parametrize("family", [GammaLS(), sg.NegativeBinomialLS()])
 def test_an_impossible_row_is_named_by_its_place_in_the_table(rows, family, monkeypatch):
     """NEON: A gamma amount of at most 0 and a count inside ``(1.1, 1.9]`` have no probability: the call

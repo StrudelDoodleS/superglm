@@ -1374,10 +1374,6 @@ def _fit_once(
     )
     original_offsets = _unvalidated_offset_shapes(offsets, original_n)
     declared_offsets = shape_fit_offsets(predictor_templates, frame) if offsets is None else None
-    if response_spec(family).shape and (truncation is not None or censored is not None):
-        raise UnsupportedLikelihoodContractError(
-            "scalar truncation and censoring bounds do not apply to vector responses"
-        )
     original_bounds = unvalidated_bound_arrays(truncation, censored, original_n)
     resolved_weights = resolve_likelihood_weights(
         sample_weight,

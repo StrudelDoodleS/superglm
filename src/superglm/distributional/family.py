@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 
 from superglm._row_arrays import row_array
 from superglm.distributional.observation import ResponseBounds, resolve_response_bounds
+from superglm.distributional.response import response_spec
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -80,6 +81,10 @@ def observed_rows(family, response: NDArray, arrays, positions: NDArray) -> Obse
     NEON: ``arrays`` are ``unvalidated_bound_arrays`` of all rows; ``response`` holds only the
     rows at ``positions``. Bounds that leave every one of them complete are no bounds.
     """
+    if arrays is not None and response_spec(family).shape:
+        raise UnsupportedLikelihoodContractError(
+            "scalar truncation and censoring bounds do not apply to vector responses"
+        )
     kept = None if arrays is None else tuple(each[positions] for each in arrays)
     bounds = resolve_response_bounds(response, kept, positions)
     reads_bounds = getattr(getattr(family, "capabilities", None), "censored_response", False)
