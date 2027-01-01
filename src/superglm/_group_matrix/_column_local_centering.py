@@ -205,27 +205,6 @@ def _observation_columns(gm, local: NDArray) -> NDArray:
     return values
 
 
-def _selected_support(
-    gm, local: NDArray, rows: int
-) -> tuple[NDArray, NDArray, NDArray | None] | None:
-    """Select the failing columns without expanding a categorical's full identity matrix."""
-    if isinstance(gm, CategoricalGroupMatrix):
-        values = np.zeros((rows, len(local)), dtype=np.float64)
-        values[local, np.arange(len(local))] = 1.0
-        return values, gm.codes, None
-
-    support = _compact_support(gm)
-    if support is None:
-        return None
-    values, codes, transform = support
-    operands = (values,) if transform is None else (values, transform)
-    if any(not _reads_as_float64(array.dtype) for array in operands):
-        return None
-    if transform is None:
-        return values[:, local], codes, None
-    return values, codes, np.asarray(transform[:, local], dtype=np.float64)
-
-
 def _anchor_centred_columns(
     gm, local: NDArray, W: NDArray, weighted_z: NDArray, sum_w: float
 ) -> _AnchoredColumns | None:
@@ -240,13 +219,21 @@ def _anchor_centred_columns(
         rows = len(W)
         values = _observation_columns(gm, local)
         codes, transform = np.arange(rows), None
-        mass, response = W, weighted_z
+    elif isinstance(gm, CategoricalGroupMatrix):
+        # Never the whole identity: its (K + 1, K) array can be far larger.
+        values = np.zeros((rows, len(local)), dtype=np.float64)
+        values[local, np.arange(len(local))] = 1.0
+        codes, transform = gm.codes, None
     else:
-        selected = _selected_support(gm, local, rows)
-        if selected is None:
+        values, codes, transform = _compact_support(gm)
+        operands = (values,) if transform is None else (values, transform)
+        if any(not _reads_as_float64(array.dtype) for array in operands):
             return None
-        values, codes, transform = selected
-        mass, response = _fused_bincount_2(_native(codes), _native(W), _native(weighted_z), rows)
+        if transform is None:
+            values = values[:, local]
+        else:
+            transform = np.asarray(transform[:, local], dtype=np.float64)
+    mass, response = _fused_bincount_2(_native(codes), _native(W), _native(weighted_z), rows)
     anchor = np.asarray(values[int(np.argmax(mass))], dtype=np.float64)
     step = max(1, _SUPPORT_CHUNK_BYTES // (8 * max(values.shape[1], 1)))
     shift = np.zeros(values.shape[1], dtype=np.float64)
