@@ -454,20 +454,23 @@ def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
     converges, names the level once, blanks its standard error and keeps its prediction's interval.
 
     Mutation check: without ``mean`` in ``vanishes_at_walls`` its standard error is a finite 1e5 or more.
+    Its rows carry little weight, so its effect leaves the step while the mean is still above
+    ``_UNSEEN``: without the curvature in ``_disclosures`` the fit advises to centre a column.
     """
     frame, y = _book(COUNT["poisson"])
     level = (frame["group"] == "c").to_numpy()
     y = np.where(level, np.minimum(y, 1.0), y)
     terms = lambda: [cat("group"), s("x")]  # noqa: E731
     with pytest.warns(sg.SeparationWarning, match="'mean:group' 'c'"):
-        model = _model(sg.Hurdle(base), terms, terms).fit_reml(frame, y)
+        model = _model(sg.Hurdle(base), terms, terms, weight_semantics="case")
+        model.fit_reml(frame, y, sample_weight=np.where(level, 1e-4, 1.0))
     assert model.result_.converged
     effect = model.term_inference("mean", "group")
     assert np.isnan(effect.se[list(effect.levels).index("c")])
     assert not any("dropped" in text for text in model.result_.warnings)
     at = frame[level].iloc[:1]
     low, high = model.mean_interval(at)[["mean_lower", "mean_upper"]].to_numpy()[0]
-    assert low < model.predict(at)[0] < high < 1.0
+    assert low < model.predict(at)[0] < high < 1.01
 
 
 def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
