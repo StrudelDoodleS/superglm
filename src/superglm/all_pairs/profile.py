@@ -109,10 +109,9 @@ def nearby_shrinkage(profile: Profile, start: float) -> float:
     return float(np.exp(low)) if side < 0.0 else np.inf
 
 
-def no_noise_left(profile: Profile, point: Point) -> bool:
-    """NEON: whether the search stopped at its lower end, or where the loss is rounding alone."""
-    lowest = 1.001 * _LOWEST * profile.largest
-    return point.shrinkage <= lowest or point.scale * point.freedom <= 1.001 * profile.least
+def at_lowest(profile: Profile, shrinkage: float) -> bool:
+    """Whether the search stopped at its lower end, above the shrinkage REML wants."""
+    return shrinkage <= 1.001 * _LOWEST * profile.largest
 
 
 def _range(profile: Profile) -> tuple[float, float]:

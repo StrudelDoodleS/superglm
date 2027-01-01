@@ -207,8 +207,10 @@ class DirectPairs:
             block = np.eye(named.size)[:, start : start + BLOCK]
             raw = contrasts.add_rows(weights, named.multiply(block), nothing)
             cross[:, start : start + BLOCK] = contrasts.contrast(raw)
-        values, self.vectors = eigh(outer, overwrite_a=True, check_finite=False, driver="evd")
-        self.values = np.maximum(values, 0.0)
+        values, vectors = eigh(outer, overwrite_a=True, check_finite=False, driver="evd")
+        # NEON: levels that never meet leave directions that ``Z'WZ`` holds only by rounding.
+        empty = np.searchsorted(values, len(values) * _EPS * values.max(initial=0.0), side="right")
+        self.values, self.vectors = values[empty:], vectors[:, empty:]
         self.named = cross.T @ self.vectors  # X'WZ
         self.right = self.vectors.T @ right
         self.named_right = named.gather((weights * response)[:, None])[:, 0]
@@ -231,12 +233,10 @@ class DirectPairs:
         """NEON: the shortest ``a`` with ``Z' a = pairs``: ``W Z (Z'WZ)^-1 pairs``, refined once.
 
         At the solution the residuals over the shrinkage are another, but so long at a small one
-        that their last digits outweigh ``pairs``. What ``Z'WZ`` holds only by rounding is left out.
+        that their last digits outweigh ``pairs``.
         """
-        floor = len(self.values) * _EPS * self.values.max(initial=0.0)
-        inverse = np.divide(1.0, self.values, where=self.values > floor, out=0.0 * self.values)
-        rows = self.weights * self.fitted(inverse * pairs)
-        return rows + self.weights * self.fitted(inverse * (pairs - self.gather(rows)))
+        rows = self.weights * self.fitted(pairs / self.values)
+        return rows + self.weights * self.fitted((pairs - self.gather(rows)) / self.values)
 
 
 @dataclass(frozen=True)

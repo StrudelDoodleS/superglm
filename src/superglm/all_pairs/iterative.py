@@ -105,7 +105,10 @@ def _shrinkage_error(point: Point) -> float:
     weights = np.zeros(int(on.sum()))
     weights[-1] = 1.0 / root[-1]
     scaled = point.information[np.ix_(on, on)] / root / root[:, None]
-    row = np.linalg.solve(scaled, weights) / root
+    values, vectors = np.linalg.eigh(scaled)
+    if values[0] <= len(values) * np.finfo(float).eps * values[-1]:
+        return np.nan  # NEON: another parameter does the same as the shrinkage
+    row = vectors @ (vectors.T @ weights / values) / root
     probes = len(point.probe_scores)
     return float(np.std(point.probe_scores[:, on] @ row, ddof=1) / np.sqrt(probes))
 

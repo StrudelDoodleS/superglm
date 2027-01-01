@@ -142,10 +142,12 @@ def result(
     if true is None:
         rows = np.zeros(len(data.response))
         named, fitted = point.named, data.named.multiply(point.named[:, None])[:, 0]
-        scale, error = point.scale, 0.0
+        noise, error = data.root * (data.response - fitted), 0.0
+        loss = float(noise @ noise + point.energy.sum())
     else:
         rows, named, fitted = true.rows, true.named, true.fitted
-        scale, error = true.loss / data.freedom, true.error
+        loss, error = true.loss, true.error
+    scale = loss / data.freedom if np.isfinite(point.scale) else np.nan
     unit, weight = data.response_unit, data.weight_unit
     return PairsFit(
         coefficients=unit * (named + data.shift),

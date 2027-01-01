@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.all_pairs.profile import Point, best_shrinkage, nearby_shrinkage, no_noise_left
+from superglm.all_pairs.profile import Point, at_lowest, best_shrinkage, nearby_shrinkage
 from superglm.all_pairs.regression import Data
 
 # Measured on three made-up tables (60 and 120 columns, 20,000 to 100,000 rows) with a smoothing value
@@ -70,7 +70,7 @@ class Climb:
         profile = problem.profile(lambdas)
         point, compared, taken = profile.at(best_shrinkage(profile)), True, 0
         while True:
-            if no_noise_left(profile, point):
+            if point.scale * point.freedom <= 1.001 * profile.least:
                 return point, False  # NEON: steps would only follow the loss's rounding
             move = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
@@ -85,7 +85,7 @@ class Climb:
                         point = other
                         continue
             if settled or taken == most:
-                return point, settled
+                return point, settled and not at_lowest(profile, point.shrinkage)
             profile = problem.profile(data.smoothing.clip(point.lambdas * np.exp(move[:-1])))
             trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
             self._stiffer = _stiffer(point, trial, self._stiffer)

@@ -1005,6 +1005,71 @@ def test_pairs_that_explain_nothing_have_no_uncertainty(ridge):
     np.testing.assert_allclose(fit.fitted, 0.5 * y if ridge else 0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("levels", [2, 50])
+def test_pairs_that_explain_everything_have_no_uncertainty(levels):
+    """With the response wholly the pair's, the scale does what the shrinkage does."""
+    codes = np.tile([[0, 0], [0, 1], [1, 0], [1, 1]], (16, 1))
+    y = (1.0 - 2.0 * codes[:, 0]) * (1.0 - 2.0 * codes[:, 1])
+    fit = fit_pairs(
+        DenseColumns(np.ones((64, 1))), [], PairKernel(pair_columns(codes, [levels] * 2)), y,
+        route="krylov", start=([], 16.0), max_rounds=0,
+    )  # fmt: skip
+    assert np.isnan(fit.log_shrinkage_error) and fit.solve_error < 1e-7
+    # One direction of weight 64 / 4 = 16, so it keeps half of its effect at this shrinkage.
+    np.testing.assert_allclose(fit.fitted, y / 2.0, atol=1e-7)
+    assert fit.scale == pytest.approx(32.0 / 63.0, rel=1e-7)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_a_pair_too_strong_for_the_search_leaves_the_named_terms_their_smoothing(route):
+    """The shrinkage stops at the lower end of its range; the ridge still goes to its maximum.
+
+    The two are orthogonal. With the pair as good as free, the ridge's effect ``b`` of squared
+    standard error ``v`` has its maximum at ``b (1 - v / b^2)``.
+    """
+    n = 4096
+    codes = (np.random.default_rng(3).permutation(n)[:, None] >> np.arange(2)) & 1
+    first, second = 1.0 - 2.0 * codes.T
+    y = 400.0 * first * second + 0.3 * first + np.random.default_rng(4).normal(size=n)
+    fit = fit_pairs(
+        DenseColumns(np.column_stack([np.ones(n), first])),
+        [Penalty(slice(1, 2), np.ones(1), 1)], PairKernel(pair_columns(codes, [2, 2])), y,
+        route=route,
+    )  # fmt: skip
+    effect = first @ y / n
+    assert not fit.converged
+    expected = effect * (1.0 - fit.scale / n / effect**2)
+    assert fit.coefficients[1] == pytest.approx(expected, abs=0.1 * np.sqrt(fit.scale / n))
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_the_scale_without_pairs_comes_from_the_rows(route):
+    """A ridge column with ten thousand times the noise: sums of squares keep few of its digits."""
+    rng = np.random.default_rng(4)
+    codes, x = rng.integers(0, 40, (1024, 2)), rng.normal(size=1024)
+    y = 1e4 * x + rng.normal(size=1024)
+    fit = fit_pairs(
+        DenseColumns(np.column_stack([np.ones(1024), x])), [Penalty(slice(1, 2), np.ones(1), 1)],
+        PairKernel(pair_columns(codes, [40, 40])), y, route=route,
+    )  # fmt: skip
+    assert np.isinf(fit.shrinkage)
+    x, y = x - x.mean(), y - y.mean()
+    slope = x @ y / (x @ x + fit.lambdas[0])
+    loss = np.sum((y - slope * x) ** 2) + fit.lambdas[0] * slope**2
+    assert fit.scale == pytest.approx(loss / 1023, rel=1e-6)
+
+
+def test_levels_that_never_meet_add_no_effective_coefficients():
+    """Four of twelve levels occur in each column: nine directions, each of weight 1024."""
+    codes = np.tile(np.stack(np.divmod(np.arange(16), 4), axis=1), (1024, 1))
+    y = np.random.default_rng(5).normal(size=len(codes)) + (codes[:, 0] == codes[:, 1])
+    fit = fit_pairs(
+        DenseColumns(np.ones((len(y), 1))), [], PairKernel(pair_columns(codes, [12, 12])), y,
+        route="direct", start=([], 1e-12), max_rounds=0,
+    )  # fmt: skip
+    assert fit.pairs_edf == pytest.approx(9.0, rel=1e-9)
+
+
 @pytest.mark.parametrize("shrinkage", [1e-3, 1e-7, 1e-12])
 def test_the_exact_route_keeps_its_digits_at_small_shrinkages(shrinkage):
     """Two balanced yes/no columns whose pair is one direction of weight ``n / 4``, in closed form.
