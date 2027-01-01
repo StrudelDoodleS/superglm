@@ -30,7 +30,13 @@ import pytest
 from scipy.optimize import minimize_scalar
 from scipy.special import expit, ndtr
 from scipy.stats import chi2, nbinom
-from sklearn.model_selection import KFold, RepeatedKFold, ShuffleSplit, TimeSeriesSplit
+from sklearn.model_selection import (
+    KFold,
+    PredefinedSplit,
+    RepeatedKFold,
+    ShuffleSplit,
+    TimeSeriesSplit,
+)
 
 from superglm import Constraint, FactorSmooth, RandomEffect, SuperGLM
 from superglm.diagnostics.convergence import ConvergenceWarning
@@ -528,6 +534,29 @@ def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
     assert rows["criterion_history"][-1] == pytest.approx(rows["criterion"], rel=1e-12)
 
 
+def test_trials_left_out_choose_the_same_written_as_one_row_or_two():
+    """Pin that excluded binomial trials drop out of the saturated-part stopping bar too.
+
+    Keeping excluded rows in ``saturated_part`` inflates the relative stopping bar when those
+    trials are split across rows, making the split fit stop early at a different smoothing.
+    """
+    rng, n, chosen = np.random.default_rng(0), 40, []
+    x = np.linspace(0, 1, n)
+    y = rng.binomial(100, 0.22 + 0.56 * x + 0.03 * np.sin(6 * x)) / 100
+    spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 8)[1:-1])}
+    for shares in ([0.5], [0.0, 1.0]):
+        far = np.full(len(shares), 5.0)
+        weights = np.r_[np.full(n, 100.0), 20_000 / len(shares) * np.ones(len(shares))]
+        labels = np.r_[np.arange(n) // 2, 0 * far + n]
+        model, table = model_of("binomial", spec, link="log"), pd.DataFrame({"x": np.r_[x, far]})
+        with pytest.warns(UserWarning, match="left rows"):
+            model.fit_ncv(table, np.r_[y, shares], sample_weight=weights, groups=labels)
+        report = model.ncv_diagnostics()
+        assert report["left_out_rows"] == list(range(n, n + len(shares)))
+        chosen.append(report["lambdas"]["x"])
+    assert chosen[1] == pytest.approx(chosen[0], rel=1e-5)
+
+
 def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
     """Pin single-row binomial logit NCV convergence when the reference level has no events.
 
@@ -541,6 +570,157 @@ def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
     with pytest.warns(SeparationWarning):
         model = model_of("binomial", spec).fit_ncv(pd.DataFrame({"x": x, "f": f}), y)
     assert model.ncv_diagnostics()["converged"]
+
+
+@pytest.mark.parametrize(
+    ("folds", "beside"),
+    [(None, ()), (12, ()), (12, ("c",)), (12, ("z", "copy of z")), (50, ())],
+)
+def test_a_reference_level_without_events_chooses_as_any_other_reference(folds, beside):
+    """Pin reference-level invariance when the reference level has no events.
+
+    Without retrying in the row factor's spectral coordinates, the formed Hessian loses
+    precision along the event-free reference direction (including beside constant or duplicated
+    columns), exhausting the kept-rows limit and leaving no finite criterion.
+    """
+    rng, n = np.random.default_rng(12), 600
+    x, f = rng.uniform(0, 1, n), rng.choice(list("abcd"), n, p=[0.24, 0.24, 0.24, 0.28])
+    y = np.where(f == "d", 0.0, rng.poisson(np.exp(1 + np.sin(6 * x))))
+    split = {} if folds is None else {"cv": KFold(folds, shuffle=True, random_state=1)}
+    z, reports = rng.normal(size=n), []
+    table = pd.DataFrame({"x": x, "f": f, "c": 1.0, "z": z, "copy of z": z})
+    for base in "da":
+        spec = {"x": Spline(kind="ps", k=10), "f": Categorical(base=base)}
+        spec |= {name: Numeric() for name in beside}
+        with pytest.warns(SeparationWarning):
+            model = model_of("poisson", spec).fit_ncv(table, y, **split)
+        reports.append(model.ncv_diagnostics())
+    empty, other = reports
+    assert empty["converged"] and empty["infeasible_reasons"] == {} and empty["heldout_available"]
+    assert empty["criterion"] == pytest.approx(other["criterion"], rel=1e-8)
+    assert empty["lambdas"]["x"] == pytest.approx(other["lambdas"]["x"], rel=1e-2)
+
+
+@pytest.mark.pins_behaviour
+def test_a_reference_level_of_little_weight_is_predicted_from_its_other_row():
+    """Pin that two tiny-weight rows of a non-separated reference level predict each other.
+
+    Treating a small-weight reference direction as separated zeroes its leave-out step and
+    returns the in-sample mean instead of the other row's response.
+    """
+    table = pd.DataFrame({"f": ["a", "b"] * 500 + ["c", "c"]})
+    y = np.r_[np.random.default_rng(42).normal(size=1000), 1.0, 3.0]
+    model = model_of("gaussian", {"f": Categorical(base="c")})
+    model.fit_ncv(table, y, sample_weight=np.r_[np.ones(1000), 1e-6, 1e-6])
+    assert model.ncv_heldout().heldout[-2:].tolist() == pytest.approx([3.0, 1.0], rel=1e-6)
+
+
+def mistyped(column, value, n=400, seed=0) -> pd.DataFrame:
+    """Counts along a curve in ``x``, with ``value`` typed into row 17's ``column``."""
+    rng = np.random.default_rng(seed)
+    table = pd.DataFrame({"x": rng.uniform(0, 1, n)})
+    table["y"] = rng.poisson(np.exp(np.sin(6 * table.x))).astype(float)
+    table.loc[17, "y"] = 2.0
+    table.loc[17, column] = value
+    return table
+
+
+def test_a_row_the_others_cannot_predict_is_left_out_of_the_criterion_and_named():
+    """Pin that a row predicted off scale at every start leaves the criterion and is disclosed.
+
+    Without excluding off-scale rows from the criterion on retry, every starting smoothing
+    clips on that row and the search ends unconverged with no finite criterion.
+    """
+    table = mistyped("x", 1000.0)
+    model = model_of("poisson", {"x": Spline(kind="ps", k=10, knot_strategy="quantile")})
+    with pytest.warns(UserWarning, match=r"left rows \[17\] \(counting from 0"):
+        model.fit_ncv(table[["x"]], table.y)
+    report, held = model.ncv_diagnostics(), model.ncv_heldout()
+    assert report["converged"] and report["left_out_rows"] == [17]
+    assert held.weight[17] == 0.0 and held.heldout_deviance[17] == 0.0
+    assert report["criterion"] == pytest.approx(held.heldout_deviance.sum(), rel=1e-12)
+    assert "left rows [17] (counting from 0" in " ".join(str(model.summary()).split())
+    grid = np.linspace(0.05, 0.95, 50)
+    curve = np.log(model.predict(pd.DataFrame({"x": grid})))
+    assert np.sqrt(np.mean((curve - np.sin(6 * grid)) ** 2)) < 0.25
+
+
+def test_the_order_of_the_folds_does_not_decide_which_rows_are_left_out():
+    """Pin that the rows left out and the criterion do not depend on fold order.
+
+    If the search stops at the first fold it cannot predict, only that fold's row is left out,
+    so numbering the same folds backwards changes the fit. Two columns are mistyped, not one,
+    because a single mistyped value never meets the trouble from some starts and the starting
+    smoothing differs by processor; with two, rows 17 and 18 are left out from every start.
+    """
+    table = mistyped("x", 1000.0, seed=1)
+    table["z"] = np.random.default_rng(101).uniform(0, 1, len(table))
+    table.loc[18, ["z", "y"]] = [1000.0, 2.0]
+    fold, reports = np.arange(len(table)) % 20, []
+    for labels in (fold, -fold):
+        curves = {name: Spline(kind="ps", k=10, knot_strategy="quantile") for name in "xz"}
+        model = SuperGLM(family="poisson", features=curves, selection_penalty=0)
+        with pytest.warns(UserWarning, match="left rows"):
+            model.fit_ncv(table[["x", "z"]], table.y, groups=labels)
+        reports.append(model.ncv_diagnostics())
+    forwards, backwards = reports
+    assert forwards["left_out_rows"] == backwards["left_out_rows"] == [17, 18]
+    assert forwards["criterion"] == pytest.approx(backwards["criterion"], rel=1e-6)
+
+
+def test_no_row_left_to_score_ends_without_a_criterion():
+    """Pin that excluding every scored row ends with ``no_finite_criterion`` and no left-out list.
+
+    Retrying with zero remaining scored weight produces a zero criterion and divides by zero
+    when computing ``criterion_mean`` at publication.
+    """
+    table = mistyped("x", 1000.0)
+    model = model_of("poisson", {"x": Spline(kind="ps", k=10, knot_strategy="quantile")})
+    split = PredefinedSplit(np.where(table.index == 17, 0, -1))
+    with pytest.warns(ConvergenceWarning):
+        report = model.fit_ncv(table[["x"]], table.y, cv=split).ncv_diagnostics()
+    assert report["termination_reason"] == "no_finite_criterion" and not report["left_out_rows"]
+
+
+@pytest.mark.parametrize(("value", "named"), [(1000.0, True), (2.0, False)])
+def test_a_row_that_makes_up_most_of_the_heldout_loss_is_named(value, named):
+    """Pin that a row exceeding half of the held-out loss is warned and omitted after revision.
+
+    Without tracking per-row shares across trials and gating the note on a live criterion, a
+    single extreme response can dominate smoothing silently or leave a stale note after revision.
+    """
+    table = mistyped("y", value)
+    curve = Spline(kind="ps", k=10, constraint=Constraint.postfit.increasing)
+    model = model_of("poisson", {"x": curve})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit_ncv(table[["x"]], table.y)
+    report, said = model.ncv_diagnostics(), "Row 17 (counting from 0) made up"
+    assert report["converged"] and report["left_out_rows"] == []
+    assert (report["largest_row"]["row"] == 17 and report["largest_row"]["share"] > 0.5) == named
+    assert (said in " ".join(messages(caught))) == named
+    assert (said in " ".join(str(model.summary()).split())) == named
+    model.apply_shape_postfit(table[["x"]])
+    assert said not in " ".join(str(model.summary()).split())
+
+
+@pytest.mark.parametrize(
+    "reason", ["no smoothing to choose", "no loss by row", "a loss by row in one fold"]
+)
+def test_no_row_is_named_where_none_steered_or_none_was_measured(reason):
+    """Pin silence when no smoothing is chosen or cached Gaussian folds hide per-row losses.
+
+    Reporting shares without an estimated smoothing parameter or when any fold uses cached
+    cross-products either emits a spurious warning or names the wrong row from partial losses.
+    """
+    table, folds = mistyped("y", 1000.0), np.arange(400) % 10
+    folds[0] = 10 if "one fold" in reason else 0
+    model = model_of("poisson", {}) if "smoothing" in reason else model_of(features={"x": Spline()})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report = model.fit_ncv(table[["x"]], table.y, groups=folds).ncv_diagnostics()
+    assert "made up" not in " ".join([*messages(caught), str(model.summary())])
+    assert (report["largest_row"] is None) == ("loss by row" in reason)
 
 
 def test_the_published_fit_runs_to_the_searchs_own_aim(monkeypatch):

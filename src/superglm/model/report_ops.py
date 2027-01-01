@@ -12,6 +12,7 @@ import scipy.linalg
 from superglm.diagnostics.convergence import (
     coefficient_nonconvergence_message,
     ncv_bound_message,
+    ncv_loss_message,
     search_nonconvergence_message,
     stop_report,
 )
@@ -562,6 +563,7 @@ def summary(
         model_info["convergence_note"] = convergence_note
     if fit_method.search_criterion(model) == "ncv":
         model_info["smoothing_bound_note"] = ncv_bound_message(model._reml_result)
+        model_info["heldout_loss_note"] = ncv_loss_message(model._reml_result)
     editor_meta = getattr(model, "_editor_edits", None)
     if getattr(model, "_editor_inference_stale", False):
         model_info["editor_inference_stale"] = True

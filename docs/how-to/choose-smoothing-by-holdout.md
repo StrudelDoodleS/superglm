@@ -724,15 +724,31 @@ diag["criterion_mean"]     # held-out deviance per unit of likelihood size
 diag["lambdas"]            # chosen smoothing parameter per penalty component
 diag["neighbourhoods"]     # form, count, min/median/max size, scored pairs
 diag["at_bound"]           # components sitting on the floor or ceiling of the search range
+diag["largest_row"]        # the row with the largest share of the held-out loss, and that share, or None
+diag["left_out_rows"]      # rows the others cannot predict, left out of the held-out loss
 ```
 
 `converged` is `True` only when **both** `search_converged` and
 `coefficients_converged` are `True`. A search or final coefficient fit that
 stops early still returns a fitted model and discloses the stop with a
 `ConvergenceWarning`; it is never silently treated as converged and never
-refused. `model.summary()` shows `Method: NCV` and repeats any non-convergence
-or bound note, while `model.reml_diagnostics()` answers with `enabled=False`
-and `criterion="ncv"` (no REML score) and points to `ncv_diagnostics()`.
+refused. `model.summary()` shows `Method: NCV` and repeats any non-convergence,
+bound or held-out loss note, while `model.reml_diagnostics()` answers with
+`enabled=False` and `criterion="ncv"` (no REML score) and points to
+`ncv_diagnostics()`.
+
+An extreme or mistyped value can dominate the held-out loss because the other
+rows cannot predict it reliably. When a single row accounts for more than half
+of the held-out loss at any feasible smoothing tried during the search,
+`fit_ncv` emits a `UserWarning` naming its 0-based position and share, and
+`model.summary()` repeats the note (`diag["largest_row"]`). Such a row is
+typically an extreme value in one of the numeric columns or the response:
+inspect it and, if the value is genuine, compare the fitted curve with a refit
+excluding that row. A row can still influence the smoothing below the 50%
+threshold, so check extreme covariate and response values regardless. When a
+Gaussian identity-link search scores any large group from cached
+cross-products without computing per-row losses, `diag["largest_row"]` is
+`None` and no single-row warning is emitted.
 
 ### Stop reasons (`termination_reason`)
 
@@ -818,6 +834,15 @@ reducing the log-rate error in 4 and raising it in 3 (mean error moving from
 - **Unknown key in `lambda2_init` (`UserWarning`)**: a name in `lambda2_init`
   matched no smoothing component or term and was ignored. Use the keys from
   `model.ncv_diagnostics()["lambdas"]` or term names.
+- **Rows left out of the held-out loss (`UserWarning`)**: when no starting
+  smoothing yielded a finite criterion because held-out predictions for some
+  rows lay outside the link's range, `fit_ncv` restarted without those rows in
+  the held-out loss while keeping them in every fit. Inspect the listed
+  0-based positions (`diag["left_out_rows"]`) for extreme or mistyped values.
+- **Single row dominating the held-out loss (`UserWarning`)**: one row made up
+  more than half of the held-out loss at a feasible smoothing tried during the
+  search (`diag["largest_row"]`), so that row may have determined the
+  smoothing. Check its values and compare a refit without it.
 
 ## Comparing the three fit methods
 
@@ -858,12 +883,20 @@ to obtain the leave-out predictor on $d(k)$ (Wood, 2024).
   subtracts when checking convergence so the stopping bar stays invariant.
 - Under links with a restricted domain (such as inverse, identity or square
   root) or extreme predictors whose mean or variance overflows, a leave-out
-  step can land off scale. That smoothing yields no finite criterion, the
-  search routes around it, and `ncv_diagnostics()["infeasible_reasons"]`
-  records the trial under `"clipped_prediction"`. For a binomial model with a
-  link other than logit, probit or cloglog, any row clipped against its
-  outcome (`y > 0` below `1e-7`, or `y < 1` above `1 - 1e-7`) is treated in
-  the same way.
+  step can land off scale; for a binomial model with a link other than logit,
+  probit or cloglog, any row clipped against its outcome (`y > 0` below
+  `1e-7`, or `y < 1` above `1 - 1e-7`) is treated in the same way. That trial
+  yields no finite criterion, the search avoids it, and
+  `ncv_diagnostics()["infeasible_reasons"]` records it under
+  `"clipped_prediction"`. If no starting smoothing yields a finite criterion
+  and at least one trial was clipped, the search collects every positive-weight
+  scored row predicted off scale at any candidate start across all
+  neighbourhoods (independently of fold order) and restarts with those rows
+  omitted from the held-out loss while keeping them in every fit. The
+  remaining rows choose the smoothing, `ncv_diagnostics()["left_out_rows"]`
+  lists the excluded positions, and `fit_ncv` warns; if no positive-weight row
+  remains to score, the search keeps its starting smoothing
+  (`"no_finite_criterion"`).
 - The criterion is the summed weighted deviance over all scored pairs, and its
   gradient in $\log \lambda_j$ is computed analytically via one adjoint solve
   per neighbourhood regardless of how many smoothing parameters the model has.

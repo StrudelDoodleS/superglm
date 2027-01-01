@@ -71,6 +71,20 @@ it is raised when it comes before any criterion has been found, and later it is 
 trial.  A trial the engine could not afford (more kept-rows fits than ``engine.KEPT_FITS``) or
 could not resolve at its smoothing is infeasible and never a refusal.
 
+**Rows the others cannot predict.**  When no tried start yields a finite criterion and at least
+one trial failed with ``"clipped_prediction"``, :func:`_off_scale` collects every positive-weight
+scored row whose held-out prediction lands off scale at any candidate start, scanning every
+neighbourhood so neighbourhood order has no effect.  The search then runs once more with those
+rows removed from the criterion (``scoring = 0``), fixed across every trial while still fitted in
+every inner solve.  A search that finds a finite criterion before the retry leaves no row out, as
+does a retry that would leave no positive-weight row to score, or a model with no estimated
+smoothing parameter.  Evaluation and work counts span both passes and exclude the scan in
+between.  Wood (2024, arXiv:2404.16490, section 4.1) instead replaces the loss with a quadratic
+expansion about the full fit; with one extreme covariate value, that row's squared step dominates
+the criterion and chooses the smoothing.  Discounting extreme held-out errors follows robust
+cross-validation (Leung, "Cross-validation in nonparametric regression with outliers", *Ann.
+Statist.* 33(5), 2005), here giving weight zero to predictions outside the link's range.
+
 **Fits at the limit of float64.**  An inner fit whose solve the solver ended as stagnated,
 short of its bar, stands for the mode (``engine.ModeFit.usable``): its trial is a point like
 any other, it warms the next fit, and the search goes on from it.  The search's stop is
@@ -218,6 +232,9 @@ class Descent:
     ``reasons`` counts the infeasible trials by reason, and ``beside`` holds an earlier end that a
     later search stops at when it enters the same valley (:meth:`joined`).  Each stored
     :class:`Point` holds the criterion minus ``saturated`` (:func:`saturated_part`).
+    ``largest`` holds ``(share, row)`` for the largest share of the held-out loss contributed by
+    a single row at any feasible trial (``(0.0, -1)`` when no per-row loss was formed), and
+    ``left_out`` holds the 0-based indices of rows excluded from the criterion.
     """
 
     criterion: Criterion
@@ -234,6 +251,8 @@ class Descent:
     infeasible: int = 0
     reasons: dict[TrialFailure, int] = field(default_factory=dict)
     work: WorkCounts = field(default_factory=WorkCounts)
+    largest: tuple[float, int] = (0.0, -1)
+    left_out: tuple[int, ...] = ()
     _seen: dict[bytes, Point | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -274,6 +293,7 @@ class Descent:
         )
         if not (evaluation.feasible and finite):
             return self._infeasible(_trial_failure(evaluation))
+        self.largest = max(self.largest, evaluation.largest)
         value = float(evaluation.value) - self.saturated
         return Point(rho, value, np.asarray(slopes, dtype=np.float64))
 
@@ -486,10 +506,8 @@ def search(
         max_iter=int(max_iter),
     )
     if not problem.names:
-        only = descent.at(np.zeros(0))
-        if only is not None:
-            descent.path.append(only)
-            descent.ends.append((only, "no_smoothing_parameters"))
+        descent.descend([np.zeros(0)])
+        descent.ends = [(only, "no_smoothing_parameters") for only, _ in descent.ends]
         return _outcome(problem, descent, np.zeros(0))
     declared = np.array(
         [_log_lambda(box, name, configured[name] or UNDECLARED_LAMBDA) for name in problem.names]
@@ -499,7 +517,6 @@ def search(
         for name, lam in (start or {}).items()
         if name in problem.names
     }
-    descent.saturated = saturated_part(problem, nb)
     provisional = solve_mode(problem, declared, work=descent.work)
     default = smoother = declared
     if provisional.usable:
@@ -508,26 +525,53 @@ def search(
     first = np.array(
         [asked.get(name, rho) for name, rho in zip(problem.names, default.tolist(), strict=True)]
     )
-    descent.descend(_distinct([first, default, declared]), trust_start)
-    if provisional.usable and not asked:
-        # Search again from the smoother start and keep whichever end scores lower.
-        descent.beside = descent.outcome()[0]
-        before = first, descent.steps, descent.path, descent.warm
-        first, descent.steps, descent.path = smoother, 0, []
-        descent.run(smoother)
-        if descent.outcome()[0] is descent.beside:
-            first, descent.steps, descent.path, descent.warm = before
-    return _outcome(problem, descent, first)
+    while True:
+        descent.saturated = saturated_part(problem, nb)
+        descent.descend(_distinct([first, default, declared]), trust_start)
+        if provisional.usable and not asked:
+            # Search again from the smoother start and keep whichever end scores lower.
+            descent.beside = descent.outcome()[0]
+            before = first, descent.steps, descent.path, descent.warm
+            first, descent.steps, descent.path = smoother, 0, []
+            descent.run(smoother)
+            if descent.outcome()[0] is descent.beside:
+                first, descent.steps, descent.path, descent.warm = before
+        off = ()
+        if not (descent.ends or descent.left_out) and "clipped_prediction" in descent.reasons:
+            off = _off_scale(problem, nb, _distinct([first, default, declared, smoother]), descent)
+        if not off:
+            return _outcome(problem, descent, first)
+        problem, descent.left_out, descent._seen = leave_out(problem, off), off, {}
+
+
+def leave_out(problem: NCVProblem, rows: Sequence[int]) -> NCVProblem:
+    """Return ``problem`` with ``rows`` (0-based) kept in fits and zeroed in ``scoring``."""
+    kept = ~np.isin(np.arange(problem.n), rows)
+    return replace(problem, scoring=problem.weights * kept)
+
+
+def _off_scale(problem: NCVProblem, nb: Neighbourhoods, starts: list, descent: Descent) -> tuple:
+    """Return sorted 0-based positive-weight scored rows off scale at any start, or ``()``.
+
+    Evaluates each start with ``scoring`` zeroed so every neighbourhood is predicted; returns
+    ``()`` if no positive-weight scored row would remain.
+    """
+    rows, unscored = nb.scored_rows(), leave_out(problem, range(problem.n))
+    found = [evaluate(unscored, nb, at, warm=descent.warm, gradient=False).heldout for at in starts]
+    off = [problem.loss.off_scale(at.predictor, problem.y[rows]) for at in found if at is not None]
+    clipped = rows[np.any(off, axis=0) & problem.active[rows]]
+    others = np.setdiff1d(rows[problem.active[rows]], clipped)
+    return tuple(np.unique(clipped).tolist()) if len(others) else ()
 
 
 def saturated_part(problem: NCVProblem, nb: Neighbourhoods) -> float:
     """Return the constant a binomial criterion gains from splitting identical rows into trials.
 
-    Active scored rows in the same neighbourhood that share every design column and offset
-    represent one aggregated binomial row and receive one held-out prediction.  Written as
-    separate rows, their summed deviance exceeds the aggregated deviance by twice the
-    difference in saturated log-likelihoods, a constant independent of the smoothing.  Removing
-    it prevents a relative stopping tolerance from firing early on expanded binary tables.
+    Positive-weight scored rows (``problem.scoring > 0``) in the same neighbourhood that share
+    every design column and offset represent one aggregated binomial row and receive one held-out
+    prediction.  Written as separate rows, their summed deviance exceeds the aggregated deviance
+    by twice the difference in saturated log-likelihoods, a constant independent of the smoothing.
+    Removing it keeps a relative stopping tolerance from firing early on expanded binary tables.
     Returns ``0.0`` for non-binomial families or when no scored rows within a neighbourhood
     coincide.
 
@@ -538,10 +582,10 @@ def saturated_part(problem: NCVProblem, nb: Neighbourhoods) -> float:
         return 0.0
     sizes = nb.sizes() if nb.score_ptr is None else np.diff(nb.score_ptr)
     rows, owner = nb.scored_rows(), np.repeat(np.arange(nb.m), sizes)
-    rows, owner = rows[problem.active[rows]], owner[problem.active[rows]]
+    rows, owner = rows[problem.scoring[rows] > 0.0], owner[problem.scoring[rows] > 0.0]
     mark = problem.dm.matvec(np.random.default_rng(0).normal(size=problem.dm.p)) + problem.offset
     _, like = np.unique(owner + 1j * mark[rows], return_inverse=True)
-    share, trials = problem.y[rows], problem.weights[rows]
+    share, trials = problem.y[rows], problem.scoring[rows]
     together = np.bincount(like, trials)
     yes = np.bincount(like, trials * share) / together
     return 2.0 * float(trials @ own_share_log_lik(share) - together @ own_share_log_lik(yes))
@@ -602,6 +646,8 @@ def _outcome(problem: NCVProblem, descent: Descent, first: NDArray[np.float64]) 
         reml_penalties=None,
         objective_history=[visited.value + descent.saturated for visited in descent.path],
         termination_reason=reason,
+        left_out=descent.left_out if descent.ends else (),
+        largest=descent.largest,
         lambda_box=descent.box,
         bound_pressure=() if point is None else order.pressure(problem.names),
         n_evaluations=descent.evaluations,

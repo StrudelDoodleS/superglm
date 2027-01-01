@@ -107,6 +107,12 @@ class NCVResult(REMLResult):
     """
 
     criterion: str = "ncv"
+    #: 0-based rows kept in every fit but excluded from the criterion after landing off scale
+    #: at a candidate start when no start gave a finite criterion; empty otherwise.
+    left_out: tuple[int, ...] = ()
+    #: ``(share, row)`` for the 0-based row with the largest share of the held-out loss at any
+    #: feasible trial, or ``(0.0, -1)`` when cached cross-products omitted per-row losses.
+    largest: tuple[float, int] = (0.0, -1)
     #: The criterion over the likelihood size of the scored rows.
     criterion_mean: float | None = None
     #: Criterion evaluations, the infeasible ones included.

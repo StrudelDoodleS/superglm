@@ -232,12 +232,27 @@ error shrinks quadratically with the neighbourhood's influence.
   a real row factor in :meth:`_Trial.kept_fit`, so that trial is marked infeasible
   (``"leave_out_rank"``).
 - Under a link with a bounded domain or an overflowing mean or variance, a leave-out step can
-  land off scale; the trial is then marked infeasible (``"clipped_prediction"``).  Wood
-  (section 4.1) instead replaces the row loss with its quadratic expansion about the full fit,
-  which defines a different criterion.
+  land off scale; the trial is then marked infeasible (``"clipped_prediction"``).
 - The negative binomial size and Tweedie power enter the deviance and are held fixed during
   the smoothing search (``model.ncv_ops``); Wood's appendix optimises such parameters jointly
   by replacing the deviance with the full log-likelihood.
+
+**A row the others cannot predict.**  ``NCVProblem.scoring`` holds the row weights used to score
+held-out predictions in :meth:`_Trial.score_pairs`: the fit's ``weights``, or zero for rows left
+out of the criterion.  A row with ``scoring == 0`` still enters every fit and is still removed
+with its neighbourhood (cached Gaussian cross-products score with ``weights``).
+
+**A level without an event.**  When a categorical level sits on the response boundary, its rows'
+scores and working curvatures approach zero.  If that level is the factor's reference, its
+indicator is a combination of the intercept and the other levels' columns, so column equilibration
+cannot isolate it: the formed Hessian loses precision along that direction, flagging every
+leave-out system formed from it for a kept-rows fit.  The row factor itself has the square root of
+the Hessian's condition number and resolves that direction just as another reference choice does.
+Accordingly, when ``NCVProblem.separated`` is set and a trial exceeds ``KEPT_FITS`` kept-rows
+fits, :func:`_evaluate` retries the trial once with ``by_rows=True``, decomposing the fit's own
+row factor in one pass over the design (:func:`_row_factor`).  Removed rows are projected into
+those coordinates before forming any leave-out Gram, and the already spent ``KEPT_FITS`` budget
+permits no further kept-rows fits on the retry; no assumption is made about the level's loss.
 
 **Gaussian cross-products.**  For a Gaussian identity model ``l'' = w`` and the centre do not
 move with ``rho``, so a form-and-factor neighbourhood's ``G_a = Z_a' W_a Z_a`` is formed once
@@ -307,6 +322,7 @@ from superglm.reml.observed_geometry import (
 )
 from superglm.reml.penalty_algebra import build_penalty_matrix
 from superglm.solvers.centered_system import (
+    grouped_augmented_factor,
     grouped_augmented_factor_rhs,
     grouped_weighted_factor,
     penalty_factor,
@@ -316,7 +332,7 @@ from superglm.solvers.clip_rows import ClipRows, note_held_against
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start, linear_predictor
 from superglm.solvers.pirls import PIRLSResult
-from superglm.solvers.rank import SHARED_RANK_POLICY, decompose_factor
+from superglm.solvers.rank import SHARED_RANK_POLICY, RankDecomposition, decompose_factor
 from superglm.types import GroupSlice, PenaltyComponent
 
 Route = Literal["woodbury", "factor"]
@@ -535,9 +551,12 @@ class NCVProblem:
     ``names`` are the estimated penalty components, in the order of ``rho``; ``blocks`` holds
     each one's columns and unit penalty matrix on them.  ``fixed_lambdas`` are the components
     held at a value, which every inner fit keeps.  ``mode_aim`` and ``mode_bar`` are the
-    certificate bars an inner fit runs to and is accepted at (:func:`two_level`).  ``cache``
-    is this problem's own: no constructor argument sets it, so a problem built or copied anew
-    starts with nothing held.
+    certificate bars an inner fit runs to and is accepted at (:func:`two_level`).  ``scoring``
+    holds the row weights used to score held-out predictions ("A row the others cannot predict").
+    ``separated`` marks a model with a recorded separated term, permitting :func:`_evaluate` to
+    retry a trial with ``by_rows=True``, which evaluates in the coordinates of the fit's own row
+    factor ("A level without an event").  ``cache`` is this problem's own: no constructor
+    argument sets it, so a problem built or copied anew starts with nothing held.
     """
 
     dm: DesignMatrix
@@ -558,6 +577,9 @@ class NCVProblem:
     mode_bar: float
     pirls_tol: float
     max_pirls_iter: int
+    scoring: NDArray[np.float64]
+    separated: bool = False
+    by_rows: bool = False
     cache: _GaussianCache = field(
         init=False, default_factory=_GaussianCache, compare=False, repr=False
     )
@@ -631,6 +653,7 @@ def build_problem(
         mode_bar=bar,
         pirls_tol=float(pirls_tol),
         max_pirls_iter=int(max_pirls_iter),
+        scoring=weights,
     )
 
 
@@ -880,7 +903,9 @@ class Evaluation:
     ``rho`` and ``heldout`` its pairs, each when asked for.  An infeasible trial has
     ``feasible`` False, its reason, a NaN value and no gradient or held-out pairs.  ``fit`` is
     the usable mode (:attr:`ModeFit.usable`), ``None`` without one: the state to start the
-    next solve from.
+    next solve from.  ``largest`` is ``(share, row)`` for the 0-based row with the largest share
+    of the held-out loss, or ``(0.0, -1)`` when any neighbourhood used cached cross-products
+    instead of per-row losses.
     """
 
     feasible: bool
@@ -890,6 +915,7 @@ class Evaluation:
     heldout: HeldOutPairs | None
     fit: ModeFit | None
     work: WorkCounts
+    largest: tuple[float, int] = (0.0, -1)
 
     @property
     def past_kept_fits(self) -> bool:
@@ -1002,33 +1028,56 @@ class _Identified:
         return full
 
 
-def _coordinates(fit: ModeFit) -> _Identified | None:
-    """The coordinates ``fit`` identified where its slope Hessian is rank deficient, else ``None``.
+def _coordinates(fit: ModeFit, rows: RankDecomposition | None = None) -> _Identified | None:
+    """Return ``fit``'s identified coordinates when rank deficient or ``rows`` is given, else None.
 
-    The solver's pseudo-inverse is zero outside the slopes it kept.  Where those number its
-    rank they are its representatives; where there are more it kept a basis, read with its
-    retained values from the decomposition the fit carries.
+    Zero columns of the solver's pseudo-inverse mark dropped slopes; when the remaining columns
+    match the fit's rank they serve as representative columns, otherwise the retained basis and
+    values come from the fit's decomposition.  When ``rows`` (the fit's row-factor decomposition)
+    is given, its basis is used at any rank provided its rank matches ``fit``'s.
     """
     width = len(fit.slope_inverse)
-    rank = fit.result.reml_hessian_rank
-    if rank is None or int(rank) == width + 1:
+    rank = int(fit.result.reml_hessian_rank or width + 1)
+    if rank == width + 1 and rows is None:
         return None
     kept = np.flatnonzero(np.any(fit.slope_inverse != 0.0, axis=0))
-    if len(kept) == int(rank) - 1:
+    if len(kept) == rank - 1 and rows is None:
         block = np.ix_(kept, kept)
         columns = np.concatenate(([0], kept + 1))
         return _Identified(columns, None, None, fit.slope_hessian[block], fit.slope_inverse[block])
-    retained = fit.result.reml_slope_decomposition
+    retained = rows or fit.result.reml_slope_decomposition
     slopes = None if retained is None else retained.solution_basis
     dual = None if retained is None else retained.estimable_functional_basis
     values = None if retained is None else retained.retained_values
-    if slopes is None or dual is None or values is None or slopes.shape[1] != int(rank) - 1:
+    if slopes is None or dual is None or values is None or slopes.shape[1] != rank - 1:
         raise _InfeasibleTrial("rank_deficient_fit")
-    basis = np.zeros((width + 1, int(rank)))
+    basis = np.zeros((width + 1, rank))
     basis[0, 0] = 1.0
     basis[1:, 1:] = slopes
     none = np.zeros(0, dtype=np.intp)
     return _Identified(none, basis, dual, np.diag(values), np.diag(1.0 / values))
+
+
+def _row_factor(problem: NCVProblem, fit: ModeFit, curvature: NDArray) -> RankDecomposition:
+    """Decompose ``fit``'s centred row-and-penalty factor via ``decompose_factor``.
+
+    Raises ``_InfeasibleTrial("leave_out_rank")`` if any active row has non-positive
+    ``curvature``, which cannot enter a real square-root factor.
+    """
+    if np.any(curvature[problem.active] <= 0.0):
+        raise _InfeasibleTrial("leave_out_rank")
+    penalty = _penalty(problem, fit.lambdas)
+    factor = grouped_augmented_factor(
+        problem.dm, curvature, penalty, center=fit.centre_hi, center_lo=fit.centre_lo
+    )
+    found = decompose_factor(factor)
+    dual = cast(NDArray[np.float64], found.estimable_functional_basis)
+    size = found.column_scale[:, None] ** 2
+    # Recover the spectral solution basis D^-1 V_r = D^-2 E matching retained_values;
+    # decompose_factor's solution_basis may pivot onto representative columns, and
+    # zero-scale columns (structural aliases) take zero weight.
+    basis = np.divide(dual, size, out=np.zeros_like(dual), where=size > 0.0)
+    return replace(found, solution_basis=basis)
 
 
 def _observed_mode(
@@ -1100,6 +1149,9 @@ def _evaluate(
         else:
             _neighbourhoods(trial, nb, route)
     except _InfeasibleTrial as stop:
+        if problem.separated and work.kept_fits > KEPT_FITS and not problem.by_rows:
+            again = replace(problem, by_rows=True)
+            return _evaluate(again, nb, fit, gradient, heldout, route, work)
         return Evaluation(False, stop.reason, float("nan"), None, None, fit, work)
     value = float(np.sum(trial.deviance)) + trial.cached_value
     slopes = None
@@ -1117,7 +1169,10 @@ def _evaluate(
             deviance=trial.deviance,
         )
     work.stagnated_fits += int(fit.stagnated)
-    return Evaluation(True, None, value, slopes, pairs, fit, work)
+    by_row, largest = np.bincount(nb.scored_rows(), trial.deviance), (0.0, -1)
+    if not trial.cached_value:  # Cached cross-products omit per-row losses.
+        largest = (float(by_row.max()) / (value or 1.0), int(by_row.argmax()))
+    return Evaluation(True, None, value, slopes, pairs, fit, work, largest)
 
 
 @dataclass
@@ -1173,7 +1228,8 @@ class _Trial:
             fit, score, curvature, third = _observed_mode(problem, fit, eta)
         else:
             score, curvature, third = problem.loss.derivatives(problem.y, problem.weights, eta)
-        coords = _coordinates(fit)
+        rows = _row_factor(problem, fit, curvature) if problem.by_rows else None
+        coords = _coordinates(fit, rows)
         scored = np.diff(nb.score_ptr) if nb.score_ptr is not None else nb.sizes()
         pair_ptr = np.concatenate(([0], np.cumsum(scored))).astype(np.intp)
         predictor = eta[nb.scored_rows()]
@@ -1242,10 +1298,15 @@ class _Trial:
 
     @cached_property
     def inverse_norm(self) -> float:
-        """``||(D H D)^-1||_1``, read from the solver's own inverse in the design's columns."""
+        """Return ``||(D H D)^-1||_1`` from the solver's inverse in the design's columns.
+
+        For a ``by_rows`` trial in the row factor's coordinates, returns its square root: the
+        factor's condition rather than the squared Gram's (Holodnak, Ipsen and Wentworth).
+        """
         fit = self.fit
         root = np.sqrt(np.maximum(np.diag(fit.slope_hessian), 0.0))
-        return float(np.max(root * (np.abs(fit.slope_inverse) @ root), initial=1.0))
+        norm = np.max(root * (np.abs(fit.slope_inverse) @ root), initial=1.0)
+        return float(np.sqrt(norm) if self.problem.by_rows else norm)
 
     @cached_property
     def factor(self) -> tuple[NDArray[np.float64], float] | None:
@@ -1330,7 +1391,7 @@ class _Trial:
 
     def within(self, moments: _Moments) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """``moments``' Gram and score over the removed rows, in the trial's coordinates."""
-        if self.coords is None:
+        if self.coords is None or self.problem.by_rows:
             return moments.gram, moments.score
         return self.coords.gram(moments.gram), self.coords.rows(moments.score)
 
@@ -1362,7 +1423,7 @@ class _Trial:
     ) -> NDArray[np.float64]:
         """Record the held-out results of ``pairs`` and return ``D'`` there."""
         mean, deviance, slope, usable = self.problem.loss.scored(
-            self.problem.y[rows], self.problem.weights[rows], predictor
+            self.problem.y[rows], self.problem.scoring[rows], predictor
         )
         if not usable:
             raise _InfeasibleTrial("clipped_prediction")
@@ -1372,13 +1433,15 @@ class _Trial:
         return slope
 
     def moments(self, rows: NDArray[np.intp], scored: NDArray[np.bool_] | None) -> _Moments:
-        """``rows``' cross-products at this fit; ``scored`` marks the scored ones.
+        """Return ``rows``' cross-products at this fit; ``scored`` marks the scored subset.
 
-        ``None`` for ``scored`` is every row, and the cross-products over the scored rows are
-        then those over ``rows``.  Through the rows' own compact design (:meth:`compact`), or
-        block by block.
+        ``scored=None`` scores every row in ``rows``.  Formed via :meth:`compact` or block by
+        block in the design's columns, except under ``by_rows=True``, where rows are projected
+        into the row factor's coordinates before forming the Gram so transforming ``G`` does not
+        cancel weak directions.
         """
-        design = self.compact(rows)
+        by_rows = self.problem.by_rows
+        design = None if by_rows else self.compact(rows)
         if design is not None:
             gram, score = design.gram(self.curvature[rows]), design.rmatvec(self.score[rows])
             if scored is None:
@@ -1387,14 +1450,14 @@ class _Trial:
             return _Moments(
                 gram, score, inside.gram(self.curvature[part]), inside.rmatvec(self.score[part])
             )
-        width = self.problem.width
+        width, read = (self.width, self.read) if by_rows else (self.problem.width, self.raw)
         gram, score = np.zeros((width, width)), np.zeros(width)
         scored_gram, scored_score = gram, score
         if scored is not None:
             scored_gram, scored_score = np.zeros((width, width)), np.zeros(width)
         for chunk in row_chunks(np.arange(len(rows), dtype=np.intp), width):
             members = rows[chunk]
-            block = self.raw(members)
+            block = read(members)
             weighted = self.curvature[members][:, None] * block
             gram += block.T @ weighted
             score += block.T @ self.score[members]
@@ -2073,7 +2136,7 @@ def _neighbourhoods(trial: _Trial, nb: Neighbourhoods, route: Route | None) -> N
         weighted = active.astype(np.intp)
     else:
         weighted = np.bincount(nb.owners()[active[nb.drop_rows]], minlength=nb.m)
-        if problem.loss.quadratic:
+        if problem.loss.quadratic and not problem.by_rows:
             problem.cache.attach(nb, trial.fit, trial.eta, weighted, problem.width)
             trial.cache = problem.cache
     size = np.minimum(nb.sizes(), width).astype(np.int64)

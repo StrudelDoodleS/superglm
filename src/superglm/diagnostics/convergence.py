@@ -764,6 +764,32 @@ def ncv_bound_message(result: Any) -> str | None:
     )
 
 
+def ncv_loss_message(result: Any) -> str | None:
+    """Return any held-out loss advisory for a ``fit_ncv`` result, or None.
+
+    Reports rows excluded from the criterion after landing off scale and any single row that
+    made up more than half of the held-out loss at a tried smoothing.  Returns None when no
+    smoothing was chosen (``objective is None``, including after post-fit revision, or
+    ``termination_reason == "no_smoothing_parameters"``).
+    """
+    if result.objective is None or result.termination_reason == "no_smoothing_parameters":
+        return None
+    (share, row), rows = result.largest, result.left_out
+    left_out = (
+        f"fit_ncv left rows {list(rows[:5])} (counting from 0; {len(rows)} in all) out of the "
+        "held-out loss that chose the smoothing because their held-out predictions lay outside "
+        "the link's range. Every fit still includes those rows, while the remaining rows chose "
+        "the smoothing. Check their values, and read model.ncv_diagnostics()['left_out_rows'] "
+        "for the full list."
+    )
+    one_row = (
+        f"Row {row} (counting from 0) made up {share:.0%} of the held-out loss at a smoothing "
+        "fit_ncv tried, so that one row may have determined the smoothing. Check its values, "
+        "compare a fit without it, and see model.ncv_diagnostics()['largest_row']."
+    )
+    return " ".join([left_out] * bool(rows) + [one_row] * (share > 0.5)) or None
+
+
 def warn_ncv_bounds(result: Any) -> str | None:
     """Emit ``ncv_bound_message`` as a ConvergenceWarning; return it."""
     message = ncv_bound_message(result)
