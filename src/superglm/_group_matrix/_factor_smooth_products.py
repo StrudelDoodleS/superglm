@@ -32,7 +32,7 @@ _MAX_PROJECTION_BYTES = 512 << 20
 
 
 def _projection_budget() -> int:
-    """Return one projection's byte budget: the lesser of the limit and a quarter of ``max_memory``."""
+    """Return the byte budget for one projected group, leaving headroom for sibling projections."""
     return min(_MAX_PROJECTION_BYTES, resolve_max_memory() // 4)
 
 
