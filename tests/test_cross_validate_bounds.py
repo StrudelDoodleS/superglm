@@ -11,7 +11,6 @@ from sklearn.model_selection import GroupKFold, KFold
 
 import superglm as sg
 from superglm import GammaLS, PoissonLS, SuperLSS, cat, cross_validate, s
-from superglm.distributional.solver import solver
 from superglm.distributional.weights import LikelihoodWeightError
 from superglm.editor.cv import BOUNDED_ROWS, check_cv_data
 from superglm.editor.evaluation import EvaluationDataset
@@ -367,24 +366,18 @@ def test_training_rows_that_fit_refuses_are_refused_before_the_first_fit(rows, m
     given = {"y": np.where(last, high, y), "censored": last, "error_score": np.nan}
     early = (np.arange(N - 50), np.arange(N - 50, N))
     fisher = _model(coefficient_curvature="fisher")
-    for model in (fisher, _model(cluster="day")):
-        result = _cv(rows, model, X=X.assign(day=np.arange(N) // 10), cv=_stored(early), **given)
+    day = X.assign(day=np.arange(N) // 10)
+    both = _stored(early, early[::-1])
+    for model, folds in ((fisher, _stored(early)), (_model(cluster="day"), both)):
+        result = _cv(rows, model, X=day, cv=folds, **given)
         assert result.fold_scores["converged"].all() and np.isfinite(result.pooled_scores["nll"])
 
     with pytest.raises(ValueError) as own:
         fisher.fit(X, given["y"], lambdas=LAMBDAS, censored=last)
     _never_fitted(monkeypatch)
     with pytest.raises(ValueError) as refused:
-        _cv(rows, fisher, cv=_stored(early, early[::-1]), **given)
+        _cv(rows, fisher, cv=both, **given)
     assert str(refused.value) == str(own.value)
-
-    def whole_rows_only(family, plan):
-        if not plan.observation.is_complete:
-            raise ValueError("the fit's own words")
-
-    monkeypatch.setattr(solver, "require_cluster_curvature", whole_rows_only)
-    with pytest.raises(ValueError, match="the fit's own words"):
-        _cv(rows, _model(cluster="group"), cv=_stored(early, early[::-1]), **given)
 
 
 def test_a_model_fitted_on_censored_rows_is_cross_validated_under_their_bounds(rows, censored):

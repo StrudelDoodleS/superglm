@@ -49,11 +49,16 @@ def row_factor(
 
     ``score`` has shape ``(n, K)`` and ``curvature`` holds each row's packed positive semidefinite
     ``W_i`` (``packed_pairs``). ``C`` has shape ``(n, K, K)`` indexed by
-    ``(row, parameter, pseudo-row)`` via ``row_cholesky``. A zero-curvature row gets ``C_i = 0``.
+    ``(row, parameter, pseudo-row)`` via ``row_cholesky``. A row with neither curvature nor score
+    gets ``C_i = 0``.
     """
     from superglm.distributional.solver.packing import row_cholesky
 
     size, factor, _ = row_cholesky(curvature)
+    # A zero-curvature row with a non-zero score (e.g. negative curvature projected to zero) takes
+    # the root-mean-square row scale so ``LEAST_PIVOT`` pivots carry its score.
+    cut = ~np.any(size > 0.0, axis=1) & np.any(score != 0.0, axis=1)
+    size[cut] = np.sqrt(np.mean(size**2, axis=0))
     residual = score / np.where(size > 0.0, size, 1.0)
     for m in range(score.shape[1]):
         residual[:, m] -= np.einsum("ij,ij->i", factor[:, m, :m], residual[:, :m])
@@ -224,11 +229,13 @@ class StackedRows(DesignMatrix):
         found += found[:, at] @ less
         if np.any(np.diag(whole) > _CENTRED_AFTER * np.diag(found)):
             found = sum((rows.T @ rows for rows in self.pieces()), np.zeros_like(whole))
-        # A constant column's curvature-weighted mean can differ from its value by rounding,
-        # leaving a centred norm within ``self.n * eps`` of the uncentred one. Left non-zero on an
-        # unpenalised column, ``_inverse`` scales it to unit diagonal, multiplying the intercept
-        # standard error by roughly ``1 / eps`` and leaving prediction standard errors as noise.
-        still = np.diag(found) <= (self.n * np.finfo(np.float64).eps) ** 2 * np.diag(whole)
+        # Zero out columns with no real centred information: a constant column's weighted mean is
+        # off by up to ``n * eps`` (leaving spurious curvature that inflates the intercept error),
+        # and a level whose rows carry zero curvature (``size <= 0``, e.g. positive amounts for an
+        # all-zero hurdle level) keeps only its non-zero centring shift from ``LEAST_PIVOT``, which
+        # otherwise biases the other levels' standard errors.
+        size, least = np.diag(whole), (self.n * np.finfo(np.float64).eps) ** 2
+        still = (size <= 0.0) | (np.diag(found) <= least * size)
         found[still], found[:, still] = 0.0, 0.0
         return 0.5 * (found + found.T)
 

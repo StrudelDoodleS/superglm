@@ -32,6 +32,7 @@ from numpy.typing import NDArray
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
+    expected_information_provider,
     plan_observation,
 )
 from superglm.distributional.layout import _LIMITED_ROLES, StackedLayout, labelled
@@ -46,7 +47,6 @@ from superglm.distributional.smoothing.loop import fit_distributional_efs
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import (
     cluster_curvature,
-    require_cluster_curvature,
     transform_natural_derivatives,
 )
 from superglm.distributional.solver.solver import (
@@ -86,8 +86,6 @@ _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgErr
 
 
 def refuse_unsupported(
-    family: DistributionalFamily,
-    plan: FamilyLikelihoodPlan,
     layout: StackedLayout,
     compiled: Sequence[CompiledPredictor],
     templates: Sequence[Predictor],
@@ -97,16 +95,8 @@ def refuse_unsupported(
 
     Inspects declared ``templates`` alongside compiled terms so post-fit shape rules are caught.
     """
-    require_cluster_curvature(family, plan)
-    for parameter, state, its, declared in zip(
-        family.parameters, layout.predictors, compiled, templates, strict=True
-    ):
+    for state, its, declared in zip(layout.predictors, compiled, templates, strict=True):
         specs: dict[Hashable, Any] = {**its.compiled.interaction_specs, **declared.features}
-        if parameter.role == "power" and state.design.p and not labelled(family):
-            raise ValueError(
-                f"cluster= supports only a constant {state.name!r} parameter. Drop its terms or "
-                "fit without cluster=."
-            )
         refuse_rules([f"{state.name}:{name}" for name in ruled_terms(state.groups, specs)])
         merge = "drop the term, or merge such levels"
         inside = inside_columns(state.design, state.groups, clusters, merge)[1:]
@@ -253,6 +243,16 @@ class LssRows:
         """Measure cluster noise and jackknife covariance across all parameters at ``near``."""
         mode = self.mode(near)
         its = list(self.predictors(_stacked(mode)))
+        if expected_information_provider(self.family, self._whole) is None:
+            # Set ``Mode.bread`` to ``A^+ (H + S)`` in centred coordinates, where ``H`` is
+            # ``mode``'s positive-semidefinite curvature and ``A`` is the fit's terminal
+            # penalised observed curvature (preserving its rank decision). Cluster leverage is
+            # measured in ``H + S``, while the first-order step is taken in ``A``.
+            data, penalty, _ = mode.dense()
+            # The inverse of ``turn``, which moves the intercepts only.
+            back = 2.0 * np.eye(self.layout.n_coefficients) - _stacked(mode).turn
+            own = near.solved.solve_terminal(back.T @ (data + penalty)[1:, 1:])
+            mode = replace(mode, bread=scipy.linalg.block_diag(0.0, back @ own))
         return Finished.measured(self, mode, clusters, its, near.lambdas, searched)
 
     def predictors(self, design: StackedRows) -> Iterator[LinkRows]:
@@ -341,18 +341,21 @@ def search_shared_noise(
 ) -> tuple[DistributionalEFSResult, Searched]:
     """Adjust REML result ``best`` to cluster-implied smoothing and return ``(result, Searched)``.
 
-    Curves on non-first parameters whose role lies in ``_LIMITED_ROLES`` (size, precision, shape,
-    tail or power, excluding any parameter named ``scale`` and multi-class/composition families)
-    are bounded below by their REML smoothing (``Start.limited``). If the terminal fit cannot be
-    closed, returns ``best`` marked unconverged with ``settled=False``.
+    Non-first parameters whose role lies in ``_LIMITED_ROLES`` (size, precision, shape, tail or
+    power, excluding any parameter named ``scale`` and multi-class or composition families), plus
+    zero-part parameters when expected information is unavailable, are bounded below by their REML
+    smoothing parameters (``Start.limited``) to stop curves diverging towards a flat boundary. If
+    the terminal fit cannot be closed, returns ``best`` marked unconverged with ``settled=False``.
     """
     if not best.terminal_fit.converged:
         return best, Searched(0, False)
     rows = LssRows(family, layout, compiled, y, plan, config, chunk_size, best.config.outer)
+    unknown = expected_information_provider(family, plan) is None
+    roles = _LIMITED_ROLES | ({"zero"} if unknown else set())
     limited = [
         state.name
         for parameter, state in zip(family.parameters[1:], layout.predictors[1:], strict=True)
-        if parameter.role in _LIMITED_ROLES and parameter.name != "scale" and not labelled(family)
+        if parameter.role in roles and parameter.name != "scale" and not labelled(family)
     ]
     start = Start(
         best.lambdas,

@@ -113,6 +113,7 @@ from superglm.distributional.separation import (
     warn_on_separated_prediction,
 )
 from superglm.distributional.shape_repair import repaired_model
+from superglm.distributional.shared_noise import second_maximum_note
 from superglm.distributional.surfaces import (
     DensityFan,
     Portfolio,
@@ -859,8 +860,10 @@ class SuperLSS:
             if identification_note is not None:
                 warn_caller(identification_note, SmoothingIdentificationWarning)
             shared = None if self._cluster is None else candidate.fit_state.shared_noise
-            if shared is not None and (said := shared.warning) is not None:
-                warn_caller(said)
+            if shared is not None:
+                law = candidate.family, candidate.fit_state.truncated_row_count
+                for said in filter(None, (shared.warning, second_maximum_note(*law))):
+                    warn_caller(said)
         return self
 
     @property

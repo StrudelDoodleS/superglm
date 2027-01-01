@@ -143,7 +143,12 @@ def _alone(system, parts, weights, j: int) -> tuple:
     size = np.where(size > 0.0, size, 1.0)[:, None]
     held = held / size / size.T
     held[np.diag_indices_from(held)] += _HELD
-    moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
+    try:
+        moves = -scipy.linalg.solve(held, across / size, assume_a="pos", check_finite=False) / size
+    except np.linalg.LinAlgError:
+        # Columns sharing a single informed direction (such as an all-zero hurdle level across
+        # mean and zero predictors) can leave a non-positive Cholesky pivot from rounding.
+        moves = -scipy.linalg.solve(held, across / size, assume_a="sym", check_finite=False) / size
     information = _symmetric(block + across.T @ moves)
     information *= np.trace(information) > _REPEATED * np.trace(block)
     right = target[own] + moves.T @ target[~own]

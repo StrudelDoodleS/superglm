@@ -291,6 +291,9 @@ _HELD_IN_A_ROUND = 1.0
 _NEAR = 1.0 / 32.0
 # Maximum linear-predictor change below which the final tilted refit is treated as unchanged.
 _SAME_PREDICTORS = 1e-5
+# Maximum outer held-column rounds when no smoothing parameter is estimated; caps searches whose
+# held columns cycle without settling.
+_MOST_ROUNDS = 100
 
 
 class _OuterMode(NamedTuple):
@@ -811,9 +814,10 @@ class _SmoothingSearch:
     def run(self) -> DistributionalEFSResult:
         """Search from the start fit until a phase returns the result."""
         if not self.estimated_names or not self.state.fit.converged:
-            while (result := self._unsearched_result()) is None:
-                pass
-            return result
+            for _ in range(_MOST_ROUNDS):
+                if (result := self._unsearched_result()) is not None:
+                    return result
+            return self._result(converged=False, reason="max_iterations")
         while True:
             compact_coefficient_history(
                 self.coefficient_fits,

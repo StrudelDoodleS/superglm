@@ -27,14 +27,18 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._utils import declared
 from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
+from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
+from superglm.distributional.families.gaussian import LowerBoundedLogLink
+from superglm.distributional.families.tweedie import BoundedPowerLink
 from superglm.distributional.family import ClassFamily, WallDisclosingFamily
-from superglm.distributional.fit_state import rows_at_walls
+from superglm.distributional.fit_state import HELD_AT_A_LIMIT, held_errors, rows_at_walls
 from superglm.distributional.inference import open_directions
+from superglm.distributional.layout import PredictorState, predictor_values
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import designs_of
 from superglm.distributional.shared_noise import shared_of
-from superglm.distributional.walls import LINK_TAIL, LOOSE_END
+from superglm.distributional.walls import LINK_TAIL, LOOSE_END, PRESSED_STEP
 from superglm.features.missing import blanks_pass, warn_blanks
 from superglm.inference.prediction_errors import (
     INTERCEPT,
@@ -56,7 +60,7 @@ from superglm.inference.undetermined import (
     unclaimed_directions,
     warn_of,
 )
-from superglm.links import LogLink
+from superglm.links import CloglogLink, LogitLink, LogLink, ProbitLink
 from superglm.solvers._structured.arrow import Matrix, kept, principal_block, row_forms
 from superglm.types import stack_group_constraints
 
@@ -190,7 +194,7 @@ def with_aliases(
     # Under binding shape rules, published covariance comes from the unconstrained fit, so
     # unidentifiable directions must come from that fit as well.
     duals, scale = fit.inference.rule_free_open or open_directions(fitted.layout, fit.solver_result)
-    found, limits = [], _at_a_limit(fitted) if robust else {}
+    found, limits = [], _at_a_limit(fitted) if robust or shared_of(fitted) is not None else {}
     for predictor in predictors:
         own, open_ones = predictor.state.coefficient_slice, [*limits.get(predictor.name, ())]
         if (exact := recorded_directions(predictor)) is not None:
@@ -204,29 +208,68 @@ def with_aliases(
     return found
 
 
+# Links onto a bounded range whose tails approach both ends exponentially or faster (powers,
+# probabilities, shares and shapes); parameters without an upper end are judged in ``informed``.
+_TWO_ENDS = (
+    LogitLink,
+    BoundedLogitLink,
+    BoundedPowerLink,
+    ProbitLink,
+    CloglogLink,
+    ZeroCloglogLink,
+)
+# Dimensionless links whose predictor carries no response units and approaches its bounds
+# exponentially or faster. Other links (identity, reciprocal, root) carry units of their own, so
+# a step or standard-error magnitude does not indicate a parameter limit.
+_ENDLESS = (LogLink, LowerBoundedLogLink, *_TWO_ENDS)
+
+
+def _near_an_end(state: PredictorState, coefficients: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Return a mask of rows whose fitted value lies within ``LINK_TAIL`` of either range end.
+
+    Returns all ``False`` for links outside ``_TWO_ENDS`` (links without two exponential ends).
+    """
+    if not isinstance(state.link, _TWO_ENDS):
+        return np.zeros(state.design.n, dtype=np.bool_)
+    eta = predictor_values(state, coefficients[state.coefficient_slice]) + state.offset
+    (low, high), value = (
+        np.sort(state.link.inverse(np.array([-40.0, 40.0]))),
+        state.link.inverse(eta),
+    )
+    return np.minimum(value - low, high - value) <= LINK_TAIL * (high - low)
+
+
 def _at_a_limit(fitted: Any) -> Mapping[str, tuple[Directions, ...]]:
-    """Return cached per-parameter directions identified only by rows recorded as pressed or clipped at a wall."""
+    """Return cached per-parameter directions identified only by rows at a parameter limit.
+
+    Marks rows pressed or clipped at a family-declared wall and, on ``_ENDLESS`` links, rows
+    where the terminal Newton step changes the predictor by at least ``PRESSED_STEP`` or, near
+    an end of a bounded range (``_near_an_end``), ``held_errors`` exceeds ``HELD_AT_A_LIMIT``.
+    """
     state, found = fitted.fit_state, {}
     if state.at_limit is None:
+        result, wall, ended = state.solver_result, state.result.wall, []
         # Include a wall-disclosing base family inside a Hurdle.
-        laws = [getattr(fitted.family, "base", None)]
-        if state.result.wall is not None and state.result.wall.side:
-            laws.append(fitted.family)
-        for law in laws:
-            if not isinstance(law, WallDisclosingFamily) or not (
-                at_walls := rows_at_walls(law, state.solver_result, state.layout)
+        laws = getattr(fitted.family, "base", None), fitted.family
+        for law in laws if wall is not None and wall.side else laws[:1]:
+            if isinstance(law, WallDisclosingFamily) and (
+                at_walls := rows_at_walls(law, result, state.layout)
             ):
-                continue
-            rows, pressed, clipped, _ = at_walls
-            if not np.any(pressed | clipped):
-                continue
-            for predictor in link_predictors(fitted):
-                own, bounded = predictor.state.coefficient_slice, rows.coefficients
-                if not bounded.start <= own.start < own.stop <= bounded.stop:
-                    continue
-                if null := _open_in(fitted, predictor, ~(pressed | clipped), True):
-                    way = Directions(predictor.moved(null[0]), *null, cause="limit")
-                    found[predictor.name] = (way,)
+                rows, pressed, clipped, _ = at_walls
+                ended.append((rows.coefficients, pressed | clipped))
+        step = result.solve_terminal(result.terminal_score)
+        for predictor in link_predictors(fitted):
+            its, own = predictor.state, predictor.state.coefficient_slice
+            at_end = np.zeros(its.design.n, dtype=np.bool_)
+            for bounded, rows in ended:
+                at_end |= rows & (bounded.start <= own.start < own.stop <= bounded.stop)
+            if isinstance(its.link, _ENDLESS):
+                at_end |= np.abs(predictor_values(its, step[own])) >= PRESSED_STEP
+                near = _near_an_end(its, result.coefficients)
+                at_end |= near & (held_errors(result, state.layout, its) > HELD_AT_A_LIMIT)
+            if np.any(at_end) and (null := _open_in(fitted, predictor, ~at_end, True)):
+                way = Directions(predictor.moved(null[0]), *null, cause="limit")
+                found[predictor.name] = (way,)
         object.__setattr__(state, "at_limit", found)
     return state.at_limit
 

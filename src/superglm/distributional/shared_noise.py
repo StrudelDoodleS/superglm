@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.distributional.family import family_label
+
 if TYPE_CHECKING:
     from superglm.distributional.prediction_design import DesignRows
     from superglm.model.shared_noise import SharedNoise
@@ -149,6 +151,29 @@ class OwnNoise:
     def unjudged(self, rows: DesignRows) -> NDArray[np.bool_]:
         """Flag rows in ``rows`` settled by a single cluster."""
         return self.shared.unjudged(self._rows(rows))
+
+
+def second_maximum_note(family: object, truncated: int) -> str | None:
+    """Return a warning when ``family``'s likelihood can have more than one maximum, or ``None``.
+
+    Clustered standard errors linearise each leave-one-cluster-out change around the full-fit
+    maximum. ``ZIT`` can trade extra zeros against the Tweedie zero mass, and truncated
+    ``TweedieLSS`` can trade unobserved zeros against its power; dropping one cluster can shift
+    the fit to a different maximum, which those errors do not capture.
+    """
+    law = family_label(family)
+    if law.startswith("ZIT"):
+        rows, which = "", "the dispersion and the power"
+    elif law == "TweedieLSS" and truncated:
+        rows, which = " on truncated rows", "every parameter"
+    else:
+        return None
+    return (
+        f"cluster=: the likelihood of {law}{rows} can have more than one maximum, so dropping one "
+        f"cluster can shift the fit to another. The standard errors of {which} do not account for "
+        "that and can be several times too small. To check, refit without a large cluster's rows "
+        "and compare the estimates."
+    )
 
 
 def shared_of(fitted: Any, covariance: Any = "fixed") -> JointNoise | None:
