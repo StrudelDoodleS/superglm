@@ -218,7 +218,7 @@ NEON: What else changes where amounts add up:
 - NEON: No effect is `0`, not `1`: the base level, `(any other level)` of a random effect, and a
   blank in an interaction.
 - NEON: An offset adds. With no `offset_source` the block is called `Offset` and not
-  `Offset Multiplier`. A declared source must be a multiple of the offset, or give one amount a level.
+  `Offset Multiplier`. The offset must be a multiple of a declared source, or one amount a level.
 - NEON: `band_max_error` is not read, because an amount has a unit: `band_se` alone limits
   `bin_strategy="exact"`.
 
