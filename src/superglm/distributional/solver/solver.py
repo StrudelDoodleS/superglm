@@ -470,10 +470,12 @@ class _OptimizationRun:
 
 
 def require_curvature(family, plan, requested, cluster=None) -> ExpectedInformationFamily | None:
-    """NEON: Return ``family`` if it gives expected curvature for ``plan``'s rows, else None.
+    """Return ``family`` as a Fisher-information provider for ``plan``, or ``None``.
 
-    NEON: Raises where a fit with ``coefficient_curvature=requested`` and ``cluster`` could not use
-    the curvature of these rows, which is how ``cross_validate`` asks before the first fit.
+    Validates ``cluster`` curvature when ``cluster`` is set and raises
+    ``ValueError`` if ``requested == "fisher"`` without complete-row expected
+    information, letting ``cross_validate`` check compatibility before the
+    first fold is fitted.
     """
     if cluster is not None:
         require_cluster_curvature(family, plan)

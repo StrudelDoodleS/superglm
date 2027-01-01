@@ -112,8 +112,9 @@ class CrossValidationResult:
         and the columns of ``X`` the model reads (``fingerprint_columns``),
         then the response, sample weights and offsets as little-endian
         float64, with unit weights standing in for
-        ``sample_weight=None`` and zeros for ``offset=None``. NEON: The bounds
-        of truncated or censored rows enter it too. Equal
+        ``sample_weight=None`` and zeros for ``offset=None``. When any
+        positive-weight row is truncated or censored, the effective truncation
+        and censoring bounds enter the digest too. Equal
         fingerprints mean the same rows in the same order, which is what lets
         a later consumer, such as the editor's Run CV, replay
         ``fold_indices`` on data it holds. The recipe reads values, never a
@@ -156,8 +157,9 @@ class CrossValidationResult:
         ``"fit_ncv"`` fold holds out the same groups and each ``"update"`` fold
         identifies which rows are new from their label order.
     bounded : bool
-        NEON: Whether ``truncation=`` or ``censored=`` left some row truncated or censored, so
-        that the folds were fitted and scored under those bounds.
+        Whether ``truncation`` or ``censored`` leaves at least one
+        positive-weight row truncated or censored, so each fold fits and
+        scores under those bounds.
 
     ``n_rows`` through ``ncv_groups`` are ``None`` on a result made before
     they were recorded; such a result without ``warm_start`` and
@@ -336,9 +338,9 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None, bound
     stand in for ``sample_weight=None`` and zeros for ``offset=None``, as every
     scorer reads them. Every variable-length part carries its length. Offsets
     by parameter (a SuperLSS's) follow as each parameter's name and values, in
-    name order, leaving out any that are all zero, as no offset is. NEON: The digest of
-    truncated or censored rows' bounds (``RowBounds``) comes last, so such rows never pass for
-    complete ones.
+    name order, leaving out any that are all zero, as no offset is. The digest
+    of effective truncation and censoring bounds (``RowBounds``) comes last, so
+    bounded rows never match complete ones.
     """
     frame = as_eager_frame(X)
     # Convert missing values in nullable columns to NaN, matching float64 columns.
@@ -746,7 +748,11 @@ class _GLMFolds:
     scorers = _BUILTIN_SCORERS
     pooled_parts = _POOLED_PARTS
     row_cost_label = "Deviance"
-    bounds_refusal = "NEON: A SuperGLM reads every row as complete; use a SuperLSS for such rows."
+    bounds_refusal = (
+        "cross_validate takes no truncation= or censored= for a SuperGLM: a SuperGLM reads every "
+        "row as complete. Use a SuperLSS for truncated or censored rows, or drop truncation= and "
+        "censored= if every row is complete."
+    )
     fold_fit_kwargs: Mapping[str, Any] = {}
 
     def __init__(self, model) -> None:
@@ -1101,9 +1107,10 @@ def cross_validate(
         evaluated on the whole spliced distribution, with ``sample_weight``
         read as whole-number counts.
         Callables must follow ``scorer(model, X, y, *, sample_weight, offset) -> float | dict``.
-        NEON: A callable is not given ``truncation`` or ``censored``. Keep a row's bounds as
-        columns of ``X`` that no term uses: the ``X`` it receives has all the columns, so it
-        can pass them on, as in ``model.scores(X, y, which=("log",), censored=X["capped"])``.
+        A callable receives neither ``truncation`` nor ``censored``. Keep
+        per-row bounds in extra columns of ``X`` that no term uses so the
+        callable can read them from its ``X`` slice, for example
+        ``model.scores(X, y, which=("log",), censored=X["capped"])["log"].mean()``.
     return_estimators : bool
         If True, keep the fitted model from each fold.
     return_oof : bool
@@ -1124,8 +1131,9 @@ def cross_validate(
     fit_kwargs : mapping, optional
         Extra keyword arguments for every fold's fit call, for example
         ``{"max_reml_iter": 100}``. ``sample_weight`` and ``offset`` come
-        from the split and cannot be set here. NEON: Nor can ``truncation`` and
-        ``censored``, which are arguments of their own.
+        from the split and cannot be set here. ``truncation`` and ``censored``
+        cannot be set here either; pass them as arguments to ``cross_validate``
+        so they are sliced per fold.
         Under ``fit_mode="fit_ncv"``, ``cv`` is the inner splitter every fold
         reuses, and neither ``groups`` (pass it to ``cross_validate``, which
         slices it) nor ``neighbours`` (its positions refer to the whole frame)
@@ -1146,25 +1154,32 @@ def cross_validate(
         can reach its iteration limit. That argument in ``fit_kwargs`` takes
         precedence for every fold.
     truncation : (lower, upper), optional
-        NEON: ``SuperLSS`` only. The bounds outside which a row could not have been
-        recorded, read as :meth:`SuperLSS.fit <superglm.SuperLSS.fit>` reads them:
-        each side ``None``, one number, or one number per row, by position. Each
-        fold is fitted on its training rows under their own bounds and scored on
-        its held-out rows under theirs. A ``SuperGLM`` or ``Splice`` is refused.
-    censored : bool, label, or array-like, optional
-        NEON: ``SuperLSS`` only. Which rows record only a limit, and on which side,
-        read as :meth:`SuperLSS.fit <superglm.SuperLSS.fit>` reads it and sliced as
-        ``truncation`` is. With rows that are truncated or censored, ``"nll"`` is the
-        default and the only built-in score: ``-log`` of the probability of what was
-        seen, over the same likelihood size as for complete rows. The others read
-        every recorded value as a complete outcome and are refused. Out-of-fold
-        predictions are still the mean of the whole law, as ``predict`` gives it.
-        Bounds that cut nothing off any row of positive weight are read as none:
-        ``truncation=(None, None)``, or ``(0, None)`` for a family of positive
-        amounts. Refused before the first fold is fitted: a wrong length, a missing
-        entry, a response outside its bounds, a row its family gives no probability,
-        a family that does not fit such rows, and a fold's training rows that
-        ``fit`` refuses because of their bounds.
+        ``SuperLSS`` only. Truncation window ``(lower, upper]`` outside which
+        each row could not have been recorded, read by position as in
+        :meth:`SuperLSS.fit <superglm.SuperLSS.fit>`: each side may be
+        ``None`` (open), a single number, or one number per row. Each fold is
+        fitted on its training rows under their bounds and scored on its
+        held-out rows under theirs. Refused for ``SuperGLM`` and ``Splice``.
+    censored : bool, str, or array-like, optional
+        ``SuperLSS`` only. Censoring flags per row (``True``/``"right"``,
+        ``"left"``, or ``False``/``"none"``), read by position as in
+        :meth:`SuperLSS.fit <superglm.SuperLSS.fit>` and sliced per fold with
+        ``truncation``. When any positive-weight row is truncated or censored,
+        ``"nll"`` is the default and the only built-in score: minus the log
+        density or probability of what was observed, divided by the same
+        likelihood size as for complete rows. The other built-in scores read a
+        recorded limit as an observed outcome and are refused. Out-of-fold
+        predictions describe the full, unbounded law via ``predict`` (the
+        conditional mean, or the median for ``BoxCoxTLSS``). Bounds that
+        exclude no mass on any positive-weight row count as absent — for
+        example ``truncation=(None, None)``, ``censored=False``,
+        ``truncation=(0, None)`` on a positive continuous family, or a lower
+        bound below 0 on counts or ``TweedieLSS`` — leaving all built-in
+        scores available. Malformed or mismatched bounds, responses outside
+        their truncation window, rows assigned zero probability by the family,
+        families that fit complete rows only, and folds whose training rows
+        ``fit`` refuses for their bounds are all refused before the first fold
+        is fitted. Refused for ``SuperGLM`` and ``Splice``.
 
     Returns
     -------
@@ -1322,10 +1337,10 @@ def cross_validate(
     # (fold, score) pairs whose score was refused: they read ``error_score`` and leave the means.
     refused_cells: set[tuple[int, str]] = set()
     splits = (walk or cv).split(X, y, groups)
-    if walk is None:  # NEON: A splitter may hand out the same arrays for every fold.
+    if walk is None:  # Copy each fold's indices: a splitter may reuse one buffer.
         splits = ((np.array(train), np.array(test)) for train, test in splits)
     if bounds is not None:
-        # NEON: What a fit would refuse for a fold's training rows is refused before the first fit.
+        # Materialise folds to refuse bounded training rows that fit() rejects before any fit.
         splits = list(splits)
         bounds.refuse_training_rows(model, splits)
     for fold_i, (train_idx, test_idx) in enumerate(splits):

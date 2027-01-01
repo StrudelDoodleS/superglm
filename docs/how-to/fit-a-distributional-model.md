@@ -1972,10 +1972,12 @@ row's is drawn at random beyond its bound, so a well-fitted model's PIT is
 uniform again. `scores` gives the log score of a bounded row; the CRPS scores
 are for complete rows and refuse bounded ones, so ask for
 `scores(..., which=("log",))`. `actual_expected` and `calibration`
-read every row as complete. NEON: `compare` takes the two arguments for two `SuperLSS` models and
-compares their log scores: `sg.compare(a, b, X, y, censored=loss > u)`. Each of these warns when
-the model was fitted with bounds and is called without them. NEON: `cross_validate` takes them
-too, and refuses a model fitted with bounds if it is given none: see
+read every row as complete. `compare` accepts `truncation=` and `censored=` for
+two `SuperLSS` models and compares their bounded log scores, as in
+`sg.compare(a, b, X, y, censored=...)`. Each of these warns when a model fitted
+with bounds is called without them. `cross_validate` accepts `truncation=` and
+`censored=` for `SuperLSS` too, and refuses a model fitted with bounds unless
+bounds are supplied (pass `truncation=(None, None)` for complete rows); see
 [Cross-validate censored or truncated rows](check-a-distributional-fit.md#cross-validate-censored-or-truncated-rows).
 
 `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fifteen
@@ -3015,8 +3017,9 @@ order you are likely to meet them.
   Optional higher derivatives and diagnostics have narrower capabilities than
   the core likelihood.
 - **Bounded rows have no CRPS.** The log score covers truncated and censored
-  rows; the CRPS scores, `actual_expected` and `calibration` do not. NEON: `scores`, `compare` and
-  `cross_validate` give it when passed `truncation=` and `censored=`.
+  rows; the CRPS scores, `actual_expected` and `calibration` do not. Pass
+  `truncation=` and `censored=` to `scores`, `compare` or `cross_validate` to
+  compute the bounded log score.
 - **Negative binomial's size cannot run to an exact Poisson face automatically**;
   use `PoissonLS` when you want a Poisson model in `SuperLSS`.
 - **Zero-inflated and hurdle families (`ZIP`, `ZINB`, `ZIT`, `Hurdle`)** accept complete

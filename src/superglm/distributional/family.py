@@ -76,10 +76,13 @@ def bounded_observation(bounds: ResponseBounds | None) -> ObservationContract:
 
 
 def observed_rows(family, response: NDArray, arrays, positions: NDArray) -> ObservationContract:
-    """NEON: Return how the rows at ``positions`` were observed, or refuse bounds ``family`` cannot fit.
+    """Resolve the observation contract for rows at ``positions``, refusing unsupported bounds.
 
-    NEON: ``arrays`` are ``unvalidated_bound_arrays`` of all rows; ``response`` holds only the
-    rows at ``positions``. Bounds that leave every one of them complete are no bounds.
+    ``arrays`` comes from :func:`unvalidated_bound_arrays` over the full input
+    table, while ``response`` holds only the rows at ``positions``. Vector
+    families refuse any non-``None`` ``arrays``; scalar families without
+    truncation/censoring support accept open, uncensored entries as
+    ``COMPLETE_OBSERVATION`` and refuse any remaining bounds.
     """
     if arrays is not None and response_spec(family).shape:
         raise UnsupportedLikelihoodContractError(

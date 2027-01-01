@@ -316,7 +316,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | `compare` and `refit_undo` | statsmodels | 1e-10 | `test_evaluation_compare.py` | PR |
 | Residual plots, tail checks, scores (CRPS) | own reference | SciPy and mpmath | `test_stats_bands.py`, `test_tail_checks.py`, `test_lss_scores.py` | PR |
 | Lift, Lorenz curve and Gini; `cross_validate` scores of complete rows | none | | | |
-| NEON: `cross_validate` of censored or truncated rows | own reference | Held-out `"nll"` of a gamma model with frequency weights and an offset, right-censored, left-censored, truncated and both, against SciPy's density and probabilities at each fold's parameters: 1e-9 | `test_cross_validate_bounds.py` | PR |
+| `cross_validate` of truncated or censored rows | own reference | Held-out `"nll"` of a gamma model with frequency weights and an offset (right-censored, left-censored, truncated and both) against SciPy's density and probabilities at each fold's parameters: `1e-9` | `test_cross_validate_bounds.py` | PR |
 | `term_importance`, `term_drop_diagnostics` | none | | | |
 | Ranking of interactions (`screen_interactions`) | none | | | |
 

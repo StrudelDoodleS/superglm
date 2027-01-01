@@ -124,8 +124,9 @@ class SpliceFolds(LSSFolds):
     fold_fit_kwargs: Mapping[str, Any] = MappingProxyType({})
     rows_by_label = True
     bounds_refusal = (
-        "NEON: cross_validate takes no truncation= or censored= for a Splice. Splice.fit takes "
-        "censored=: score a held-out split with splice.scores(X, y, which=('log',), censored=...)."
+        "cross_validate takes no truncation= or censored= for a Splice: its folds fit and score "
+        "complete rows only. Fit censored rows with splice.fit_reml(..., censored=...) and score "
+        "a held-out split with splice.scores(X, y, which=('log',), censored=...)."
     )
     offset_refusal = (
         "cross_validate takes no offset= for a Splice. Declare offsets on the splice with "

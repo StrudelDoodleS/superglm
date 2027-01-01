@@ -721,10 +721,10 @@ candidate thresholds, run one `cross_validate` per threshold on the same folds.
 
 ### Cross-validate censored or truncated rows
 
-NEON: `cross_validate` takes `truncation=` and `censored=` for a `SuperLSS`, as `fit` reads them.
-Each fold is fitted on its training rows under their own bounds and scored on its held-out rows
-under theirs. Here 1,500 parts are watched until they fail or the watching stops, and about two
-fifths of them are still running when last seen:
+For a `SuperLSS`, `cross_validate` accepts `truncation=` and `censored=` in the same forms as
+`SuperLSS.fit`: each fold fits on its training rows under their truncation and censoring bounds
+and scores its held-out rows under theirs. In the example below, 1,500 parts are observed until
+they fail or monitoring stops, and about two-fifths are still running at the end of observation:
 
 ```python
 import numpy as np
@@ -752,36 +752,44 @@ LogNormalLS 2.5131
 GammaLS 2.5179
 ```
 
-NEON: The log-normal, which made the data, has the lower held-out score. Without `censored=` every
-last day seen is read as a failure, and the gamma scores better (3.7031 against 3.7116).
+`LogNormalLS`, which generated the data, achieves the lower held-out negative log-likelihood.
+Without `censored=`, every censored end-of-monitoring time is treated as a failure, and `GammaLS`
+scores lower instead (`3.7031` against `3.7116`).
 
-NEON:
+- **The score:** `"nll"` is the default and the only built-in score when any positive-weight row
+  carries effective bounds. A complete row scores minus the log of its density or probability
+  mass, a censored row minus the log probability of its censored interval, and a truncated row
+  adds the log probability of its truncation window. Fold totals are pooled in the same units as
+  for complete rows.
+- **Why other built-in scores are refused:** `"crps"`, `"gini"` and `"actual_expected"` treat a
+  recorded limit as an observed outcome, so the data-generating model need not score best. Common
+  adaptations of CRPS and ranking measures to censored data can also favour a wrong model (Rindt
+  et al. 2022).
+- **What the score assumes:** each row's censoring or truncation limit tells nothing about the
+  outcome beyond the covariates (Diks, Panchenko and van Dijk 2011; Rindt et al. 2022). Nothing
+  beyond the largest censoring limit is tested, so two models that differ only in that upper
+  region receive the same score.
+- **Compare on matched folds:** compare candidate models only on the same rows, bounds and folds.
+- **Custom scorers:** a callable in `scoring=` does not receive `truncation` or `censored`. Keep
+  per-row bounds in extra columns of `X` that no model term uses so the callable can read them
+  from its `X` slice, such as `X["running"]`.
+- **Out-of-fold predictions:** `oof_predictions` comes from `predict` on the full, unbounded law
+  (the conditional mean, or the median for `BoxCoxTLSS`), not the distribution restricted to the
+  observed window.
+- **Ineffective bounds:** bounds that exclude no probability mass on any positive-weight row
+  count as absent and leave all built-in scores available — for example `truncation=(None, None)`,
+  `censored=False`, `truncation=(0, None)` on a positive continuous family, or a lower bound below
+  `0` on counts and `TweedieLSS`. On counts and `TweedieLSS`, `truncation=(0, None)` excludes the
+  zero point mass and therefore remains an active bound.
+- **Preflight refusals:** malformed or wrong-length bounds, responses outside their truncation
+  window, rows assigned zero probability by the family (such as a positive continuous outcome
+  left-censored at `0`, named by its input row position), families that fit complete rows only,
+  and folds whose training rows `fit` refuses for their bounds are all refused before the first
+  fold is fitted.
 
-- **The score:** `"nll"` is the default and the only built-in score for such rows. A complete row
-  scores minus the log of its density, a censored row minus the log of the probability beyond its
-  limit, and a truncated row has the log of its window's probability added. The units are those of
-  complete rows.
-- **Why not the others:** the CRPS, the Gini and actual over expected read a limit as the outcome
-  itself, so the right model need not score best, and they are refused. The CRPS usually adapted to
-  censored data, and the usual measures of ranking on it, can prefer a wrong model too (Rindt et
-  al. 2022).
-- **What the score assumes:** a row's limit tells nothing about its outcome beyond what the
-  columns tell. Nothing past the largest limit is tested, so two models that differ only there
-  score the same.
-- **The same rows for both models:** compare two models only on the same rows, bounds and folds.
-- **Your own score:** a callable in `scoring=` is not given the bounds. Keep them as columns of `X`
-  that no term uses, and the callable finds its rows' own: `X["running"]`.
-- **Out-of-fold predictions** are the mean of the whole law, as `predict` gives it, not of the part
-  that was seen.
-- NEON: **Bounds that cut nothing off** are read as none, and every score is available:
-  `truncation=(None, None)`, or `truncation=(0, None)` for a family of positive amounts. For counts
-  and a Tweedie, `(0, None)` leaves out the zeros, so it is a bound.
-- NEON: **Refused before the first fold is fitted:** a row its family gives no probability, such as an
-  amount censored from below at 0, named by its place in the table, and training rows whose bounds
-  the model's `fit` refuses.
-
-NEON: A `SuperGLM` and a `Splice` take no bounds here. For a `Splice`, score a held-out split with
-`splice.scores(X, y, which=("log",), censored=...)`.
+`SuperGLM` and `Splice` do not accept `truncation=` or `censored=` in `cross_validate`. For a
+`Splice`, fit censored rows with `splice.fit_reml(..., censored=...)` and score a held-out split
+with `splice.scores(X, y, which=("log",), censored=...)`.
 
 The continuous ranked probability score is available in closed form for the
 Gaussian, Student-t, gamma, log-normal, generalized gamma, GB2 (where the upper
@@ -945,8 +953,9 @@ continuous families, a truncated row's PIT is read inside its window and a censo
 row's is drawn at random beyond its bound, so the PIT of a well-fitted model is
 uniform. Without them every row reads as complete and the PIT is not uniform
 even for the right family; each method warns when that happens. For bounded
-rows `scores` gives the log score only, so ask for `which=("log",)`. NEON: To choose between two
-such models on held-out rows, [cross-validate them](#cross-validate-censored-or-truncated-rows).
+rows `scores` gives the log score only, so ask for `which=("log",)`. To choose between models on
+held-out bounded rows, pass `truncation=` and `censored=` to `cross_validate` (see
+[Cross-validate censored or truncated rows](#cross-validate-censored-or-truncated-rows)).
 
 The same endpoint convention applies to fitting and scoring:
 `lower < Y <= upper`, right-censored `Y > c`, left-censored `Y <= c`. In
@@ -1014,7 +1023,7 @@ mass cannot be certified below its numerical tolerance.
 | Is a term flat? | Wald test on a rank-truncated pseudo-inverse, rank tied to the EDF | Wood (2013), *Biometrika* 100(1) |
 | Do `"fs"` curves by level have any effect? | Restricted likelihood ratio with a simulated null distribution | Crainiceanu and Ruppert (2004), *JRSS-B* 66(1); Greven, Crainiceanu, Küchenhoff and Peters (2008), *JCGS* 17(4) |
 | Which model is better? | Log score; CRPS with closed forms per family; CRPS as the quantile-score integral | Gneiting and Raftery (2007), *JASA* 102; Jordan, Krüger and Lerch (2019), *JSS* 90(12); Laio and Tamea (2007), *HESS* 11 |
-| NEON: Which model is better on censored or truncated rows? | Log score of what was seen | Diks, Panchenko and van Dijk (2011), *J. Econometrics* 163(2); Rindt et al. (2022), *AISTATS* |
+| Which model is better on truncated or censored rows? | Log score of the observed event (density or interval probability inside the truncation window) | Diks, Panchenko and van Dijk (2011), *J. Econometrics* 163(2); Rindt et al. (2022), *AISTATS* |
 | Which model is better *in the tail*? | Threshold-weighted CRPS | Gneiting and Ranjan (2011), *JBES* 29(3) |
 | Where does one model win? | Murphy diagram of elementary scores | Ehm, Gneiting, Jordan and Krüger (2016), *JRSS-B* 78(3) |
 | Is an exceedance forecast reliable? | CORP reliability diagram with consistency bands | Dimitriadis, Gneiting and Jordan (2021), *PNAS* 118(8) |

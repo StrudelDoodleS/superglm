@@ -142,7 +142,7 @@ def _cv(rows, model=None, **given):
 
 @pytest.fixture(scope="module")
 def censored(rows):
-    """NEON: The folds of the right-censored rows, fitted once for the tests that compare with them."""
+    """Cross-validated right-censored gamma folds shared by comparison tests."""
     return _cv(rows, censored=rows[1] > rows[4])
 
 
@@ -152,14 +152,13 @@ def _never_fitted(monkeypatch):
 
 
 def _stored(*folds):
-    """NEON: A splitter of the ``(train, test)`` rows given."""
+    """Return a splitter yielding the given ``(train, test)`` index pairs."""
     return type("Stored", (), {"split": lambda self, *a: iter(folds)})()
 
 
 def test_bounds_that_cut_nothing_off_change_nothing(rows):
-    """NEON: Open bounds are no bounds, so every built-in score and the fingerprint are those of complete
-    rows to the last bit. So are a window from zero, where a gamma has no mass, and a limit flagged
-    only on rows of weight zero."""
+    """Pin that open bounds, a zero lower bound on gamma, and flags on zero-weight rows match
+    complete rows to the last bit, preventing lost built-in scores or altered fingerprints."""
     _X, y, *_ = rows
     counts = np.ones(N)
     counts[:40] = 0.0
@@ -181,8 +180,8 @@ def test_bounds_that_cut_nothing_off_change_nothing(rows):
 
 @pytest.mark.parametrize("family", [sg.NegativeBinomialLS(), sg.TweedieLSS()])
 def test_a_window_from_zero_binds_a_family_with_a_mass_at_zero(rows, family):
-    """NEON: ``(0, None)`` leaves the zeros of counts and of a Tweedie out, so it is a bound there, and
-    ``(-1, None)`` is none, to the last bit."""
+    """Pin that ``(0, None)`` binds families with a point mass at zero while ``(-1, None)`` does
+    not, so zero-excluded counts are not scored as complete and redundant limits stay inactive."""
     model, y = SuperLSS(family, mean=[]), np.ceil(rows[1])
     plain = _cv(rows, model, y=y, fit_kwargs={})
     below = _cv(rows, model, y=y, fit_kwargs={}, truncation=(-1.0, None))
@@ -194,9 +193,8 @@ def test_a_window_from_zero_binds_a_family_with_a_mass_at_zero(rows, family):
 
 
 def test_bounds_are_read_by_position_whatever_holds_them(rows):
-    """NEON: Bounds are read by position, as ``fit`` reads them: a Series with another index, a Polars
-    column, a list with labels and one value for all rows each give what arrays give, to the last
-    bit."""
+    """Pin positional reading for reindexed pandas Series, Polars Series, label lists and scalars
+    against NumPy arrays, preventing row misalignment or type-dependent fold scores."""
     _X, y, _shift, _low, high, _counts = rows
     capped, back = y > high, np.arange(N)[::-1]
     top = np.where(capped, np.inf, high + 1.0)  # a window no row's amount lies outside
@@ -238,7 +236,10 @@ def test_each_row_keeps_its_own_bounds_whatever_draws_the_folds(rows, cv):
             {"censored": True, "scoring": ("nll", "actual_expected")},
             "'actual_expected' cannot score truncated or censored",
         ),
-        ({"censored": True, "scoring": "gini", "model": "median"}, "'gini' cannot .* Use 'nll'"),
+        (
+            {"censored": True, "scoring": "gini", "model": "median"},
+            "'gini' cannot .* scoring='nll'",
+        ),
         (
             {"fit_kwargs": {"lambdas": LAMBDAS, "censored": True}},
             r"cannot set \['censored'\].* slices truncation and censored per fold",
@@ -269,7 +270,8 @@ def test_what_cannot_be_read_is_refused_before_any_fold(rows, given, message, mo
 
 
 def test_a_family_of_several_responses_is_told_that_bounds_are_not_for_it(monkeypatch):
-    """NEON: Pin the words of ``fit`` for classes and shares, which have no single value to limit."""
+    """Pin that vector families refuse bounds before any fold in ``fit``'s vector-response wording,
+    rather than failing with an unclear shape error."""
     law = sg.MultinomialLSS(("a", "b", "c"))
     model = SuperLSS(law, **{law.parameters[0].name: [s("x", k=5)]})
     X, y = pd.DataFrame({"x": np.linspace(0.0, 1.0, 60)}), np.tile(list("abc"), 20)
@@ -279,8 +281,8 @@ def test_a_family_of_several_responses_is_told_that_bounds_are_not_for_it(monkey
 
 
 def test_a_limit_below_every_count_bounds_no_fold():
-    """NEON: Guard the fold that trains on such rows: expected curvature refused its fit, and the
-    pooled score came from the other fold alone."""
+    """Pin that a negative lower truncation bound on counts is cleared before fold fits, so a
+    Fisher-curvature fold training only on those rows does not fail and drop out of the pool."""
     row = np.arange(240)
     y = np.random.default_rng(42).negative_binomial(3, 0.5, 240)
     capped = (row >= 180) & (y > 4)
@@ -303,7 +305,7 @@ def test_a_limit_below_every_count_bounds_no_fold():
 
 
 class _Shuffled:
-    """NEON: Repeated holdouts that shuffle one array in place and hand out views of it."""
+    """Holdout splitter that shuffles one index array in place and yields views of it."""
 
     def split(self, X, y=None, groups=None):
         order, rng = np.arange(len(X)), np.random.default_rng(1)
@@ -313,8 +315,8 @@ class _Shuffled:
 
 
 def test_a_splitter_that_reuses_its_array_keeps_its_folds(rows):
-    """NEON: Guard the folds of bounded rows, which are all read before the first fit: each of them
-    turned into the last one."""
+    """Pin that materialising splits for bounded preflight copies each fold's indices, so a
+    splitter reusing one buffer does not overwrite earlier folds with the last."""
     _X, y, _shift, _low, high, _counts = rows
     given = {"y": np.minimum(y, high), "censored": y > high}
     found = _cv(rows, **given, cv=_Shuffled())
@@ -324,7 +326,8 @@ def test_a_splitter_that_reuses_its_array_keeps_its_folds(rows):
 
 
 def test_a_missing_response_of_weight_0_is_not_read(rows):
-    """NEON: Guard ``pd.NA`` in a row that no fit and no score reads, as ``fit`` allows it."""
+    """Pin that ``pd.NA`` in a zero-weight row is ignored as in ``fit``, preventing a ``TypeError``
+    when checking bounds over nullable response series."""
     _X, y, _shift, _low, high, _counts = rows
     seen, weight = pd.Series(np.minimum(y, high), dtype="Float64"), np.ones(N)
     given = {
@@ -341,8 +344,8 @@ def test_a_missing_response_of_weight_0_is_not_read(rows):
 
 @pytest.mark.parametrize("family", [GammaLS(), sg.NegativeBinomialLS()])
 def test_an_impossible_row_is_named_by_its_place_in_the_table(rows, family, monkeypatch):
-    """NEON: A gamma amount of at most 0 and a count inside ``(1.1, 1.9]`` have no probability: the call
-    stops before any fit, whatever ``error_score`` says of a fold that fails."""
+    """Pin that zero-probability bounded rows raise before any fit with their input row index,
+    preventing ``error_score`` from dropping one fold and silently pooling the rest."""
     at = np.arange(N) == 509
     y, given = np.where(at, 0.0, rows[1]), {"censored": np.where(at, "left", "none")}
     if not isinstance(family, GammaLS):
@@ -356,8 +359,8 @@ def test_an_impossible_row_is_named_by_its_place_in_the_table(rows, family, monk
 
 
 def test_training_rows_that_fit_refuses_are_refused_before_the_first_fit(rows, monkeypatch):
-    """NEON: A fit that needs whole rows is refused in ``fit``'s own words if a fold trains on a censored
-    row, and runs if only held-out rows are censored."""
+    """Pin that training-fold curvature refusals raise in ``fit``'s wording before any fold runs
+    while test-only bounds succeed, preventing partial-fold pooling under ``error_score``."""
     X, y, _shift, _low, high, _counts = rows
     last = y > np.where(np.arange(N) < N - 50, np.inf, high)
     assert last.any()
@@ -411,8 +414,8 @@ def test_a_callable_reads_its_rows_limits_from_the_frame(rows):
 
 
 def test_a_fold_that_trains_on_censored_rows_only(rows):
-    """NEON: Nothing holds such a fold's mean from above: its fit warns, and with ``separation="error"``
-    it fails, keeps ``error_score`` and leaves the other fold as it was."""
+    """Pin that an all-right-censored training fold warns on separation and records ``error_score``
+    under ``separation="error"``, so one separated fold neither goes silent nor fails others."""
     _X, y, _shift, _low, high, _counts = rows
     capped = np.flatnonzero(y > high)
     whole = np.setdiff1d(np.arange(N), capped)
@@ -425,9 +428,8 @@ def test_a_fold_that_trains_on_censored_rows_only(rows):
 
 
 def test_censored_rows_never_pass_for_complete_ones(rows, censored):
-    """The fingerprint tells censored rows from the same amounts read as complete, and one limit
-    from another. NEON: The editor cannot fit censored rows, so the same table does not help there:
-    its Run CV says so."""
+    """Pin that ``data_fingerprint`` distinguishes complete, censored and differently bounded rows
+    and that editor Run CV returns ``BOUNDED_ROWS`` rather than misreporting a data mismatch."""
     X, y, _shift, _low, high, _counts = rows
     data = EvaluationDataset("cv", "CV", X, np.minimum(y, high))
     limited = _cv(rows, truncation=(None, 99.0), censored=y > high)
