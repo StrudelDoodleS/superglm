@@ -7562,3 +7562,26 @@ def test_each_fit_follow_outcome_changes_what_its_table_says():
     for wanted, (outcome, moved) in outcomes.items():
         assert outcome is wanted
         assert moved == FIT_FOLLOW_CHANGES[wanted], wanted
+
+
+@pytest.mark.parametrize("named", [["a"], ["a", "b"]])
+def test_refit_holding_a_term_the_ridge_names_keeps_the_ridge_on_the_others(named):
+    """Editor hold on ``a`` refits as the model without ``a`` and without ``a`` in the ridge."""
+    from superglm.penalties.ridge import Ridge
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(200, 3)), columns=list("abc"))
+    y = (X["a"] + X["b"] + rng.normal(size=200)).to_numpy()
+
+    def fit(names, ridge, offset=None):
+        terms = {name: Numeric() for name in names}
+        penalty = Ridge(lambda1=50.0, features=ridge) if ridge else None
+        return SuperGLM(family="gaussian", features=terms, penalty=penalty).fit(X, y, offset=offset)
+
+    model = fit("abc", named)
+    refit = EditorSession.from_model(model, terms=["a"]).refit_with_edited_offset(
+        terms=["a"], X=X, y=y
+    )
+    slope = model.result.beta[0]
+    expected = fit("bc", named[1:], offset=slope * X["a"].to_numpy())
+    np.testing.assert_allclose(refit.result.beta, expected.result.beta, rtol=1e-6)

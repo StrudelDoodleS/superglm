@@ -248,6 +248,7 @@ def wood_test_smooth(
     res_df: float = -1.0,
     *,
     term_basis: NDArray | None = None,
+    covariance_root: NDArray | None = None,
 ) -> tuple[float, float, float]:
     """Wood (2013) Wald-like significance test for a smooth term.
 
@@ -275,6 +276,12 @@ def wood_test_smooth(
         boundary eigenvectors for the reported statistic. When ``None``, columns
         are ordered by descending Euclidean norm (breaking near-ties by declared
         column order). The p-value averages both signs in either case.
+    covariance_root : NDArray or None, default None
+        Matrix ``B`` of shape ``(p_j, r)`` with ``B @ B.T`` positively proportional to
+        ``V_b_j``. Supply it where one direction's variance approaches ``1 / eps`` times
+        another's (such as a term beside a near-copy of its column): ``V_b_j`` then rounds
+        the smaller variance away, whereas the singular values of ``X_j @ B`` keep it
+        (Golub and Van Loan 2013, *Matrix Computations*, 4th ed., sec. 8.6).
 
     Returns
     -------
@@ -299,13 +306,19 @@ def wood_test_smooth(
     evals, evecs = _ordered_eigensystem(cov_test)
     if evals.size == 0 or evals[0] <= 0.0:
         return 0.0, 1.0, 0.0
+    sizes = evals
+    if covariance_root is not None:
+        # SVD rounding scales with the largest singular value (as eigh scales with the largest
+        # eigenvalue), so the rank cutoff and near-equal rule read singular values.
+        evecs, sizes, _ = np.linalg.svd(r_factor @ covariance_root[piv], full_matrices=False)
+        evals = evals[0] * (sizes / sizes[0]) ** 2
 
-    rank_floor, frac, working_dim, target_rank = _effective_rank(evals, target_rank)
+    rank_floor, frac, working_dim, target_rank = _effective_rank(sizes, target_rank)
     if working_dim == 0:
         return 0.0, 1.0, 0.0
 
     projected_coef = r_factor @ beta_j[piv]
-    shared = _shared_weights(evals, target_rank)
+    shared = _shared_weights(sizes, target_rank)
     if shared is not None:
         scores = evecs[:, : shared.size].T @ projected_coef
         stat = float(shared @ (scores**2 / evals[: shared.size]))

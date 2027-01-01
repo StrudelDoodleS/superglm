@@ -50,7 +50,7 @@ from superglm.inference._sandwich_prior import (
     covariance_beside_groups,
 )
 from superglm.inference._term_covariance import intercept_determined
-from superglm.inference.covariance import _active_penalty_components, _active_penalty_matrix
+from superglm.inference.covariance import _active_penalty_components
 from superglm.links import (
     IdentityLink,
     InverseLink,
@@ -76,6 +76,7 @@ from superglm.model.state_ops import (
     _solver_space_working_weights,
     fit_contrast_estimable,
     fit_intercept_centre,
+    fitted_quadratic_penalty,
 )
 from superglm.penalties.base import (
     penalty_can_zero_groups,
@@ -1139,23 +1140,11 @@ def compute_superglm_sandwich_covariance(
             gram_peak = needed + _observed_gram_bytes(X_active, signed=not nonnegative)
             if gram_peak > workspace_cap:
                 return over_budget(gram_peak)
-            S_active = np.array(
-                _active_penalty_matrix(
-                    list(model._dm.group_matrices),
-                    model._groups,
-                    active_groups,
-                    lam2_solver,
-                    reml_penalties=getattr(model, "_reml_penalties", None),
-                ),
-                dtype=np.float64,
-                copy=True,
-            )
-            if ridge_lam > 0.0:
-                orig_by_name = {g.name: g for g in model._groups}
-                for ag in active_groups:
-                    if penalty_targets_group(penalty, orig_by_name[ag.name]):
-                        block = S_active[ag.sl, ag.sl]
-                        block[np.diag_indices_from(block)] += ridge_lam
+            S_active, _ = fitted_quadratic_penalty(model, solver.beta, active_groups, exponent)
+            if ridge_lam > 0.0 and type(penalty) not in (Ridge, GroupElasticNet):
+                # Solver curvature skips subclasses by design; add their ridge strength to bread.
+                own = [g.size * [penalty_targets_group(penalty, g)] for g in active_groups]
+                S_active[np.diag_indices_from(S_active)] += ridge_lam * np.concatenate(own)
 
             if nonnegative:
                 try:
@@ -1201,7 +1190,9 @@ def compute_superglm_sandwich_covariance(
 
             if nonnegative:
                 try:
-                    decomp = decompose_gram_if_authoritative(hessian, psd_by_construction=True)
+                    decomp = decompose_gram_if_authoritative(
+                        hessian, psd_by_construction=True, rows=n_rows
+                    )
                     if decomp is None:
                         # The QR route's leaves run under what the rest of the cap
                         # leaves them, so the leaf pool's workers fit it too.

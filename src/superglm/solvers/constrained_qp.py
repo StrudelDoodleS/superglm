@@ -1822,7 +1822,9 @@ def _solve_qp(
                 "exists that this solver cannot reach: doing so needs a "
                 "null-space descent direction, which is a filed follow-up "
                 "rather than a capability it has today. Regularize H (for "
-                "example add a ridge term) or drop the aliased columns."
+                "example add a ridge term) or drop the aliased columns. A column "
+                "nearly equal to another (such as the same values in 32-bit and "
+                "64-bit precision) can cause this: leave one of the two out."
             )
 
     abs_A = None if _structure is None else _structure.abs_entries

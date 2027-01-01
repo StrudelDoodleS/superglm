@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 from typing import cast
 
 import numpy as np
@@ -169,6 +170,42 @@ def _rank_active_state(model, rank_info):
     return design, active_groups
 
 
+def fitted_quadratic_penalty(
+    model, beta: NDArray, active_groups: list[GroupSlice], exponent: int
+) -> tuple[NDArray, Callable[[], NDArray]]:
+    """Return quadratic penalty ``S`` and a cached callable for root ``P`` (``P'P = S``).
+
+    ``S`` on ``active_groups`` adds the smoothing penalty and the local curvature of ``Ridge``,
+    ``GroupLasso`` or ``GroupElasticNet`` at full-model ``beta`` (subclasses and other
+    selection penalties add nothing), both scaled by the objective unit ``2**exponent``.
+    """
+    from superglm.inference.covariance import _active_penalty_matrix, _active_penalty_root
+    from superglm.solvers.centered_system import penalty_factor
+    from superglm.solvers.pirls import _add_selection_local_curvature
+
+    smoothing = scale_penalties(fitted_lambda2(model), exponent)
+    terms = model._dm.group_matrices, model._groups, active_groups, smoothing
+    components = getattr(model, "_reml_penalties", None)
+    smooth = _active_penalty_matrix(*terms, reml_penalties=components)
+    by_name = {group.name: group for group in model._groups}
+    curvature = np.zeros_like(smooth)
+    _add_selection_local_curvature(
+        curvature=curvature,
+        penalty=fitted_penalty(model),
+        beta=np.asarray(beta, dtype=np.float64),
+        original_groups=[by_name[group.name] for group in active_groups],
+        active_groups=active_groups,
+    )
+    curvature = np.ldexp(curvature, exponent)
+
+    @cache
+    def root() -> NDArray:
+        rows = _active_penalty_root(*terms, reml_penalties=components)
+        return np.vstack((rows, penalty_factor(curvature)))
+
+    return smooth + curvature, root
+
+
 def _legacy_rank_state(model, solver, W: NDArray):
     """The selected grouped design, its centred system at ``W`` and their rank decisions.
 
@@ -177,7 +214,6 @@ def _legacy_rank_state(model, solver, W: NDArray):
     Gram's decompositions, decided as the fit decides them, and ``None`` for
     the last four when no column is selected.
     """
-    from superglm.inference.covariance import _active_penalty_matrix
     from superglm.solvers.centered_system import (
         build_centered_system,
         centered_penalty_factor,
@@ -193,28 +229,8 @@ def _legacy_rank_state(model, solver, W: NDArray):
         penalty=fitted_penalty(model),
     )
     design, active_groups, _ = _grouped_active_state(model, selected_names)
-    lam2 = scale_penalties(fitted_lambda2(model), getattr(solver, "weight_exponent", 0))
-    curvature = np.array(
-        _active_penalty_matrix(
-            model._dm.group_matrices,
-            model._groups,
-            active_groups,
-            lam2,
-            reml_penalties=getattr(model, "_reml_penalties", None),
-        ),
-        dtype=np.float64,
-        copy=True,
-    )
-    from superglm.solvers.pirls import _add_selection_local_curvature, _selected_penalty_rows
-
-    original_by_name = {group.name: group for group in model._groups}
-    original_active_groups = [original_by_name[group.name] for group in active_groups]
-    _add_selection_local_curvature(
-        curvature=curvature,
-        penalty=fitted_penalty(model),
-        beta=np.asarray(solver.beta, dtype=np.float64),
-        original_groups=original_active_groups,
-        active_groups=active_groups,
+    curvature, root = fitted_quadratic_penalty(
+        model, solver.beta, active_groups, getattr(solver, "weight_exponent", 0)
     )
     if design.p == 0:
         return design, active_groups, None, None, None, None
@@ -225,16 +241,7 @@ def _legacy_rank_state(model, solver, W: NDArray):
         z_off=np.zeros(design.n),
         penalty=curvature,
     )
-    rows = _selected_penalty_rows(
-        model._dm.group_matrices,
-        model._groups,
-        active_groups,
-        lam2,
-        getattr(model, "_reml_penalties", None),
-        fitted_penalty(model),
-        solver.beta,
-    )
-    centered = replace(centered, penalty_rows=rows)
+    centered = replace(centered, penalty_rows=root)
     raw_gram, _, _, _ = centered.raw_weighted_moments()
     # Working weights are non-negative, so an indefinite Gram is formation rounding
     # and the weighted factor decides the rank.
@@ -270,7 +277,7 @@ def _legacy_rank_state(model, solver, W: NDArray):
         profile_rank = data_rank
     else:
         profile_rank = decompose_gram_if_authoritative(
-            centered.data_gram + curvature, psd_by_construction=True
+            centered.data_gram + curvature, psd_by_construction=True, rows=design.n
         )
         if profile_rank is None:
             certified = decompose_factor(

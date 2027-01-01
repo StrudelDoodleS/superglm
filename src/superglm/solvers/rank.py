@@ -127,7 +127,11 @@ SHARED_RANK_POLICY = RankPolicy(
     # supplies no bound, such as every scalar ``SuperGLM`` fit, decides as under
     # version 4 and records version 5. A stored decomposition keeps the version
     # that decided it; nothing compares it with this one on load.
-    version=5,
+    # Version 6. ``decompose_gram_if_authoritative(rows=...)`` defers a Gram whose smallest
+    # eigenvalue sits within row-sum rounding of its largest to the observation factor. Scalar
+    # ``SuperGLM`` centred Grams and Hessians pass ``rows``, so a multiple lifted above the
+    # cutoff by row sums is now dropped. Thresholds are unchanged.
+    version=6,
     factor_rcond=float(np.sqrt(_EPS)),
     gram_rcond=float(_EPS),
     certification_band=32.0,
@@ -3223,6 +3227,7 @@ def decompose_gram_if_authoritative(
     fallback_factor: NDArray | None = None,
     psd_by_construction: bool = False,
     spectrum: dict | None = None,
+    rows: int = 0,
 ) -> RankDecomposition | None:
     """The Gram decomposition when it is authoritative, else ``None``.
 
@@ -3258,6 +3263,12 @@ def decompose_gram_if_authoritative(
     OpenBLAS; ``gamma_n`` at its 4000 rows is 4.4e-13.  Without the flag a
     materially negative eigenvalue or either diagonal still raises: signed
     (observed) rows make it real.
+
+    ``rows`` is the number of data rows summed into ``matrix``. When ``rows`` and the
+    rank are non-zero and ``_growth(rank, rows) * eps * pre_truncation_condition**2 >= 1``
+    (the equilibrated Gram's smallest eigenvalue sits within that rounding scale
+    of its largest and may be zero by Weyl's inequality; Stewart 1984, *Rank
+    degeneracy*, SIAM J. Sci. Stat. Comput. 5(2), 403-413), this returns ``None``.
     """
     decomposition = _decompose_gram(
         matrix,
@@ -3270,7 +3281,9 @@ def decompose_gram_if_authoritative(
     )
     if decomposition is None or needs_factor_certification(decomposition, policy=policy):
         return None
-    return decomposition
+    formed = _growth(decomposition.rank, rows) * _EPS
+    unsettled = formed * decomposition.pre_truncation_condition**2 >= 1.0
+    return None if rows and decomposition.rank and unsettled else decomposition
 
 
 # Grey-subspace certification (``decompose_gram_deflated``): the split is
@@ -3579,7 +3592,11 @@ def decide_data_rank(
     """
     spectrum: dict = {}
     decomposition = decompose_gram_if_authoritative(
-        gram, policy=policy, psd_by_construction=psd_by_construction, spectrum=spectrum
+        gram,
+        policy=policy,
+        psd_by_construction=psd_by_construction,
+        spectrum=spectrum,
+        rows=rows,
     )
     if decomposition is not None:
         return decomposition

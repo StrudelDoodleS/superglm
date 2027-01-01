@@ -559,6 +559,32 @@ class TestFrequencyWeightsReplication:
 
 
 class TestPenalizedAndREMLReferences:
+    @pytest.mark.pins_behaviour
+    def test_a_ridge_subclass_keeps_its_strength_in_the_standard_error(self):
+        """Pin that a ``Ridge`` subclass keeps its ridge strength in sandwich standard errors.
+
+        Matches the closed form ``sqrt(sum(s^2) + k phi) / (x_c'x_c + k)`` with centred scores
+        ``s`` and centred column ``x_c``. Solver curvature skips subclasses by design; without
+        restoring ``k`` in the sandwich bread this SE is 0.118 instead of 0.077.
+        """
+
+        class Firm(superglm.Ridge):
+            def __init__(self, lambda1=50.0, features=None):
+                super().__init__(lambda1=lambda1, features=features)
+
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=100)
+        y = x + rng.normal(size=100)
+        model = superglm.SuperGLM(
+            family="gaussian", features={"x": superglm.Numeric()}, penalty=Firm(), tol=1e-10
+        ).fit(pd.DataFrame({"x": x}), y)
+        centred = x - x.mean()
+        whole = centred @ centred + 50.0
+        scores = (y - y.mean() - centred @ y / whole * centred) * centred
+        meat = np.sum((scores - scores.mean()) ** 2) + 50.0 * model.result.phi
+        found = np.sqrt(model.sandwich_covariance().covariance[1, 1])
+        assert found == pytest.approx(np.sqrt(meat) / whole, rel=1e-6)
+
     def test_weighted_ridge_matches_independent_reference(self):
         rng = np.random.default_rng(303)
         n = 140

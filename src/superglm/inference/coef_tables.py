@@ -767,7 +767,9 @@ class _CoefTable:
         residual_df = self.wood_residual_df(edf, columns)
         try:
             return _GroupTest(
-                *self.wood_statistic(term_groups, coef, design, covariance, rank, residual_df)
+                *self.wood_statistic(
+                    term_groups, coef, design, covariance, rank, residual_df, columns
+                )
             )
         except catch:
             return self.untested(size)
@@ -818,19 +820,36 @@ class _CoefTable:
             catch=Exception,
         )
 
-    def wood_statistic(self, term_groups, coef, design, covariance, rank, residual_df):
+    def covariance_root(self, columns: slice | NDArray) -> NDArray | None:
+        """Return ``B`` at ``columns`` with ``B B'`` the unscaled slope inverse, or ``None``.
+
+        Returns a root only when the factor route decided the fit's rank (``qr_svd``),
+        ``XtWX_inv_aug`` is that decomposition's inverse (no cluster covariance, second
+        dispersion or face-conditional covariance), and ``_inverse_root`` fits in float64.
+        """
+        from superglm.solvers.constrained_qp import _inverse_root
+
+        info = getattr(self.result, "rank_info", None)
+        if info is None or self.fit_inverse is not self.XtWX_inv_aug:
+            return None
+        if info.face is not None and info.covariance_policy == "face":
+            return None
+        root = _inverse_root(info.augmented) if info.augmented.method == "qr_svd" else None
+        return None if root is None else root[columns]
+
+    def wood_statistic(self, term_groups, coef, design, covariance, rank, residual_df, columns):
         from scipy.linalg import block_diag
 
         from superglm.stats.wood_pvalue import wood_test_smooth
 
-        test_bases = self.test_bases
-        if not test_bases or not any(g.name in test_bases for g in term_groups):
-            return wood_test_smooth(coef, design, covariance, rank, residual_df)
-        bases = [
-            test_bases[g.name] if g.name in test_bases else np.eye(g.size) for g in term_groups
-        ]
-        basis = bases[0] if len(bases) == 1 else block_diag(*bases)
-        return wood_test_smooth(coef, design, covariance, rank, residual_df, term_basis=basis)
+        test_bases, root = self.test_bases, self.covariance_root(columns)
+        given = {} if root is None else {"covariance_root": root}
+        if test_bases and any(g.name in test_bases for g in term_groups):
+            bases = [
+                test_bases[g.name] if g.name in test_bases else np.eye(g.size) for g in term_groups
+            ]
+            given["term_basis"] = bases[0] if len(bases) == 1 else block_diag(*bases)
+        return wood_test_smooth(coef, design, covariance, rank, residual_df, **given)
 
     def shared_block(self, matrix: NDArray, columns: slice | NDArray) -> NDArray:
         """Extract the sub-block of a ``SharedNoise`` covariance for active design ``columns``."""

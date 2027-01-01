@@ -2117,3 +2117,27 @@ def test_an_unsmoothed_spline_under_a_sparse_group_lasso_is_tested_on_all_its_co
     row = next(row for row in model.metrics(X, y)._build_coef_rows() if row.name == "x")
     assert row.ref_df == pytest.approx(6.0, abs=1e-6)
     assert row.wald_p < 1e-6
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_an_exact_multiple_of_a_column_that_repeats_one_value_adds_no_parameter(seed):
+    """A column and twelve times itself count once in EDF over 50,000 rows.
+
+    Nine rows in ten repeat one value, so row-sum rounding accumulates with one sign.
+    Reference: exact-arithmetic rank 6 (1 intercept, 1 for the pair, 4 for the five levels).
+    """
+    rng = np.random.default_rng([86, seed])
+    amount = 2.5e7 * np.where(rng.random(50_000) < 0.9, 1.0, rng.choice([0.4, 2.0, 4.0], 50_000))
+    region = np.array(list("pqrst"))[rng.permutation(50_000) % 5]
+    X = pd.DataFrame({"insured": amount, "yearly": 12.0 * amount, "region": region})
+    terms = {"insured": Numeric(), "yearly": Numeric(), "region": Categorical()}
+    model = SuperGLM(family="gaussian", features=terms).fit(X, rng.normal(size=50_000))
+    assert model.result.effective_df == pytest.approx(6.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(("rows", "settled"), [(100, True), (100_000, False)])
+def test_a_gram_summed_over_many_rows_leaves_a_small_eigenvalue_to_the_row_factor(rows, settled):
+    """A Gram with smallest eigenvalue 1e-12 settles its rank at 100 rows, not at 100,000."""
+    gram = np.array([[1.0, 1.0 - 1e-12], [1.0 - 1e-12, 1.0]])
+    assert (decompose_gram_if_authoritative(gram, rows=rows) is not None) == settled
+    assert decompose_gram_if_authoritative(np.zeros((2, 2)), rows=rows) is not None
