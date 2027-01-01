@@ -868,6 +868,15 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     )
 
     @property
+    def counts_from_one(self) -> bool:
+        """NEON: Whether ``mean`` is a count law's own mean, which runs to 0 where no count is above 1."""
+        return self._cut and not self._overall
+
+    @property
+    def vanishes_at_walls(self) -> tuple[int, ...]:  # ty: ignore[invalid-attribute-override] -- by base law
+        return (0, -1) if self.counts_from_one else (-1,)
+
+    @property
     def start_law(self) -> _ZeroFamily | None:
         """Return this ``Hurdle`` wrapped around ``base.start_law`` in ``"base"`` form, else the parent's start law."""
         own = None if self._overall else getattr(self.base, "start_law", None)

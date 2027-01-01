@@ -448,6 +448,27 @@ def test_a_level_of_zeros_alone_is_predicted_near_zero(family, law):
     assert not any("dropped" in text for text in model.result_.warnings)
 
 
+@pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
+def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
+    """NEON: A count hurdle's mean has no finite estimate in a level with no count above 1: the fit
+    converges, names the level, blanks its standard error and keeps its prediction's interval.
+
+    Mutation check: without ``mean`` in ``vanishes_at_walls`` its standard error is a finite 1e5 or more.
+    """
+    frame, y = _book(COUNT["poisson"])
+    level = (frame["group"] == "c").to_numpy()
+    y = np.where(level, np.minimum(y, 1.0), y)
+    terms = lambda: [cat("group"), s("x")]  # noqa: E731
+    with pytest.warns(sg.SeparationWarning, match="'mean:group' 'c'"):
+        model = _model(sg.Hurdle(base), terms, terms).fit_reml(frame, y)
+    assert model.result_.converged
+    effect = model.term_inference("mean", "group")
+    assert np.isnan(effect.se[list(effect.levels).index("c")])
+    at = frame[level].iloc[:1]
+    low, high = model.mean_interval(at)[["mean_lower", "mean_upper"]].to_numpy()[0]
+    assert low < model.predict(at)[0] < high < 1.0
+
+
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize(
     "family, said",

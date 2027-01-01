@@ -108,6 +108,7 @@ from superglm.distributional.separation import (
     scan_predictor_separation,
     scanned_response,
     validate_separation_policy,
+    warn_of_levels_of_ones,
     warn_on_separated_prediction,
 )
 from superglm.distributional.smoothing.held import left_by, slopes_left
@@ -1497,6 +1498,8 @@ def _fit_once(
         placements = _awaited_change_points(compiled, retained_frame, learned.geometry_values)
     separation_findings = []
     if separation_boundaries is not None:
+        if getattr(family, "counts_from_one", False):
+            warn_of_levels_of_ones(compiled[0], retained_y, resolved_weights.values)
         separation_findings = scan_predictor_separation(
             compiled,
             retained_frame,

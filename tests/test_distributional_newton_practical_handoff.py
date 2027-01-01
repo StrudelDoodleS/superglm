@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import superglm as sg
 from superglm import ConvergenceWarning, GaussianLS, SuperLSS, re, s
 from superglm.distributional import Predictor, TweedieLSS
 from superglm.distributional.model import fit_dense_distributional
@@ -1034,3 +1035,66 @@ def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolu
 
     assert verdicts["plateau"] == ("stationary", 0, True)
     assert verdicts["early"][1] >= 1
+
+
+def _thin_levels():
+    """NEON: 150 positive rows on a wave, in 30 levels of 5 rows that have no effect."""
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
+    noise = np.exp((0.3 + 0.1 * frame["x"]) * rng.logistic(size=150))
+    return frame, (np.exp(np.sin(3.0 * frame["x"])) * noise).to_numpy()
+
+
+def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
+    """NEON: Beside a variance close to zero the cheap Newton test never passes, and the rounds ran
+    out before the finish was tried: it starts once only its own steps are left, and not at once
+    in a search given few rounds.
+    """
+    search, _ = _search_on_a_linear_tail(0.95, 2.0)
+    search.layout = SimpleNamespace(held=(0,), held_scales=(0,))
+    monkeypatch.setattr(search, "_held_shift", lambda: np.zeros(1))
+    monkeypatch.setattr(search, "_newton_is_near", lambda: False)
+
+    def handed(limit, rounds):
+        search.outer_config = dataclasses.replace(search.outer_config, max_iterations=limit)
+        search.history = [None] * rounds
+        return search._aitken_hands_off()
+
+    steps = loop._FINISH_ITERATIONS
+    assert [handed(100, 100 - steps - 1), handed(100, 100 - steps)] == [False, True]
+    assert [handed(steps + 4, 4), handed(steps + 4, steps)] == [False, True]
+
+
+@pytest.mark.parametrize("stronger", ["converges", "fails"])
+def test_a_start_with_a_failed_fit_is_left_for_a_stronger_one(monkeypatch, stronger):
+    """NEON: A first trial fit that does not converge sends the search to ``_SECOND_START``; where
+    that search fails too, the family's own start is searched to its end.
+    """
+    frame, y = _thin_levels()
+    fit = lambda **start: (  # noqa: E731
+        SuperLSS(sg.LogLogisticLSS(), scale=[s("x", k=6), sg.cat("g")], shape=[s("x", k=5)])
+        .fit_reml(frame, y, **start)
+        ._require_fitted()
+    )
+    start = {"initial_lambda": 10.0} if stronger == "converges" else {}
+    expected = fit(**start)
+    search, failed = loop._SmoothingSearch, []
+    trial, run = search._trial_fit, search.run
+
+    def fails_once(self, lambdas, shift):
+        found, tolerance, stationary = trial(self, lambdas, shift)
+        failed.append(stationary)
+        return found, tolerance, stationary and len(failed) > 1
+
+    def ends(self):
+        result = run(self)
+        again = self.outer_config.initial_lambda == 10.0
+        return dataclasses.replace(result, converged=result.converged and not again)
+
+    monkeypatch.setattr(search, "_trial_fit", fails_once)
+    if stronger == "fails":
+        monkeypatch.setattr(search, "run", ends)
+    model = fit()
+    assert failed[0]
+    assert model.smoothing.set_aside.coefficient_fits >= 2
+    np.testing.assert_array_equal(model.result.coefficients, expected.result.coefficients)

@@ -137,6 +137,23 @@ def has_second_start(
     )
 
 
+def starts_below(
+    strength: float,
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    plan: FamilyLikelihoodPlan,
+    supplied: Mapping[str, float] | None,
+    config: DistributionalEFSConfig,
+) -> bool:
+    """NEON: Return whether the search starts from a fallback smoothing parameter under ``strength``."""
+    return (
+        not (supplied or config.initial_lambda is not None)
+        and bool(_estimated(layout))
+        and getattr(family, "starting_lambda", 0.1) < strength
+        and expected_information_provider(family, plan) is None
+    )
+
+
 def prepare_distributional_initialization(
     family: DistributionalFamily,
     layout: StackedLayout,

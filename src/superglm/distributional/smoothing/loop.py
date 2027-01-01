@@ -95,6 +95,7 @@ from superglm.distributional.smoothing.initialization import (
     _estimated,
     has_second_start,
     prepare_distributional_initialization,
+    starts_below,
 )
 from superglm.distributional.smoothing.newton import (
     BracketAttempt,
@@ -470,6 +471,14 @@ class _SearchMark:
 # LAML objective margin (one hundredth of a log-likelihood unit) treated as the same
 # answer from two starts; keeping the first stops rounding from choosing between them.
 _SAME_OBJECTIVE = 0.01
+# NEON: The start a family without expected information goes to from one that failed: the one
+# GB2LSS declares. On 20 tables of 200 levels with 5 rows each, LogLogisticLSS starts there with a
+# REML criterion 52 to 527 lower than from 0.1.
+_SECOND_START = 10.0
+
+
+class _FailedStartError(Exception):
+    """NEON: A coefficient fit made before the first accepted round did not converge; holds the work."""
 
 
 def fit_distributional_efs(
@@ -497,6 +506,12 @@ def fit_distributional_efs(
     unless the second converges and either lowers the objective by more than
     ``_SAME_OBJECTIVE`` or the first did not converge. The other search's work is
     recorded on the result in ``set_aside``.
+
+    NEON: The fallback start can also leave so little smoothing that a scale or shape runs off on
+    rows a level fits by itself, where coefficient fits fail (Wood, Pya and Säfken 2016, sec.
+    3.1, outer step 1, asks for starts away from a term's largest degrees of freedom). Where its
+    start or first round has such a failed fit, the first search starts again from
+    ``_SECOND_START``, and is run from the fallback only if that one does not converge.
     """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
@@ -507,32 +522,44 @@ def fit_distributional_efs(
 
     only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
 
-    def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
+    def searched(
+        bounded_as_complete: bool, config: DistributionalEFSConfig = outer_config, leave=False
+    ) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
             layout,
             y,
             likelihood_plan,
             inner_config,
-            outer_config,
+            config,
             chunk_size,
             phase_recorder,
         )
+        search.leaves_failed_start = leave
         with np.errstate(all="ignore"):  # A scale on zero-scatter rows can underflow towards zero.
             started = only_scales and search.start_from_the_likelihood(lambdas, initial)
         if not started:
             search.fit_start(lambdas, initial, bounded_as_complete)
         return search.run()
 
-    first = searched(False)
-    if not has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
-        return first
-    second = searched(True)
-    if second.converged and not (
-        first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
-    ):
-        first, second = second, first
-    return replace(first, set_aside=SearchWork.of(second))
+    given = family, layout, likelihood_plan, lambdas, outer_config
+    left: list[SearchWork] = []
+    try:
+        first = searched(False, leave=starts_below(_SECOND_START, *given))
+    except _FailedStartError as failed:
+        left.append(failed.args[0])
+        first = searched(False, replace(outer_config, initial_lambda=_SECOND_START))
+        if not first.converged:
+            left.append(SearchWork.of(first))
+            first = searched(False)
+    if has_second_start(*given):
+        second = searched(True)
+        if second.converged and not (
+            first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
+        ):
+            first, second = second, first
+        left.append(SearchWork.of(second))
+    return replace(first, set_aside=SearchWork(*map(sum, zip(*left)))) if left else first
 
 
 class _SmoothingSearch:
@@ -658,6 +685,13 @@ class _SmoothingSearch:
         # and whether the one-step correction already met the stopping bar.
         self.left: StackedLayout | None = None
         self.settled = False
+        self.leaves_failed_start = False
+
+    def _judge_start(self, converged: bool) -> None:
+        """NEON: Leave a start whose coefficient fit failed before a round was accepted, if asked to."""
+        if self.leaves_failed_start and not converged and not self.history:
+            inner = sum(fit.iterations for fit in self.coefficient_fits)
+            raise _FailedStartError(SearchWork(0, len(self.coefficient_fits), inner))
 
     def start_from_the_likelihood(
         self, lambdas: Mapping[str, float] | None, initial: NDArray | None
@@ -729,8 +763,8 @@ class _SmoothingSearch:
             initial_penalty = self.layout.penalty_matrix(current_lambdas, self.reuse_session.levels)
         self.initial_lambdas = dict(current_lambdas)
         self.coefficient_fits, self.entry = [], None
-        initial_fit = self._first_fit(initial_penalty, initial, free)
         self.history: list[DistributionalEFSIteration] = []
+        initial_fit = self._first_fit(initial_penalty, initial, free)
         terminal_fit_index = len(self.coefficient_fits) - 1
         current_fit = initial_fit
         current_face: PenaltyFace | None = None
@@ -794,6 +828,7 @@ class _SmoothingSearch:
                 _reuse_session=self.reuse_session,
             )
             self.coefficient_fits.append(fit)
+            self._judge_start(fit.converged)
             return fit
 
         if scales:
@@ -2287,6 +2322,7 @@ class _SmoothingSearch:
         round_.fit_indices.append(fit_index)
         round_.tolerances.append(tolerance)
         round_.any_converged_trial = round_.any_converged_trial or stationary
+        self._judge_start(stationary)
         if not stationary:
             return None
         objective = self._objective_of(fit, lambdas)
@@ -2567,7 +2603,8 @@ class _SmoothingSearch:
         (interior, finish budget left). When coefficients are
         held and their round shift is zero inside ``handoff_step``, hands off even
         when ``practical_convergence`` is disabled, requiring ``_newton_is_near()``
-        whenever a scale is held.
+        whenever a scale is held. NEON: beside a variance close to zero the cheap Hessian that test
+        reads stays indefinite, so the last rounds go to the finish without it.
         """
         config, evidence = self.outer_config, self.state.evidence
         update = evidence.update
@@ -2583,8 +2620,12 @@ class _SmoothingSearch:
         ):
             return False
         if self.layout.held and evidence.maximum <= config.handoff_step:
+            # NEON: A search whose rounds would run out keeps the finish its own steps.
+            done, last = len(self.history), config.max_iterations - _FINISH_ITERATIONS
             if not np.any(self._held_shift()) and (
-                not self.layout.held_scales or self._newton_is_near()
+                not self.layout.held_scales
+                or done >= max(last, _FINISH_ITERATIONS)
+                or self._newton_is_near()
             ):
                 return True
         if not config.practical_convergence:

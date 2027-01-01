@@ -14,6 +14,7 @@ import itertools
 import warnings
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
@@ -653,6 +654,33 @@ def disclose_predictor_separation(
                 "present in every level."
             )
         message += f"\n{note}" if note else ""
+        warn_caller(message, SeparationWarning)
+
+
+def warn_of_levels_of_ones(predictor: CompiledPredictor, y: NDArray, weights: NDArray) -> None:
+    """NEON: Name the levels of a count hurdle's ``mean`` whose counts above zero are all 1.
+
+    NEON: Counts from 1 up have a finite mean estimate only where one exceeds 1 (Barndorff-Nielsen
+    1978, *Information and Exponential Families*, Theorem 9.13). Nothing is recorded on the
+    terms: the zero part still gives such a level's predictions their intervals. Call it before
+    ``scan_predictor_separation``, which uses up the level codes and names the all-zero levels.
+    """
+    lines, compiled = [], predictor.compiled
+    for kind, term, spec, *columns in compiled.separation_records:
+        if kind == "cat":
+            read = partial(scan_categorical_term, term, spec, columns[0])
+            codes = compiled.scan_codes.get(term)
+            none, least = (read(at, weights, ("zero",), codes) for at in (y, y - 1.0))
+            told = {label for found in none for label in found.labels}
+            labels = [label for found in least for label in found.labels if label not in told]
+            lines += [f"'{predictor.name}:{term}' {_format_labels(labels)}"] * bool(labels)
+    if lines:
+        message = (
+            f"NEON: No count is above 1 in these levels, so {predictor.name} has no finite "
+            f"estimate there and runs towards 0: {'; '.join(lines)}. Their predictions stand: a "
+            "count above zero is then always 1. To get an estimate, group each with a similar "
+            "level or fit the term as a RandomEffect."
+        )
         warn_caller(message, SeparationWarning)
 
 
