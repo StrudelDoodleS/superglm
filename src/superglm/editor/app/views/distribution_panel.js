@@ -149,7 +149,7 @@ import {
  * @property {string | null} zeroNote  the hint when a percentile falls inside a row's atom at zero
  * @property {string | null} undrawnNote  the rows left out, why, and what to do about it
  * @property {boolean} aboveZero  a law has a chance of exactly zero, so the plots draw the amounts
- *   given a claim: the amounts above zero
+ *   above zero
  * @property {string | null} unit
  * @property {string} caption
  * @property {number | null} threshold  a splice's threshold, marked on both plots; null otherwise
@@ -572,10 +572,10 @@ export function panelModel(panel, state, etaSet) {
       model.ghost = fitted.readout;
       model.ghostBeyond = fitted.beyond;
     }
-    const claim = drawnShare(figures) === 1 ? "" : axis.scale === "linear" ? " strictly between 0 and 1" : " claim";
+    const among = drawnShare(figures) === 1 ? "" : axis.scale === "linear" ? " strictly between 0 and 1" : " non-zero amount";
     const mean = meanText(model.mean, unit, resolution);
     model.title = [
-      `${panel.feature} ${label}: median${claim} ${formatAmount(model.median, unit, resolution)}${mean === null ? "" : `, mean${claim} ${mean}`}; ${lineName}: ${reading.readout}`,
+      `${panel.feature} ${label}: median${among} ${formatAmount(model.median, unit, resolution)}${mean === null ? "" : `, mean${among} ${mean}`}; ${lineName}: ${reading.readout}`,
       drawnShare(figures) < 1 ? zeroText(figures, state, unit) : null,
       model.ghost === undefined ? null : `before the edit: ${model.ghost}`,
       spreadPinned ? pinnedNote : null,

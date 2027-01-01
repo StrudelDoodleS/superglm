@@ -147,6 +147,41 @@ def test_a_forecast_calibrated_under_exposure_sits_on_the_diagonal() -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_no_band_passes_the_largest_outcome_and_every_flag_stays() -> None:
+    """The envelope's scaled edge passed 1 at the top step of a chance, which no average can."""
+    rng = np.random.default_rng(3)
+    q = np.sort(rng.uniform(0.5, 0.98, 60))
+    upper = {}
+    for name, y, outside in (
+        ("drawn", rng.binomial(1, q), 0),
+        ("none", np.zeros(60), 1),
+        ("all", np.ones(60), 1),
+    ):
+        chart = sg.mean_reliability(
+            q, None, y.astype(float), sampler=lambda r: r.binomial(1, q).astype(float)
+        )
+        assert np.max(chart.upper) <= 1.0 and np.min(chart.lower) >= 0.0
+        assert chart.outside == outside
+        upper[name] = np.max(chart.upper)
+    assert upper["drawn"] == 1.0
+
+
+@pytest.mark.pins_behaviour
+def test_a_band_above_1_stays_where_the_outcome_is_not_a_chance() -> None:
+    """Pins the upper limits of an amount whose observed values all lie below 1 while its law
+    reaches past it, and of a few counts of 0 and 1: neither is cut at 1."""
+    x = np.array([0.6, 0.7, 0.8, 0.9])
+    amount = sg.mean_reliability(
+        x, None, np.array([0.57, 0.68, 0.77, 0.93]), sampler=lambda r: r.normal(x, 0.15)
+    )
+    assert np.max(amount.upper) > 1.1
+    sparse = np.repeat([0.5, 0.9], 3)
+    few = sg.mean_reliability(
+        sparse, None, np.array([0.0, 1, 0, 1, 1, 1]), sampler=lambda r: r.poisson(sparse) * 1.0
+    )
+    assert np.max(few.upper) > 1.5
+
+
 def test_a_step_with_no_events_is_marked_zero_with_its_weight_and_expectation() -> None:
     rng = np.random.default_rng(8)
     x = np.concatenate((np.full(400, 0.002), rng.uniform(0.05, 0.4, 3000)))
@@ -1128,7 +1163,7 @@ def test_every_redraws_mcb_matches_exact_arithmetic_over_eight_decades(monkeypat
         )
         return float(total / len(outcome))
 
-    _, null_mcb, observed_mcb = captured[0]
+    _, null_mcb, observed_mcb, _ = captured[0]
     reference = np.array([exact(redraw) for redraw in replicates])
     np.testing.assert_allclose(null_mcb, reference, rtol=1e-12, atol=0.0)
     assert observed_mcb == pytest.approx(exact(y), rel=1e-12, abs=0.0)

@@ -1407,6 +1407,7 @@ def chance_above(
         )
     lower, upper, scale = directional_envelope(sims, alpha, observed=observed)
     outside = (observed < lower) | (observed > upper)
+    lower, upper = np.maximum(lower, 0.0), np.minimum(upper, 1.0)
     table = pd.DataFrame(
         {
             "rows": size,

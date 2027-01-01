@@ -3,7 +3,8 @@
 The browser has closed-form maths for a few families. Every other scalar family
 with a cdf and a quantile is drawn from :func:`law_tables`, which the server builds
 from the family's ``quantile`` and its log likelihood; a count law is drawn from
-:func:`count_tables`, and a readout's mean and spread come from :func:`law_moments`.
+:func:`count_tables`, or from :func:`count_groups` where its counts run high, and a
+readout's mean and spread come from :func:`law_moments`.
 
 Method
 ------
@@ -124,6 +125,14 @@ BASE_KNOTS = 29
 MAX_SPLITS = 7
 # The count bars reach 12 and ask for one more.
 COUNT_REACH = 13
+# Bars of one count each stand where they hold all but this chance of every law: what they leave
+# out is then shorter than the 1% line of the plot's chance axis.
+_COUNT_MISSED = 0.01
+# Grouped counts run between each end's 1 in 10,000 quantile, where the amount plots end too, in
+# this many equal round steps or fewer (one more where the first is moved down to a round count),
+# which leaves each bar about 20 px in a 1,000 px wide page.
+_COUNT_TAIL = 1e-4
+_COUNT_STEPS = 20
 
 _LN10 = math.log(10.0)
 _BELOW_ONE = np.nextafter(1.0, 0.0)
@@ -244,16 +253,22 @@ def _in_support(family: Any, theta: NDArray[np.float64]) -> NDArray[np.bool_]:
     usable = np.all(np.isfinite(theta), axis=1)
     for index, spec in enumerate(parameters):
         usable &= spec.support.contains(theta[:, index])
+    if hasattr(family, "has_law") and np.any(usable):
+        with np.errstate(all="ignore"):
+            usable[usable] = family.has_law(theta[usable])
     return usable
+
+
+def _at_every(call: Callable, values: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    """``call(value, row)``, a column per value and a row per row of ``theta``; NaN where refused."""
+    value, row = np.tile(values, len(theta)), np.repeat(theta, len(values), axis=0)
+    read = _refusals_as_nan(lambda keep: call(value[keep], row[keep]), len(value))
+    return read.reshape(len(theta), len(values))
 
 
 def _middle(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
     """Each row's quartiles and median, ``(n, 3)``, NaN where the family refuses the row's law."""
-    p = np.tile([0.25, 0.5, 0.75], len(theta))
-    rows = np.repeat(theta, 3, axis=0)
-    return _refusals_as_nan(lambda keep: family.quantile(p[keep], rows[keep]), len(p)).reshape(
-        -1, 3
-    )
+    return _at_every(family.quantile, np.array([0.25, 0.5, 0.75]), theta)
 
 
 def _atom_mass(family: Any, theta: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -540,6 +555,35 @@ def count_tables(family: Any, theta: NDArray) -> list[dict]:
             "sf": [max(0.0, 1.0 - math.fsum(pmf[:k])) for k in range(len(pmf))],
         }
     return tables
+
+
+def count_groups(family: Any, theta: NDArray) -> tuple[NDArray, NDArray] | None:
+    """Return ``(edges, chance)``, the counts in groups to draw the rows of ``theta`` in, or ``None``.
+
+    Group ``i`` holds the counts from ``edges[i]`` to ``edges[i + 1] - 1``, and ``chance[r, i]``
+    is row ``r``'s chance of it, 0 for a row with no law. ``None`` where counts 0 to 12 hold
+    nearly all of every law, where no law has finite end quantiles, and for a family without a
+    cdf and a quantile.
+    """
+    if not (family.capabilities.cdf and family.capabilities.quantile):
+        return None
+    usable = _in_support(family, theta)
+    laws = theta[usable]
+    if not np.any(_at_every(family.cdf, np.array([COUNT_REACH - 1.0]), laws) < 1.0 - _COUNT_MISSED):
+        return None
+    ends = _at_every(family.quantile, np.array([_COUNT_TAIL, 1.0 - _COUNT_TAIL]), laws)
+    low, high = np.fmin.reduce(ends[:, 0]), np.fmax.reduce(ends[:, 1])
+    if not np.isfinite(high - low):
+        return None
+    least = (high + 1.0 - low) / _COUNT_STEPS
+    power = 10.0 ** math.floor(math.log10(least))
+    width = max(2.0, min(m * power for m in (1, 2, 5, 10) if m * power >= least))
+    start = low // width * width
+    edges = start + width * np.arange((high - start) // width + 2.0)
+    below = _at_every(family.cdf, np.maximum(edges - 1.0, 0.0), laws)
+    chance = np.zeros((len(theta), len(edges) - 1))
+    chance[usable] = np.nan_to_num(np.diff(np.where(edges > 0.0, below, 0.0), axis=1))
+    return edges, chance
 
 
 def _moment(value: float) -> float | str | None:

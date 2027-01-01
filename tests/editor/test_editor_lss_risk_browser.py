@@ -271,7 +271,7 @@ def test_the_walk_multiplies_from_the_reference_risk_or_risk_a_to_the_selected_r
         assert page.locator('#riskPanel .risk-plots .risk-fill[data-risk="a"]').count() == 1
 
 
-def test_a_model_of_counts_draws_each_risks_chance_of_a_number_of_claims(chromium_browser):
+def test_a_model_of_counts_draws_each_risks_chance_of_each_count(chromium_browser):
     session = open_case(nb_case())
     with ExitStack() as resources:
         first = next(iter(session.terms))
@@ -287,20 +287,20 @@ def test_a_model_of_counts_draws_each_risks_chance_of_a_number_of_claims(chromiu
         _open_explain(page)
 
         figures = _table(page)["A"]
-        assert list(figures)[:5] == ["Mean", "No claim", "1 or more", "2 or more", "3 or more"]
-        none = float(figures["No claim"].rstrip("%"))
+        assert list(figures)[:5] == ["Mean", "Exactly 0", "1 or more", "2 or more", "3 or more"]
+        none = float(figures["Exactly 0"].rstrip("%"))
         some = float(figures["1 or more"].rstrip("%"))
         assert none + some == pytest.approx(100.0, abs=0.11)
         # A count has no line to place: only how its chances are written.
         assert page.locator("#riskPanel .distribution-line-input").is_hidden()
         assert page.locator('#riskPanel [data-style="one_in"]').is_visible()
-        # The distribution itself: a bar for no claim, one claim, two and so on.
+        # The distribution itself: a bar for 0 to 1, 2 to 3 and so on.
         assert page.locator('#riskPanel .risk-plots .risk-count-bar[data-risk="a"]').count() >= 2
         assert page.evaluate(_WALK_TITLE) == "Reference → A"
 
         page.locator('#riskPanel [data-style="one_in"]').click()
         # A chance of one half or more stays a percentage; the smaller one reads 1 in N.
-        likely, rare = ("No claim", "1 or more") if none >= some else ("1 or more", "No claim")
+        likely, rare = ("Exactly 0", "1 or more") if none >= some else ("1 or more", "Exactly 0")
         page.wait_for_function(f"() => ({_TABLE})().A[{rare!r}].startsWith('1 in ')")
         assert _table(page)["A"][likely].endswith("%")
 
@@ -553,7 +553,7 @@ def test_explain_draws_a_real_line_family(open_lss_editor_page):
         assert len(page.evaluate(_PLOT_PATHS)) == 2
         table = _table(page)
         assert list(table["A"])[-1] == "SD"
-        assert "No claim" not in table["A"]
+        assert "Exactly 0" not in table["A"]
         spread = reply["risks"][0]["moments"]["edited"]["spread"]
         assert float(table["A"]["SD"]) == pytest.approx(spread, rel=5e-3)
         head = page.locator("#riskPanel .risk-table thead th").last

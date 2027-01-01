@@ -383,8 +383,9 @@ def _redraw_statistics(
     observed: NDArray[np.float64],
     redraws: Callable[[], NDArray[np.float64]],
     count: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-    """Each redraw's staircase at the steps and its MCB, and the observed MCB they are ranked by.
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float, float]:
+    """Each redraw's staircase at the steps and its MCB, the observed MCB they are ranked by, and
+    the largest outcome of any row, observed or redrawn.
 
     A filtered evaluation (Shewchuk 1997): each MCB is read from the centred group totals with a
     forward error bound, and again from the per-row differences :func:`corp_decomposition` reads
@@ -461,8 +462,10 @@ def _redraw_statistics(
         observed_per_row = loose(observed_mcb, observed_bound)
         sims = np.empty((count, len(steps.starts)), dtype=np.float64)
         null_mcb = np.empty(count, dtype=np.float64)
+        largest = float(np.max(observed))
         for index in range(count):
             outcome = redraws()
+            largest = max(largest, float(np.max(outcome)))
             fit, mcb, bound = centred(outcome)
             sims[index] = fit.groups[steps.representative]
             near = not abs(mcb - observed_mcb) > bound + observed_bound
@@ -472,7 +475,7 @@ def _redraw_statistics(
             null_mcb[index] = mcb
         if observed_per_row:
             observed_mcb = per_row(observed, observed_fit)
-        return sims, null_mcb, observed_mcb
+        return sims, null_mcb, observed_mcb, largest
 
 
 # --------------------------------------------------------------------------- #
@@ -639,6 +642,7 @@ def _reliability(
     notes: list[str] = []
 
     sims = null_mcb = observed_mcb = None
+    largest = np.inf
     source: str = "none"
     count = 0
     if replicates is not None:
@@ -647,7 +651,7 @@ def _reliability(
         drawn = _supplied_rows(forecast, replicates)
         count = len(drawn)
         rows_iter = iter(drawn)
-        sims, null_mcb, observed_mcb = _redraw_statistics(
+        sims, null_mcb, observed_mcb, largest = _redraw_statistics(
             pooled,
             steps,
             x,
@@ -664,7 +668,7 @@ def _reliability(
         rng = np.random.default_rng(seed)
         draw = forecast.sampler
         count = n_redraws
-        sims, null_mcb, observed_mcb = _redraw_statistics(
+        sims, null_mcb, observed_mcb, largest = _redraw_statistics(
             pooled,
             steps,
             x,
@@ -689,9 +693,11 @@ def _reliability(
         from superglm.stats.bands import monte_carlo_level
 
         lower, upper, _ = directional_envelope(sims, alpha, heights)
+        flagged = (heights < lower) | (heights > upper)
         if np.all(outcome >= 0.0):
             lower = np.maximum(lower, 0.0)
-        flagged = (heights < lower) | (heights > upper)
+        # No average passes the largest outcome, observed or redrawn: 1 for an event.
+        upper = np.minimum(upper, largest)
         outside = int(np.count_nonzero(flagged))
         luck = monte_carlo_level(null_mcb, alpha=alpha, larger_is_extreme=True)
         # ranked against the observed MCB formed as each redraw's is, so a tie is exact

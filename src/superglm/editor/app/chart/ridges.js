@@ -5,6 +5,8 @@
  * here is pure; distribution_panel.js turns the numbers into SVG.
  */
 
+import { withUnit } from "../format.js";
+
 /** @typedef {import('../distribution/families.js').Law} Law */
 /** @typedef {Pick<import('./amount_axis.js').AmountAxis, "min" | "max">} AmountAxis */
 /** @typedef {[number, number]} RidgePoint  [the amount's axis coordinate, y] */
@@ -146,10 +148,9 @@ export const powerOfTen = (e) => `10${[...String(e)].map((c) => SUPERSCRIPT[c]).
  * @param {number} e @param {string | null} unit
  */
 export function decadeLabel(e, unit) {
-  const u = unit ?? "";
-  if (e >= 9) return `${u}${10 ** (e - 9)}bn`;
-  if (e >= 6) return `${u}${10 ** (e - 6)}m`;
-  if (e >= 3) return `${u}${10 ** (e - 3)}k`;
-  if (e >= -3) return `${u}${(10 ** e).toFixed(Math.max(0, -e))}`;
-  return `${u}${powerOfTen(e)}`;
+  if (e >= 9) return withUnit(`${10 ** (e - 9)}bn`, unit);
+  if (e >= 6) return withUnit(`${10 ** (e - 6)}m`, unit);
+  if (e >= 3) return withUnit(`${10 ** (e - 3)}k`, unit);
+  if (e >= -3) return withUnit((10 ** e).toFixed(Math.max(0, -e)), unit);
+  return withUnit(powerOfTen(e), unit);
 }

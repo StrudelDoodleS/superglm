@@ -378,7 +378,7 @@ def _level_sweep(view: LSSModelView, column: str, term: EditableTerm) -> dict[st
         "columns": [{"x": None, "level": level} for level in levels],
         "values": [present.get(level, level) for level in levels],
         "cap_note": (
-            f"Showing the {MAX_LEVELS} levels with the most exposure of {len(term.levels)}."
+            f"Showing the {MAX_LEVELS} levels with the greatest total weight of {len(term.levels)}."
             if capped
             else None
         ),
