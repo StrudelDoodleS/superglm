@@ -97,7 +97,7 @@ def _shrinkage_error(point: Point) -> float:
     1,100 fits of random books the error against the exact route had an rms of 1.1 of these.
     """
     if not np.isfinite(point.shrinkage) or not point.energy[-1] > 0.0:
-        return np.nan  # the scores then say nothing of the shrinkage
+        return np.nan  # NEON: the scores then say nothing of the shrinkage
     ratio = point.energy / point.scale
     on = ratio > 0.0
     root = np.sqrt(ratio[on])
@@ -140,7 +140,7 @@ class _Search:
         self.trace = whole  # of M, from the probes
         self.empty = reach <= data.rows * _EPS * whole
         # Pairs that explain a fifth of the variance: used only while REML wants no pairs.
-        self.working = 4.0 * reach / data.rows if shrinkage is None else shrinkage
+        self.working = shrinkage if np.isfinite(shrinkage) else 4.0 * reach / data.rows
         self.named, self.pairs = self.stored.taken.plain, np.zeros((0, probes + 1))
         self.off = False  # whether REML wanted no pairs at the last turn
 
@@ -226,11 +226,11 @@ class _Search:
             scale = scale[:, 1:] - own @ (own.T @ squares @ scale[:, 1:])
         values, vectors = np.linalg.eigh(scale.T @ squares @ scale)
         if not (check or values[-1] > 0.0):
-            return None  # nothing is left to add
+            return None  # NEON: nothing is left to add
         clear = int(np.sum(values > max(SPACE_FLOOR * values[-1], _MET)))
         clear = clear if check else max(clear, 1)
         needed = 2 * first + max(int(np.sum(values > _LEFT_OUT)), 1)
-        room = BLOCK * -(-needed // BLOCK) - 2 * first  # a part-full block costs the kernel as much
+        room = BLOCK * -(-needed // BLOCK) - 2 * first  # NEON: part-full costs as much
         kept = slice(len(values) - min(room, clear), None)
         block = scale @ (vectors[:, kept] / np.sqrt(values[kept]))
         core = None
@@ -326,7 +326,7 @@ def solve_space(
     data: Data,
     kernel,
     lambdas: NDArray,
-    shrinkage: float | None,
+    shrinkage: float,
     *,
     probes: int,
     seed: int,

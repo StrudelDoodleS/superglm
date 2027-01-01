@@ -7,6 +7,8 @@ with the package. ``test_reference_formulas_agree`` checks it against a third fo
 criterion.
 """
 
+import tracemalloc
+from dataclasses import replace
 from itertools import combinations
 from types import SimpleNamespace
 
@@ -16,7 +18,11 @@ from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
 from superglm.all_pairs import direct, iterative, krylov, passes, reml
+from superglm.all_pairs.columns import pair_columns
+from superglm.all_pairs.designs import DenseColumns
+from superglm.all_pairs.kernel import PairKernel
 from superglm.all_pairs.reml import Penalty, fit_pairs
+from tests.all_pairs_reference import explicit_matrix
 
 
 @pytest.fixture
@@ -55,9 +61,13 @@ class ExplicitKernel:
         ]
         self.Z = np.column_stack(parts) if parts else np.empty((n, 0))
         self.n, self.cells = self.Z.shape
-        rare = codes != self.columns.commonest
-        self.entries = int(sum((rare[:, a] & rare[:, b]).sum() for a, b in self.pairs))
         self.products = 0
+
+    def work(self, counted):
+        """The pairs of uncommon levels that the rows flagged have; a product reads them all."""
+        rare = self.columns.codes[counted] != self.columns.commonest
+        entries = int(sum((rare[:, a] & rare[:, b]).sum() for a, b in self.pairs))
+        return entries, entries
 
     def product(self, rows):
         self.products += rows.shape[1]
@@ -431,6 +441,7 @@ def test_no_pairs_left_is_named_only(kind):
     assert fit.route == "named only" and fit.shrinkage == np.inf and fit.products == 0
     np.testing.assert_allclose(np.log(fit.lambdas), off.x, atol=1e-3)
     np.testing.assert_allclose(fit.fitted, reference.fit(off.x, np.inf)[0], atol=1e-4)
+    np.testing.assert_allclose(data.X @ fit.coefficients, fit.fitted, atol=1e-10)
 
 
 @pytest.mark.parametrize("penalised", [False, True])
@@ -680,6 +691,140 @@ def test_auto_takes_the_cheaper_route():
     assert many.route == "krylov" and many.products > 0
 
 
+@pytest.mark.parametrize("kind", ["two columns", "ten columns"])
+def test_rows_without_weight_do_not_change_the_route(kind):
+    """24,000 of them beside 400 or 2,000 that count: the same predicted work and the same answer."""
+    rng = np.random.default_rng(2)
+    if kind == "two columns":
+        codes, levels = rng.integers(0, 35, (400, 2)), [35, 35]
+    else:
+        driver = rng.normal(size=(2000, 1))
+        codes = np.digitize(driver + rng.normal(size=(2000, 10)), [-1.0, 0.5, 1.5])
+        codes, levels = np.where(codes > 1, codes, 0), [4] * 10
+    rows = len(codes)
+    y = rng.normal(size=rows) + 1.5 * rng.normal(size=(35, 35))[codes[:, 0], codes[:, 1]]
+    more = np.vstack([codes, rng.permuted(codes[rng.integers(0, rows, 24_000)], axis=1)])
+    weights = np.r_[np.ones(rows), np.zeros(24_000)]
+    small = PairKernel(pair_columns(codes, levels))
+    large = PairKernel(pair_columns(more, levels, weights=weights))
+    assert (
+        large.work(weights > 0) == small.work(np.ones(rows, bool)) == (small.entries, small.visited)
+    )
+    design = DenseColumns(np.ones((rows, 1))), DenseColumns(np.ones((len(more), 1)))
+    plain = fit_pairs(design[0], [], small, y)
+    padded = fit_pairs(design[1], [], large, np.r_[y, np.zeros(24_000)], weights=weights)
+    assert padded.route == plain.route
+    assert padded.shrinkage == pytest.approx(plain.shrinkage, rel=1e-6)
+    np.testing.assert_allclose(padded.fitted[:rows], plain.fitted, atol=1e-6)
+
+
+def test_columns_in_no_pair_cost_the_exact_route_nothing():
+    """A constant column said to have 3,000 levels, and one of 3,000 levels left out of every pair."""
+    rng = np.random.default_rng(3)
+    codes = np.column_stack(
+        [rng.integers(0, 3, 6000), np.zeros(6000, int), rng.integers(0, 4, 6000)]
+    )
+    codes = np.column_stack([codes, np.arange(6000) // 2])
+    scale = np.ones((4, 4))
+    scale[:, 3] = 0.0
+    y = rng.normal(size=6000) + rng.normal(size=(3, 4))[codes[:, 0], codes[:, 2]]
+    design = DenseColumns(np.ones((6000, 1)))
+    plain = fit_pairs(design, [], PairKernel(pair_columns(codes[:, [0, 2]], [3, 4])), y)
+    kernel = PairKernel(pair_columns(codes, [3, 3000, 4, 3000], scale=scale))
+    tracemalloc.start()
+    try:
+        fit = fit_pairs(design, [], kernel, y)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert fit.route == plain.route == "direct" and peak < 20e6
+    assert fit.shrinkage == pytest.approx(plain.shrinkage, rel=1e-9)
+    np.testing.assert_allclose(fit.fitted, plain.fitted, atol=1e-10)
+
+
+def dense_error_bound(data, fit, weights, fixed):
+    """The bound on the distance from the converged fit, from a fit's own numbers and dense columns.
+
+    ``|r| / (2 sqrt(n lam))`` with ``r = Z'W(y - fitted) - lam u``, the residual of the pairs'
+    equations once the named coefficients are exact for these pairs, and ``fixed`` the penalty.
+    """
+    X, Z = data.X, data.kernel.Z
+    pairs = Z.T @ fit.pair_rows
+    right = X.T @ (weights * (data.y - Z @ pairs))
+    named = np.linalg.solve(X.T @ (weights[:, None] * X) + fixed, right)
+    residual = Z.T @ (weights * (data.y - X @ named - Z @ pairs)) - fit.shrinkage * pairs
+    return np.linalg.norm(residual) / (2.0 * np.sqrt(len(weights) * fit.shrinkage))
+
+
+@pytest.mark.parametrize("off", [0.0, 1e-3])
+def test_the_exact_routes_error_is_measured(monkeypatch, off):
+    """Coefficients put wrong by one part in a thousand, or by none, are found out by the kernel."""
+    data = book(seed=21)
+    weights = data.weights
+    data.kernel = ExplicitKernel(data.codes, weights=weights)
+    at = direct.DirectProfile.at
+
+    def shifted(profile, shrinkage):
+        point = at(profile, shrinkage)
+        return replace(point, pairs=point.pairs * (1.0 + off))
+
+    monkeypatch.setattr(direct.DirectProfile, "at", shifted)
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, data.kernel, data.y, weights=weights,
+        route="direct", start=([3.0], 4.0), max_rounds=0, tolerance=1e-5,
+    )  # fmt: skip
+    reference = Reference(data.X, data.penalties, data.kernel.Z, data.y, weights)
+    exact, _ = reference.fit(np.log([3.0]), np.log(4.0))
+    gap = weighted_rms(fit.fitted - exact, weights)
+    assert gap <= fit.solve_error + 1e-12
+    if off:
+        bound = dense_error_bound(data, fit, weights, np.diag([0.0, 3.0, 3.0, 3.0, 3.0]))
+        assert gap > 1e-5 and fit.solve_error == pytest.approx(bound, rel=1e-6)
+    assert fit.solve_error < (1e-2 if off else 1e-11)
+    assert fit.converged == (off == 0.0) and fit.products == 1
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_codes_not_seen_before_add_nothing_to_their_columns_pairs(route):
+    """The kernel's own unseen level, -1, on a tenth of the rows; the reference is explicit columns."""
+    data = book(seed=23, n=500, named="spline")
+    rng = np.random.default_rng(23)
+    codes = np.where(rng.random(data.codes.shape) < 0.1, -1, data.codes)
+    columns = pair_columns(codes, data.codes.max(axis=0) + 1, weights=data.weights)
+    lambdas, shrinkage = np.array([2.0, 5.0]), 3.0
+    reference = Reference(data.X, data.penalties, explicit_matrix(columns), data.y, data.weights)
+    exact, scale = reference.fit(np.log(lambdas), np.log(shrinkage))
+    fit = fit_pairs(
+        ExplicitNamed(data.X), data.penalties, PairKernel(columns), data.y, weights=data.weights,
+        route=route, tolerance=1e-7, start=(lambdas, shrinkage), max_rounds=0,
+    )  # fmt: skip
+    assert fit.converged and fit.scale == pytest.approx(scale, rel=1e-7)
+    np.testing.assert_allclose(fit.fitted, exact, atol=1e-6)
+
+
+def test_the_exact_routes_information_matches_the_joint_normal_equations():
+    """``F'H^-1 F`` from the whole penalised Hessian ``H``, pairs and named terms together."""
+    data = book(seed=24, named="spline")
+    lambdas, shrinkage = np.array([2.0, 5.0]), 3.0
+    regression = reml._prepare(
+        ExplicitNamed(data.X), data.penalties, data.y, np.ones(len(data.y)), passes.Threads(1)
+    )
+    pairs = direct.DirectPairs(
+        data.kernel.columns, regression.named, regression.weights, regression.response
+    )
+    profile = direct.DirectProfile(pairs, regression.smoothing, lambdas, regression.freedom)
+    joint = np.column_stack([data.X, data.kernel.Z])
+    parts = np.zeros((3, *(joint.shape[1],) * 2))
+    for part, value, penalty in zip(parts, lambdas, data.penalties):
+        part[penalty.where, penalty.where] = value * penalty.matrix
+    parts[2][np.diag_indices(len(parts[2]))] = shrinkage * (np.arange(joint.shape[1]) >= 13)
+    hessian = joint.T @ joint + parts.sum(axis=0)
+    gradients = parts @ np.linalg.solve(hessian, joint.T @ regression.response)
+    expected = gradients @ np.linalg.solve(hessian, gradients.T)
+    assert np.abs(expected[2, :2]).min() > 0.01 * np.diag(expected).min()
+    np.testing.assert_allclose(profile.at(shrinkage).coupling, expected, rtol=1e-8)
+
+
 def test_direct_route_equals_krylov():
     """At the same smoothing and shrinkage every number agrees, the traces to the probes' error."""
     data = book(seed=11, n=900, sizes=(4, 6, 5), named="spline")
@@ -860,6 +1005,34 @@ def test_pairs_that_explain_nothing_have_no_uncertainty(ridge):
     np.testing.assert_allclose(fit.fitted, 0.5 * y if ridge else 0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("shrinkage", [1e-3, 1e-7, 1e-12])
+def test_the_exact_route_keeps_its_digits_at_small_shrinkages(shrinkage):
+    """Two balanced yes/no columns whose pair is one direction of weight ``n / 4``, in closed form.
+
+    The fitted values are the pair's effect times ``n / (n + 4 shrinkage)``; its row vector is a
+    difference of numbers that agree in all but the last digits when the shrinkage is small.
+    """
+    n = 65_536
+    codes = (np.arange(n)[:, None] >> np.arange(3)) & 1
+    first, second, other = 1.0 - 2.0 * codes.T
+    kernel = PairKernel(pair_columns(codes[:, :2], [2, 2]))
+    y = first * second + 0.03 * other
+    fit = fit_pairs(
+        DenseColumns(np.ones((n, 1))), [], kernel, y, route="direct", start=([], shrinkage),
+        max_rounds=0,
+    )  # fmt: skip
+    kept = n / (n + 4.0 * shrinkage)
+    gap = np.sqrt(np.mean((fit.fitted - kept * first * second) ** 2))
+    assert gap <= 1e-11
+    # What rounding leaves of a residual grows with the root of weight over shrinkage in the bound.
+    assert gap <= fit.solve_error <= 1e-12 * np.sqrt(n / shrinkage)
+    assert fit.converged
+    loss = n * (0.03**2 + (1.0 - kept))
+    assert fit.scale == pytest.approx(loss / (n - 1), rel=1e-11)
+    from_rows = kernel.product(fit.pair_rows)
+    np.testing.assert_allclose(fit.coefficients[0] + from_rows, fit.fitted, atol=1e-12)
+
+
 @pytest.mark.parametrize("signal", [10.0, 18.0])
 def test_a_round_limit_keeps_the_last_choice_and_says_so(signal):
     """One round is too few for two turns: "no pairs" stays "no pairs"."""
@@ -930,6 +1103,62 @@ def test_probe_noise_takes_no_more_than_a_term_has(few_probes):
             start=([200.0], 0.05), max_rounds=0,
         )  # fmt: skip
         assert 0.0 < fit.named_edf[0] < own
+
+
+def test_the_stated_error_of_the_shrinkage_covers_its_spread_over_seeds():
+    """Two factors beside coarser copies of themselves, whose pairs can take over the factors.
+
+    The probes' noise reaches the shrinkage through the factors' smoothing too: the shrinkage's own
+    information alone would state 0.7 of the spread.
+    """
+    rng = np.random.default_rng(3)
+    first, second = (rng.integers(0, 6, 800) for _ in range(2))
+    kernel = ExplicitKernel(np.column_stack([first, second, first // 2, second // 2]))
+    X = np.column_stack([np.ones(800), np.eye(6)[first], np.eye(6)[second]])
+    penalties = [Penalty(slice(a, a + 6), np.ones(6), 6) for a in (1, 7)]
+    y = X[:, 1:] @ rng.normal(size=12) * 0.2 + 0.3 * kernel.Z @ rng.normal(size=kernel.cells)
+    y = y + rng.normal(size=800)
+    fits = [
+        fit_pairs(
+            ExplicitNamed(X), penalties, kernel, y, route="krylov", probes=40, seed=seed,
+            tolerance=1e-3,
+        )
+        for seed in range(40)
+    ]  # fmt: skip
+    spread = np.std([np.log(fit.shrinkage) for fit in fits], ddof=1)
+    stated = np.sqrt(np.mean([fit.log_shrinkage_error**2 for fit in fits]))
+    assert 0.85 * spread < stated < 2.0 * spread
+
+
+def test_probe_noise_is_weighed_against_what_the_space_leaves_open():
+    """Barely shrunk pairs, whose share of a factor the stored space holds nearly all of.
+
+    Eight probes say less about the rest than the space does: taken at their word, within what
+    the factor has, they leave errors of 0.26 and not 0.15 in its effective coefficients.
+    """
+    rng = np.random.default_rng(0)
+    shared = rng.normal(size=900)
+    codes = np.column_stack(
+        [
+            np.digitize(shared + 0.5 * rng.normal(size=900), np.linspace(-1, 1, levels - 1))
+            for levels in (4, 5, 3)
+        ]
+    )
+    kernel = ExplicitKernel(codes)
+    X = np.column_stack([np.ones(900), np.eye(4)[codes[:, 0]], np.eye(5)[codes[:, 1]]])
+    penalties = [Penalty(slice(1, 5), np.ones(4), 4), Penalty(slice(5, 10), np.ones(5), 5)]
+    y = kernel.Z @ rng.normal(size=kernel.cells) + X[:, 1:] @ rng.normal(size=9) * 0.3
+    y = y + rng.normal(size=900)
+    settings = {"start": ([20.0, 20.0], 0.05), "max_rounds": 0}
+    exact = fit_pairs(ExplicitNamed(X), penalties, kernel, y, route="direct", **settings).named_edf
+    gaps = [
+        fit_pairs(
+            ExplicitNamed(X), penalties, kernel, y, route="krylov", probes=8, seed=seed, **settings
+        ).named_edf[0]
+        - exact[0]
+        for seed in range(20)
+    ]
+    assert np.sqrt(np.mean(np.square(gaps))) < 0.2
 
 
 def test_named_terms_lose_what_the_pairs_take():

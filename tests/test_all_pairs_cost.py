@@ -139,6 +139,29 @@ def test_few_steps_reach_a_balanced_factors_maximum_from_any_distance(
     assert len(factorisations) <= 6
 
 
+def test_steps_that_overshoot_are_halved_between_the_places_they_came_from(factorisations):
+    """Four small ridges on 102 rows of tangled columns, where full steps jump about the maximum.
+
+    Halving settles them in 13 factorisations; without it they take 22.
+    """
+    rng = np.random.default_rng(191)
+    rows, count = int(rng.integers(30, 200)), int(rng.integers(2, 6))
+    ends = 1 + np.r_[0, np.cumsum(rng.integers(1, 6, count))]
+    size = int(ends[-1]) - 1
+    tangle = np.eye(size)
+    plain = rng.normal(size=(rows, size))
+    tangle = tangle + rng.normal(size=(size, size)) * rng.choice([0, 0.5, 2.0])
+    design = np.column_stack([np.ones(rows), plain @ tangle])
+    response = design[:, 1:] @ (rng.normal(size=size) * rng.choice([0.03, 0.1, 0.3]))
+    response = response + rng.normal(size=rows)
+    penalties = [
+        Penalty(slice(a, b), np.ones(b - a), int(b - a)) for a, b in zip(ends[:-1], ends[1:])
+    ]
+    kernel = PairKernel(pair_columns(np.zeros((rows, 1), int), [1]))
+    fit = reml.fit_pairs(DenseColumns(design), penalties, kernel, response, tolerance=1e-4)
+    assert fit.converged and len(factorisations) <= 16
+
+
 def test_a_factor_without_signal_stays_at_infinity(factorisations):
     """Less variance between the levels than chance leaves: no step back, and no step is wasted."""
     factor = OneFactor(-0.4)

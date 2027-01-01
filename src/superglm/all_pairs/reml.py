@@ -19,7 +19,7 @@ from superglm.all_pairs.direct import DirectPairs, DirectProfile, coordinates, d
 from superglm.all_pairs.iterative import solve_space
 from superglm.all_pairs.named import NamedDesign, Penalty, Smoothing
 from superglm.all_pairs.passes import Threads
-from superglm.all_pairs.profile import Point, best_shrinkage
+from superglm.all_pairs.profile import Point
 from superglm.all_pairs.projected import ProjectedProfile, Projection
 from superglm.all_pairs.regression import FINER, Data, PairsFit, result, true_fit
 
@@ -30,13 +30,13 @@ _EPS = float(np.finfo(np.float64).eps)
 #: statistical error. On the tables of ``climb`` 0.3 saved a factorisation at most, 0.003 took up to 8
 #: more, and all three took the same kernel calls.
 _ALONE = 0.03
-#: Centring wipes out a random probe of one pair of two-level columns three times in eight, and a fit
-#: whose probes are all wiped out finds no pairs: one time in seven with 2 probes, in 2,500 with 8.
+#: NEON: centring wipes out a random probe of one pair of two-level columns three times in eight, and a
+#: fit whose probes are all wiped out finds no pairs: one time in seven with 2 probes, in 2,500 with 8.
 _LEAST_PROBES = 8
-#: A residual is rounding when its root mean square is below this many units of the raw response's.
-#: Exact fits left 0.2 to 0.9 of one, on bases from an intercept to raw powers up to the fifth.
+#: NEON: a residual is rounding when its root mean square is below this many units of the raw response's.
+#: Exact fits left 0.1 to 0.9 of one, on bases from an intercept to raw powers up to the fifth.
 _ROUNDING = 16.0
-#: Named terms that leave a larger share of the response than this at their lowest smoothing do not
+#: NEON: named terms that leave a larger share of the response than this at their lowest smoothing do not
 #: fit it exactly. An exact fit leaves 1e-8 of it there, more where the penalty outweighs the data.
 _NEAR_EXACT = 1e-3
 
@@ -88,7 +88,7 @@ def solve_direct(
     data: Data,
     kernel,
     lambdas: NDArray,
-    shrinkage: float | None,
+    shrinkage: float,
     *,
     tolerance: float,
     max_rounds: int,
@@ -102,18 +102,16 @@ def solve_direct(
     if max_rounds:
         point, converged = Climb(problem).top(lambdas, FINER * tolerance)
     else:
-        point = profile.at(best_shrinkage(profile) if shrinkage is None else shrinkage)
-        converged = True
+        point, converged = profile.at(shrinkage), True
     true = None
     if np.isfinite(point.shrinkage):
-        fitted = data.named.multiply(point.named[:, None])[:, 0] + direct.fitted(point.pairs)
-        # At the solution lam u = Z'W(y - fitted), so the noise over lam gives u its row vector.
-        core = data.root * (data.response - fitted) / point.shrinkage
-        pairs = kernel.product((data.root * core)[:, None])[:, 0]
+        rows = direct.row_vector(point.pairs)
+        pairs = kernel.product(rows[:, None])[:, 0]
+        core = np.divide(rows, data.root, where=data.root > 0.0, out=np.zeros(len(rows)))
         true = true_fit(data, data.smoothing.at(point.lambdas), point.shrinkage, core, pairs)
-        # The trace of Z'WZ is more than its norm, and the residual is rounding alone.
-        size = np.sqrt(direct.values.sum()) * np.linalg.norm(true.rest)
+        size = float(np.linalg.norm(direct.gather(data.root * true.rest)))
         true = replace(true, error=data.error_bound(size, point.shrinkage))
+        converged = converged and true.error <= tolerance * data.typical_error(point)
     return result(
         data, point, true, route="direct", rounds=min(max_rounds, 1),
         products=0 if true is None else 1, converged=converged,
@@ -190,21 +188,18 @@ def fit_pairs(
     values, threads = np.where(used, response, 0.0), Threads(kernel.threads)
     with threads.pool():
         data = _prepare(named, penalties, values, weights, threads)
-        lambdas, shrinkage = data.smoothing.unit.copy(), None
+        lambdas, shrinkage = data.smoothing.unit.copy(), np.inf
         if start is not None:
-            lambdas, shrinkage = (value / data.weight_unit for value in start)
+            lambdas, shrinkage = start[0] / data.weight_unit, start[1] / data.weight_unit
             lambdas = data.smoothing.clip(lambdas) if max_rounds else lambdas
-        alone = _NamedOnly(data)
+        alone, held = _NamedOnly(data), max_rounds == 0
         square = float(data.weights @ (values / data.response_unit) ** 2)
-        if _fits_exactly(data, alone, square, held=max_rounds == 0):
-            return _exact_fit(
-                data, lambdas if max_rounds == 0 else data.smoothing.clip(0.0 * lambdas)
-            )
-        if start is None and max_rounds:
+        if _fits_exactly(data, alone, square, held):
+            return _exact_fit(data, lambdas if held else data.smoothing.lowest)
+        if start is None:
             lambdas = Climb(alone).top(lambdas, _ALONE)[0].lambdas
         fit = None
-        if kernel.cells and (max_rounds or shrinkage is None or np.isfinite(shrinkage)):
-            shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
+        if kernel.cells and not (held and np.isinf(shrinkage)):
             settings = {"tolerance": tolerance, "max_rounds": max_rounds}
             if route == "auto":
                 route = "direct" if direct_is_cheaper(kernel, named.size, used) else "krylov"
@@ -236,8 +231,8 @@ def _prepare(
 ) -> Data:
     """The weighted regression in its own units, with the unpenalised columns' fit taken off.
 
-    A response with a large mean would otherwise lose digits in every sum of squares. The second
-    pass takes off what rounding left of the first, which grows with the columns' collinearity.
+    A response with a large mean would otherwise lose digits in every sum of squares. NEON: the
+    second pass takes off what rounding left of the first, which grows with the columns' collinearity.
     """
     rows = int(np.count_nonzero(weights))
     weight_unit = _power_of_two(float(np.max(weights)))
@@ -267,7 +262,7 @@ def _prepare(
 
 
 def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> bool:
-    """Whether the named terms leave nothing but rounding to estimate the noise from.
+    """NEON: whether the named terms leave nothing but rounding to estimate the noise from.
 
     ``square`` is the sum of squares of the raw response, whose rounding stays in every residual.
     With the smoothing ``held`` the penalised loss is zero only when the unpenalised columns fit the
@@ -280,18 +275,18 @@ def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> b
     if held:
         return False
     with data.threads.dense(data.smoothing.size):
-        fixed = data.smoothing.at(data.smoothing.clip(np.zeros(len(data.smoothing.penalties))))
+        fixed = data.smoothing.at(data.smoothing.lowest)
     if alone.square - data.right @ fixed.solve(data.right) > _NEAR_EXACT * alone.square:
         return False
     rest = data.root * data.response
-    for _ in range(3):  # each pass takes off what the lowest smoothing left of the one before
+    for _ in range(3):  # NEON: each takes off what the lowest smoothing left of the last
         rest = data.eliminate(fixed, rest)
     spare = data.freedom - np.sum(fixed.rank_terms - fixed.traces)
     return bool(rest @ rest <= rounding and spare > 0.5)
 
 
 def _exact_fit(data: Data, lambdas: NDArray) -> PairsFit:
-    """The named terms' fit, with a warning that it leaves no noise to estimate."""
+    """NEON: the named terms' fit, with a warning that it leaves no noise to estimate."""
     warnings.warn(
         "NEON: the named terms fit the response exactly, so the noise variance cannot be "
         "estimated: scale is nan, and no pairs were fitted.",

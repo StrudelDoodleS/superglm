@@ -51,7 +51,7 @@ def coordinates(columns) -> int:
 def direct_is_cheaper(kernel, named: int, counted: NDArray) -> bool:
     """Whether the exact route is predicted to take less time beside ``named`` coefficients.
 
-    Only the rows that ``counted`` flags go into it: rows of no weight must not change the route,
+    NEON: only the rows that ``counted`` flags go into it: rows of no weight must not change the route,
     as the routes' answers differ by the random probes.
     """
     size = coordinates(kernel.columns)
@@ -109,8 +109,8 @@ def _add_rows(codes, used, slots, slot_starts, mains, cells, widths, weights, va
 class PairContrasts:
     """Orthonormal coordinates for every pair's centred cells.
 
-    ``used`` are the columns of some pair; every other list goes by their places in it, ``pairs``
-    too. ``tables[c]`` holds a column's coordinates by level, with a last row of zeros that code -1
+    NEON: ``used`` are the columns of some pair; every other list goes by their places in it,
+    ``pairs`` too. ``tables[c]`` holds a column's coordinates by level, with a last row of zeros that code -1
     (an unseen level) reaches.
     """
 
@@ -192,7 +192,8 @@ class DirectPairs:
     """The regression on the named terms and every pair, in the eigenvectors of ``Z'WZ``."""
 
     def __init__(self, columns, named: NamedDesign, weights: NDArray, response: NDArray):
-        self.contrasts = contrasts = PairContrasts(columns)
+        self.contrasts, self.weights = PairContrasts(columns), weights
+        contrasts = self.contrasts
         gram = np.zeros((contrasts.raw, contrasts.raw))
         right = contrasts.contrast(contrasts.add_rows(weights, response[:, None], gram))[:, 0]
         gram += np.triu(gram, 1).T
@@ -218,6 +219,22 @@ class DirectPairs:
 
     def fitted(self, pairs: NDArray) -> NDArray:
         return self.contrasts.fitted(self.vectors @ pairs)
+
+    def gather(self, rows: NDArray) -> NDArray:
+        """NEON: ``Z' rows``."""
+        raw = self.contrasts.add_rows(np.ones(len(rows)), rows[:, None], np.empty((0, 0)))
+        return self.vectors.T @ self.contrasts.contrast(raw)[:, 0]
+
+    def row_vector(self, pairs: NDArray) -> NDArray:
+        """NEON: the shortest ``a`` with ``Z' a = pairs``: ``W Z (Z'WZ)^-1 pairs``, refined once.
+
+        At the solution the residuals over the shrinkage are another, but so long at a small one
+        that their last digits outweigh ``pairs``. What ``Z'WZ`` holds only by rounding is left out.
+        """
+        floor = len(self.values) * np.finfo(float).eps * self.values.max(initial=0.0)
+        inverse = np.divide(1.0, self.values, where=self.values > floor, out=0.0 * self.values)
+        rows = self.weights * self.fitted(inverse * pairs)
+        return rows + self.weights * self.fitted(inverse * (pairs - self.gather(rows)))
 
 
 @dataclass(frozen=True)
