@@ -1228,3 +1228,40 @@ def test_a_hurdle_quantile_refuses_a_level_outside_0_to_1(level):
     theta = np.array([[2.0, 0.5, 0.3]])
     with pytest.raises(ValueError, match=r"probabilities must lie strictly inside \(0, 1\)"):
         sg.Hurdle(sg.LogNormalLS()).quantile(level, theta)
+
+
+@pytest.mark.parametrize("zero", [1e-6, 0.2, 0.999])
+@pytest.mark.parametrize("mean, size", [(1e-18, None), (1e-9, None), (1e-18, 2.0), (4e-16, 2e-17)])
+def test_a_count_hurdle_keeps_its_score_where_nearly_every_base_count_is_0(mean, size, zero):
+    """The CRPS against sums of the law's own terms at 50 digits. Scaled from the base's score, it
+    read 0 for every count at a mean of 1e-18, and -8 at a mean of 4e-16 and a size of 2e-17."""
+    family = sg.Hurdle(sg.PoissonLS() if size is None else sg.NegativeBinomialLS())
+    reach, counts = 60 if size in (None, 2.0) else 3000, [0, 1, 2, 3, 40, 5000]
+    with mp.workdps(50):
+        ratio = mp.mpf(mean) if size is None else mp.mpf(mean) / (mp.mpf(mean) + mp.mpf(size))
+        terms = [mp.mpf(1)]
+        for k in range(1, reach + 1):
+            terms.append(terms[-1] * ratio / k * (1 if size is None else k - 1 + mp.mpf(size)))
+        cdf, scale = [mp.mpf(zero)], (1 - mp.mpf(zero)) / sum(terms[1:])
+        for term in terms[1:]:
+            cdf.append(cdf[-1] + scale * term)
+        expected = [
+            float(sum((c - (k >= y)) ** 2 for k, c in enumerate(cdf)) + max(y - len(cdf), 0))
+            for y in counts
+        ]
+    theta = np.tile([[mean, *([] if size is None else [size]), zero]], (len(counts), 1))
+    read = crps_closed_form(family, np.array(counts, dtype=float), theta)
+    np.testing.assert_allclose(read, expected, rtol=1e-9, atol=1e-12)
+
+
+def test_a_fitted_level_whose_positive_counts_are_all_1_keeps_its_score():
+    """Three factors whose low levels hold only zeros and ones together drive the base mean to
+    nothing. Their row is 0 with a chance of 0.2 and 1 otherwise, and its score read 0."""
+    levels = [["low" if i == j else "high" for j in range(4)] for i in range(3)]
+    X = pd.DataFrame({name: np.repeat(row, 50) for name, row in zip("abc", levels, strict=True)})
+    y = np.r_[np.tile([0.0, 1, 1, 1, 1], 30), np.tile([0.0, 177, 176, 177, 178], 10)]
+    family = sg.Hurdle(sg.PoissonLS())
+    model = SuperLSS(family, family.mean(cat("a"), cat("b"), cat("c")), family.zero()).fit(X, y)
+    rows = pd.DataFrame({"a": ["low"] * 3, "b": ["low"] * 3, "c": ["low"] * 3})
+    by_hand = [0.8**2, 0.2**2, 0.2**2 + 1.0]
+    np.testing.assert_allclose(model.scores(rows, np.arange(3.0))["crps"], by_hand, atol=1e-6)

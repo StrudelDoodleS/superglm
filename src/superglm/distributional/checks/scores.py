@@ -504,7 +504,33 @@ def _zero_part_crps(
     none = own(law, np.full(len(response), start), base)
     with np.errstate(invalid="ignore"):
         score = kept * own(law, start + above, base) + (1.0 - kept) * (above - kept * none)
+    steep = family.count_response & (kept > _STEEPEST)
+    if np.any(steep):
+        score[steep] = _steep_hurdle_crps(law, above[steep], base[steep], kept[steep], none[steep])
     return np.where(np.isposinf(none), np.inf, below + score)
+
+
+#: The ``kept`` past which a count hurdle's score leaves its base's: rounding in the base score
+#: grows as ``kept**2``, to about 1e-10 here.
+_STEEPEST = 1e3
+
+
+def _steep_hurdle_crps(
+    law: Any, y: NDArray, base: NDArray, kept: NDArray, none: NDArray
+) -> NDArray[np.float64]:
+    """Return a count hurdle's CRPS at ``y >= 0`` as ``y - 2 k E[min(X, y)] + k^2 C(0)``, where
+    ``X`` is a base count, ``k`` is ``kept`` and ``C(0)``, the base score at 0, is the sum of
+    ``P(X > j)^2``. ``E[X; X <= j]`` is the mean times the cdf at ``j - 1``, of size + 1 for a
+    negative binomial."""
+    count, mean = np.floor(y), base[:, 0]
+    if base.shape[1] == 1:  # A Poisson mean is under 0.001 here, so five terms are the whole sum.
+        none = sum(law.survival(j, base) ** 2 for j in range(5))
+        under = np.where(count < 1.0, 0.0, special.pdtr(np.maximum(count - 1.0, 0.0), mean))
+    else:
+        size, total = base[:, 1], base.sum(axis=1)
+        under = negative_binomial_tail(count - 1.0, size + 1.0, size / total, mean / total)
+    limited = mean * under + y * law.survival(count, base)
+    return y + kept * (kept * none - 2.0 * limited)
 
 
 def _gamma_mixture_crps(family: Any, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
