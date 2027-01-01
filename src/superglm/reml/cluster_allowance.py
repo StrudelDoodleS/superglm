@@ -43,17 +43,19 @@ def smoothing_allowance(
     own, mine = mode.parts(parts)
     found, extra = Spread.empty(mode), np.zeros((1 + len(mode.beta),) * 2)
     for j, part in enumerate(parts):
-        if not (told[j] > 0.0 and len(part.root) and noise[j] > 0.0):
+        many = part.at == mode.effect and len(part.root) > _KNOWN
+        if many or not (told[j] > 0.0 and len(part.root) and noise[j] > 0.0):
             continue
-        if j != mine:
+        if j not in mine:
             system = mode.told, mode.penalty, mode.right
             found.core += told[j] * _one_allowance(system, own, weights, j, float(noise[j]))
-        elif len(part.root) <= _KNOWN:
+        else:
             extra += told[j] * _one_allowance(mode.dense(), parts, weights, j, float(noise[j]))
     return mode.whole(found) + extra
 
 
-# Above this many random effect levels, smoothing uncertainty shifts errors by under 0.5%.
+# Above this many random effect levels, smoothing uncertainty shifts errors by under 0.5%. Applied
+# only to the widest random effect of a ``SuperGLM`` (``Mode.effect``).
 _KNOWN = 500
 
 
@@ -80,8 +82,8 @@ def likeliest(
     another penalty shares its directions.
     """
     others, mine = mode.parts(parts)
-    system = mode.dense() if j == mine else (mode.told, mode.penalty, mode.right)
-    alone = _alone(system, parts if j == mine else others, weights, j)
+    system = mode.dense() if j in mine else (mode.told, mode.penalty, mode.right)
+    alone = _alone(system, parts if j in mine else others, weights, j)
     *_, information, right, penalty, beside = alone
     if np.any(beside) or not np.any(information):
         return np.inf
@@ -137,7 +139,7 @@ def _alone(system, parts, weights, j: int) -> tuple:
             block += its
     held, across = whole[np.ix_(~own, ~own)], whole[np.ix_(~own, own)]
     # Scale each profiled-out column by its own information so covariate units do not affect it.
-    size = np.sqrt(np.diag(held))
+    size = np.sqrt(np.maximum(np.diag(held), 0.0))
     size = np.where(size > 0.0, size, 1.0)[:, None]
     held = held / size / size.T
     held[np.diag_indices_from(held)] += _HELD

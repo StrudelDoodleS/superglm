@@ -19,15 +19,17 @@ the same way; ``C_i`` extends this to coupled parameter curvatures.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from functools import cached_property
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, RandomEffectGroupMatrix
+from superglm.reml.cluster_levels import Levels, repeated, term_taken_out, wide_terms
 from superglm.reml.cluster_mode import Mode, _inverse, _pieces, summed_rows
 
 if TYPE_CHECKING:
@@ -78,12 +80,47 @@ class StackedRows(DesignMatrix):
         self.group_matrices = tuple(matrices)
         self.n, self.p = factor.shape[0] * factor.shape[1], layout.n_coefficients
         self.shape = self.n, self.p
+        #: Rows over every term, for a view from ``without``.
+        self.whole: StackedRows | None = None
 
     @staticmethod
     def slopes(state: PredictorState) -> slice:
         """Return the slice of ``state``'s non-intercept columns in the stacked layout."""
         stop = state.coefficient_slice.stop
         return slice(stop - state.design.p, stop)
+
+    def widest(self) -> dict[int, int]:
+        """Return ``{predictor: term}`` for the widest eligible factor or random effect.
+
+        Includes every predictor whose widest eligible term (at least ``_WIDE`` columns) shares
+        the same width and row level codes. Returns an empty dict if no term qualifies.
+        """
+        alike: dict[tuple[int, bytes], dict[int, int]] = {}
+        for k, state in enumerate(self.states):
+            if wide := wide_terms(state.design, any_effect=False):
+                at, code, _ = term_taken_out(state.design, wide[0])
+                alike.setdefault((at.stop - at.start, code.tobytes()), {})[k] = wide[0]
+        return alike[max(alike, key=lambda its: its[0])] if alike else {}
+
+    def without(self, terms: Mapping[int, int]) -> StackedRows:
+        """Return a ``StackedRows`` view omitting term ``terms[k]`` from each predictor ``k``.
+
+        Records ``self`` in ``whole`` and keeps the remaining columns' ``middles``.
+        """
+        states, middles, start = [], list(self.middles), 0
+        for k, state in enumerate(self.states):
+            lead, design = int(state.intercept_index is not None), state.design
+            if k in terms:
+                own, _, design = term_taken_out(design, terms[k])
+                middles[k] = np.delete(middles[k], own)
+            at = slice(start, start + lead + design.p)
+            place = {"coefficient_slice": at, "intercept_index": start if lead else None}
+            states.append(replace(state, design=design, **place))
+            start = at.stop
+        layout: Any = SimpleNamespace(predictors=tuple(states), n_coefficients=start)
+        found = StackedRows(layout, self.factor)
+        found.whole, found.middles = self, middles
+        return found
 
     def own_curvature(self, k: int) -> NDArray[np.float64]:
         """Return parameter ``k``'s diagonal curvature on each of the ``n`` observations."""
@@ -180,7 +217,11 @@ class StackedRows(DesignMatrix):
         from superglm.distributional.solver.assembly import grouped_curvature
 
         whole = grouped_curvature(self.layout, curvature.T, factors=factors)
-        found = self.turn.T @ whole @ self.turn
+        # ``turn`` differs from the identity only in the rows of the intercepts.
+        at = [s.intercept_index for s in self.states if s.intercept_index is not None]
+        less = self.turn[at] - np.eye(self.p)[at]
+        found = whole + less.T @ whole[at]
+        found += found[:, at] @ less
         if np.any(np.diag(whole) > _CENTRED_AFTER * np.diag(found)):
             found = sum((rows.T @ rows for rows in self.pieces()), np.zeros_like(whole))
         return 0.5 * (found + found.T)
@@ -218,8 +259,8 @@ def stacked_mode(
 
     ``score`` and ``curvature`` follow ``row_factor``; ``beta`` and the scaled smoothing penalty
     ``penalty`` (``StackedLayout.penalty_matrix``) lie in layout coordinates. Column 0 of the
-    returned ``Mode`` is an unused placeholder intercept with zero inverse block, so layout column
-    ``j`` sits at index ``1 + j`` and each predictor's intercept sits in its centred coordinates
+    returned ``Mode`` is an unused placeholder intercept, so layout column ``j`` sits at index
+    ``1 + j`` and each predictor's intercept sits in its centred coordinates
     (``StackedRows.middles``). Because the distributional likelihood is complete, ``phi`` is ``1``.
     Intercept entries in ``Mode.beta`` are zeroed as for a zero-mean response. ``factors`` reuses
     weight-independent term products across search refits, and ``tilt`` supplies any extra
@@ -227,13 +268,64 @@ def stacked_mode(
     """
     factor, residual = row_factor(score, curvature)
     design = StackedRows(layout, factor)
-    data, bordered, inverse = np.zeros((3, 1 + design.p, 1 + design.p))
+    data, bordered = np.zeros((2, 1 + design.p, 1 + design.p))
     data[0, 0], bordered[1:, 1:] = design.n, penalty
     data[1:, 1:] = design.gram(curvature, factors)
-    inverse[1:, 1:] = _inverse(data[1:, 1:] + penalty)
     slopes = np.array(beta, dtype=np.float64)
     slopes[[s.intercept_index for s in layout.predictors if s.intercept_index is not None]] = 0.0
-    centre, ones = (np.zeros(design.p), None), np.ones(design.n)
-    solved = design, centre, residual.ravel(), ones, slopes, inverse, data, bordered, 1.0
+    rows = residual.ravel(), np.ones(design.n), slopes
+    found = _beside_levels(design, rows, data, bordered)
+    if found is None:
+        centre, inverse = (np.zeros(design.p), None), _inverse(data + bordered)
+        found = Mode.solved(design, centre, *rows, inverse, data, bordered, 1.0)
     own = None if tilt is None else np.append(0.0, design.turn.T @ tilt)
-    return replace(Mode.solved(*solved), tilt=own)
+    return replace(found, tilt=own)
+
+
+def _beside_levels(
+    design: StackedRows,
+    rows: tuple[NDArray, NDArray, NDArray],
+    data: NDArray,
+    penalty: NDArray,
+) -> Mode | None:
+    """Return a ``Mode`` solving out ``design.widest()``, or ``None`` to carry all columns.
+
+    Returns ``None`` when no term is wide enough or ``repeated`` flags collinearity in the
+    reduced system. ``data`` and ``penalty`` cover ``(0, layout_coefficients)`` with ``data``
+    centred on each predictor's intercept. Uncentres the level blocks so each pseudo-row carries
+    one entry per predictor (``lever``), recording the centring shifts in ``Levels.centring``.
+    """
+    chosen = design.widest()
+    if not chosen:
+        return None
+    left, at, means, effect = design.without(chosen), [], [], True
+    for k, i in chosen.items():
+        state, intercept = design.states[k], left.states[k].intercept_index
+        effect &= type(state.design.group_matrices[i]) is RandomEffectGroupMatrix
+        own, code, _ = term_taken_out(state.design, i)
+        start = 1 + design.slopes(state).start
+        at.append(slice(start + own.start, start + own.stop))
+        means.append(np.zeros((own.stop - own.start, 1 + left.p)))
+        if intercept is not None:
+            means[-1][:, 1 + intercept] = design.middles[k][own]
+    columns = np.stack([np.arange(its.start, its.stop) for its in at], axis=1)
+    centring, o = np.stack(means, axis=1), np.delete(np.arange(len(data)), columns)
+    among, across = data[columns[:, :, None], columns[:, None]], data[columns[..., None], o]
+    data, penalty, held = data[np.ix_(o, o)], penalty[np.ix_(o, o)], np.diag(penalty)[columns]
+    moved = centring @ data
+    beside = (across + 0.5 * moved) @ centring.transpose(0, 2, 1)
+    levels = Levels(
+        tuple(at),
+        np.repeat(code, len(design.states)),
+        among + beside + beside.transpose(0, 2, 1),
+        held,
+        across + moved,
+        centring.reshape(-1, len(o)),
+        np.stack([design.weight(k) for k in chosen], axis=1),
+        effect,
+    )
+    found = Mode(left, (np.zeros(left.p), None), *rows, data, data, penalty, 1.0, levels)
+    whole = found.told + penalty
+    if repeated(whole, np.diag(data) + np.diag(penalty)):
+        return None
+    return replace(found, inverse=_inverse(whole))

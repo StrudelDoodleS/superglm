@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import scipy.linalg
 from numpy.typing import NDArray
 
 from superglm.distributional.family import (
@@ -74,6 +75,10 @@ from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
+# Minimum reciprocal condition number for accepting ``_posvx`` in ``_toward`` before falling back
+# to ``_inverse``, matching ``_inverse``'s ``1e-12`` eigenvalue cutoff.
+_APART = 1e-12
+(_posvx,) = scipy.linalg.get_lapack_funcs(("posvx",), dtype=np.float64)
 _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgError)
 
 
@@ -305,13 +310,18 @@ class LssRows:
 def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return ``fit``'s coefficients one Newton step towards ``penalty``, without rereading rows."""
     pull = penalty - fit.penalty
-    step = _inverse(fit.terminal_penalized_curvature + pull) @ (pull @ fit.coefficients)
-    return fit.coefficients - step
+    whole, target = fit.terminal_penalized_curvature + pull, pull @ fit.coefficients
+    # A Cholesky factor costs a tenth of the eigenvalues that columns repeating each other need.
+    *_, step, apart, _, _, failed = _posvx(whole, target)
+    if failed or apart < _APART:
+        return fit.coefficients - _inverse(whole) @ target
+    return fit.coefficients - step.ravel()
 
 
 def _stacked(mode: Mode) -> StackedRows:
+    """Return the full ``StackedRows`` of ``mode`` covering every term."""
     assert isinstance(mode.design, StackedRows)
-    return mode.design
+    return mode.design.whole or mode.design
 
 
 # ── the search ────────────────────────────────────────────────────────────────

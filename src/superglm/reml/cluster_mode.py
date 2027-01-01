@@ -1,12 +1,13 @@
 """Fitted coefficient mode in the form cluster noise needs, and compact row sums over clusters.
 
-``Mode`` holds a penalised coefficient mode in centred coordinates with the widest random effect
-solved out; ``Part`` names a curve or coefficient to measure; ``Spread`` accumulates outer
-products of coefficient changes; ``has_levels`` checks whether ``Mode`` solves out a random
-effect; ``summed_rows`` sums design rows over cluster ranges without forming a dense matrix.
+``Mode`` holds a penalised coefficient mode in centred coordinates with the levels of the widest
+factor or random effect solved out. ``Part`` names a curve or coefficient to measure, ``Spread``
+accumulates outer products of coefficient changes, and ``summed_rows`` sums design rows over
+cluster ranges without forming a dense matrix.
 
-Not here: cluster noise and jackknife covariances (``reml.cluster_noise``), errors of
-single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
+Not here: the eliminated levels and term selection (``reml.cluster_levels``), measured directions
+(``reml.cluster_directions``), cluster noise and jackknife covariances (``reml.cluster_noise``),
+errors of single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
 (``reml.cluster_allowance``), the rows of several link predictors (``reml.stacked_rows``), and the
 fits that produce a mode (``model.cluster_rows``).
 """
@@ -16,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import cast
 
 import numpy as np
 import scipy.linalg
@@ -25,6 +25,7 @@ from numpy.typing import NDArray
 
 from superglm._parallel import resolve_max_memory
 from superglm.group_matrix import DesignMatrix, RandomEffectGroupMatrix, SparseSSPGroupMatrix
+from superglm.reml.cluster_levels import Levels, over, repeated, term_taken_out, wide_terms
 
 # Memory limit in bytes per cluster batch (capped at a quarter of max_memory), sized to stay within
 # a core's cache: measuring 3,000 clusters of 20 rows took 162 ms at 32 MB, 79 at 4 and 114 at 1.
@@ -44,33 +45,13 @@ class Part:
 
 
 @dataclass(frozen=True)
-class Levels:
-    """Levels of the widest random effect, held apart from the remaining columns in a ``Mode``.
-
-    ``at`` gives their slice in ``(intercept, slopes)`` and ``code`` maps each row to its random
-    effect level. Per level, ``information`` is the curvature sum ``h_k``, ``penalty`` is the
-    diagonal smoothing penalty, and ``met`` is ``H_ko``, the curvature-weighted sum of its rows
-    over the other columns. When no random effect is present, ``at`` is empty and every row has
-    code ``0`` (one past the last level).
-    """
-
-    at: slice
-    code: NDArray[np.intp]
-    information: NDArray[np.float64]
-    penalty: NDArray[np.float64]
-    met: NDArray[np.float64]
-
-    @property
-    def count(self) -> int:
-        return self.at.stop - self.at.start
-
-
-@dataclass(frozen=True)
 class _Sums:
-    """Per-cluster weighted row sums over the core columns and met random effect levels.
+    """Per-cluster weighted row sums over the core columns and the solved-out levels met.
 
     First axis indexes clusters: ``products`` is ``J``, ``score`` is ``t``, and for each ``level``
-    met, ``met`` is the row sum ``R``, ``curvature`` is ``h``, and ``own`` is the level score ``s``.
+    met, ``met`` is the row sum ``R``, ``curvature`` is the level block ``h`` and ``own`` is the
+    level score ``s``. Those three carry ``Levels.size`` axes for the level's coefficients
+    (``(size, width)``, ``(size, size)`` and ``(size,)``).
     """
 
     products: NDArray[np.float64]
@@ -91,18 +72,21 @@ class Spread:
 
     @classmethod
     def empty(cls, mode: Mode) -> Spread:
-        width, levels = len(mode.data), mode.levels.count
+        width, levels = len(mode.data), len(mode.levels.columns)
         return cls(np.zeros((width,) * 2), np.zeros((width, levels)), np.zeros((levels,) * 2))
 
     def add(self, change: NDArray, level: NDArray, own: NDArray) -> None:
-        """Accumulate ``change`` (cluster, core) and ``own`` (cluster, levels) at ``level``."""
+        """Accumulate ``change`` (cluster, core) and ``own`` (cluster, level, its coefficients) at
+        ``level``."""
         self.core += change.T @ change
         if self.own.size:
-            start = np.arange(0, level.size + 1, level.shape[1])
-            shape = (len(change), len(self.own) + 1)
+            size = own.shape[2]
+            level = level[..., None] * size + np.arange(size)
+            start = np.arange(0, level.size + 1, level.shape[1] * size)
+            shape = (len(change), len(self.own) + size)
             each = scipy.sparse.csr_array((own.ravel(), level.ravel(), start), shape=shape)
             each.sum_duplicates()
-            each = each[:, :-1]
+            each = each[:, :-size]
             each.eliminate_zeros()
             # When clusters encounter many levels, a dense product is faster than sparse.
             if 8 * each.nnz > len(change) * len(self.own):
@@ -114,17 +98,20 @@ class Spread:
 
 @dataclass(frozen=True)
 class Mode:
-    """Penalised coefficient mode at fixed smoothing with the widest random effect solved out.
+    """Penalised coefficient mode at fixed smoothing with the levels of the widest term solved out.
 
     Let ``o`` denote the intercept and slopes of the remaining terms, and ``l_k = h_k + penalty_k``.
-    Solving out random effect level ``k`` maps its row ``z`` to ``z_o + F_k`` with
+    Solving out level ``k`` maps its row ``z`` to ``z_o + F_k`` with
     ``F_k = -H_ko / l_k``, replaces ``A`` by ``C = A_oo - H_ok H_ko / l``, and adds ``1 / l_k``
     to ``z' A^+ z`` for two rows sharing level ``k``. Cluster sums then operate on ``o`` alone.
     ``design``, ``centre``, ``data`` (``H_oo``), ``penalty`` (``S_oo``) and ``inverse`` (``C^+``)
     are over ``o`` with the intercept centred at no level; ``beta`` holds all slopes; ``score``
     and ``curvature`` are per row in solver units; ``phi`` is the row dispersion in the same units.
-    ``tilt``, when present, adds an outer-criterion score contribution to each column of ``o``
-    alongside the row scores and smoothing penalty.
+    ``tilt``, when present, adds an outer-criterion score contribution to each column of
+    ``(centred intercept, all slopes)`` alongside the row scores and smoothing penalty. ``effect``
+    marks the widest random effect of a ``SuperGLM``, whether solved out or not: its straight-curve
+    bound uses uncentred level curvature, it is never measured as one block, and its smoothing
+    allowance is omitted above ``cluster_allowance._KNOWN`` levels.
     """
 
     design: DesignMatrix
@@ -137,29 +124,33 @@ class Mode:
     penalty: NDArray[np.float64]
     phi: float
     levels: Levels
+    effect: slice | None = None
     tilt: NDArray[np.float64] | None = None
 
     @classmethod
     def solved(cls, design, centre, score, curvature, beta, inverse, data, penalty, phi) -> Mode:
-        """Build a ``Mode`` with no random effect from solver matrices.
+        """Build a ``Mode`` with no levels solved out from solver matrices.
 
         Matrices are indexed over ``(centred intercept, slopes)``.
         """
-        none = np.zeros(0)
-        code = np.zeros(design.n, dtype=np.intp)
-        levels = Levels(slice(0, 0), code, none, none, np.zeros((0, len(data))))
+        code, met = np.zeros(design.n, dtype=np.intp), np.zeros((0, 1, len(data)))
+        levels = Levels((slice(0, 0),), code, met[:, :, :1], met[:, 0, :1], met, met[:, 0])
         return cls(design, centre, score, curvature, beta, inverse, data, penalty, phi, levels)
 
     @classmethod
-    def beside_levels(cls, design, score, curvature, beta, penalty, phi, kept: dict) -> Mode:
-        """Build a ``Mode`` with the widest random effect solved out in one row pass.
+    def beside_levels(
+        cls, design, i, score, curvature, beta, penalty, phi, kept: dict
+    ) -> Mode | None:
+        """Build a ``Mode`` with the levels of term ``i`` solved out in one row pass.
 
         ``penalty`` is indexed over ``(intercept, slopes)``. ``kept`` caches the row-pass sums and
-        reuses them across calls while ``curvature`` is bit-for-bit identical.
+        reuses them across calls while ``curvature`` is bit-for-bit identical. Returns ``None``
+        when term ``i`` is a factor and ``repeated`` detects collinearity in the reduced system.
         """
         from superglm.solvers.centered_system import _design_leaf_parts, build_centered_system
 
-        at, code, others = _widest(design)
+        at, code, others = term_taken_out(design, i)
+        at = slice(1 + at.start, 1 + at.stop)
         if "curvature" not in kept or not np.array_equal(kept["curvature"], curvature):
             data = np.zeros((1 + others.p,) * 2)
             centre: tuple[NDArray, NDArray | None] = np.zeros(0), None
@@ -172,27 +163,35 @@ class Mode:
                     penalty=np.zeros((others.p,) * 2),
                 )
                 centre, data[1:, 1:] = system.centre_pair(), system.data_gram
-            order = np.argsort(code, kind="stable")
-            sizes = np.bincount(code, minlength=at.stop - at.start)
-            start = np.concatenate(([0], np.cumsum(sizes)))
+            count = at.stop - at.start
+            start = np.concatenate(([0], np.cumsum(np.bincount(code, minlength=count)[:count])))
+            order = np.argsort(code, kind="stable")[: start[-1]]  # rows at no level come last
             middle = centre[0] if centre[1] is None else centre[0] + centre[1]
             leaves = _design_leaf_parts(others).parts
             met = summed_rows(others, leaves, middle, curvature[order], order, start)
             kept.update(curvature=curvature, data=data, centre=centre, met=met)
         data, met = kept["data"], kept["met"]
         others_at = np.delete(np.arange(len(penalty)), at)
-        levels = Levels(at, code, met[:, 0], np.diag(penalty)[at], met)
-        own = levels.information + levels.penalty
-        beside = penalty[np.ix_(others_at, others_at)]
-        whole = data + beside - met.T @ _over(met, np.broadcast_to(own[:, None], met.shape))
-        inverse = _inverse(whole)
-        centre = kept["centre"]
-        return cls(others, centre, score, curvature, beta, inverse, data, beside, phi, levels)
+        centring = np.zeros_like(met)
+        centring[:, 0] = met[:, 0] / data[0, 0]
+        own = met[:, :1, None], np.diag(penalty)[at][:, None], met[:, None], centring
+        effects = [type(matrix) is RandomEffectGroupMatrix for matrix in design.group_matrices]
+        levels = Levels((at,), code, *own, effect=effects[i])
+        beside, centre = penalty[np.ix_(others_at, others_at)], kept["centre"]
+        found = cls(others, centre, score, curvature, beta, data, data, beside, phi, levels)
+        whole = found.told + beside
+        if not effects[i] and repeated(whole, np.diag(data) + np.diag(beside)):
+            return None
+        if any(effects):
+            own = term_taken_out(design, wide_terms(design)[-1])[0]
+            found = replace(found, effect=slice(1 + own.start, 1 + own.stop))
+        return replace(found, inverse=_inverse(whole))
 
     @cached_property
     def others(self) -> NDArray[np.intp]:
         """Indices of the non-level columns ``o`` in ``(intercept, slopes)``."""
-        return np.delete(np.arange(len(self.data) + self.levels.count), self.levels.at)
+        columns = self.levels.columns
+        return np.delete(np.arange(len(self.data) + len(columns)), columns)
 
     @cached_property
     def leaves(self) -> tuple:
@@ -202,23 +201,26 @@ class Mode:
 
     @cached_property
     def middle(self) -> NDArray[np.float64]:
-        """Curvature-weighted mean of every slope column."""
-        high, low = self.centre
-        return self._every(high if low is None else high + low, self.mean)[1:]
+        """Curvature-weighted mean of every slope column relative to the mode's intercept.
 
-    @cached_property
-    def mean(self) -> NDArray[np.float64]:
-        """Each random effect level's share of total curvature (its column mean)."""
-        return self.levels.information / self.data[0, 0]
+        Entries are ``0`` where columns are centred on a predictor's own intercept rather than
+        column 0 (as recorded in ``Levels.centring``).
+        """
+        high, low = self.centre
+        return self._every(high if low is None else high + low, self.levels.centring[:, 0])[1:]
 
     @cached_property
     def spread(self) -> NDArray[np.float64]:
         """Total curvature, followed by each slope's curvature-weighted sum of squares.
 
-        Sums are centred on each column's mean, except for the solved-out random-effect levels.
+        Sums are centred on each column's mean, except for the levels of ``effect``.
         """
-        size = self._every(np.diag(self.data)[1:], self.levels.information)
-        size[0] = self.data[0, 0]
+        own = np.diagonal(self.levels.information, axis1=1, axis2=2).ravel()
+        own = own * (1.0 - np.sum(self.levels.centring, axis=1))
+        size, total = self._every(np.diag(self.data)[1:], own), self.data[0, 0]
+        size[0] = total
+        if self.effect is not None:
+            size[self.effect] += np.append(0.0, self.middle)[self.effect] ** 2 * total
         return size
 
     @cached_property
@@ -234,53 +236,66 @@ class Mode:
         data, penalty, met = (np.array(x) for x in (self.data, self.penalty, self.levels.met))
         for each in (data, penalty):
             each[gone], each[:, gone] = 0.0, 0.0
-        met[:, gone] = 0.0
+        met[..., gone] = 0.0
         found = replace(self, data=data, penalty=penalty, levels=replace(self.levels, met=met))
         return replace(found, inverse=_inverse(found.told + penalty))
 
     @cached_property
-    def precision(self) -> NDArray[np.float64]:
-        """Total precision ``l_k`` per level, with a trailing zero for rows at no level."""
-        return np.append(self.levels.information + self.levels.penalty, 0.0)
-
-    @cached_property
     def pull(self) -> NDArray[np.float64]:
-        """Inverse precision ``1 / l_k`` per level, with a trailing zero for rows at no level."""
-        return _over(np.ones(len(self.precision)), self.precision)
+        """Inverse precision ``(H_kk + S_kk)^+`` per level, with a trailing zero block.
+
+        Holds a ``size x size`` block per level (scalar ``1 / l_k`` for one predictor). The
+        trailing zero block serves rows at no level.
+        """
+        return self.levels.half @ self.levels.half.transpose(0, 2, 1)
 
     @cached_property
     def scale(self) -> NDArray[np.float64]:
         """Curvature-weighted standard deviation per column of ``(centred intercept, all slopes)``.
 
-        Zero-variance columns (including the intercept) return ``1.0``.
+        The levels of ``effect`` are not centred (as in ``spread``). Zero-variance columns and the
+        leading intercept return ``1.0``.
         """
-        size = self._every(np.diag(self.data)[1:] / self.data[0, 0], self.mean * (1.0 - self.mean))
+        size = self.spread / self.data[0, 0]
         return np.where(size > 0.0, np.sqrt(np.maximum(size, 0.0)), 1.0)
 
     @cached_property
     def carry(self) -> NDArray[np.float64]:
         """Row shift ``F`` added per solved-out level, with a trailing zero row for no level."""
         met = self.levels.met
-        return np.vstack([-self.pull[:-1, None] * met, np.zeros((1, met.shape[1]))])
+        return np.concatenate([-self.pull[:-1] @ met, np.zeros((1, *met.shape[1:]))])
+
+    @property
+    def lifts(self) -> NDArray[np.float64]:
+        """Flattened level shifts ``F`` of shape ``(len(Levels.columns), len(data))``."""
+        return self.carry[:-1].reshape(-1, len(self.data))
+
+    @cached_property
+    def onto(self) -> NDArray[np.float64]:
+        """Linear map from core ``o`` to full ``(centred intercept, slopes)`` coordinates."""
+        found = np.zeros((len(self.data) + len(self.lifts), len(self.data)))
+        found[self.others] = np.eye(len(self.data)) + self.levels.centring.T @ self.lifts
+        found[self.levels.columns] = self.lifts
+        return found
 
     @cached_property
     def told(self) -> NDArray[np.float64]:
         """Information on ``o`` with the levels' penalty folded into the data: ``C - S_oo``."""
-        return self.data + self.levels.met.T @ self.carry[:-1]
+        return self.data + self.levels.met.reshape(self.lifts.shape).T @ self.lifts
 
     @cached_property
     def sums(self) -> _Sums:
         """Full-dataset row sums formatted as a single cluster."""
-        levels, carry = self.levels, self.carry[:-1]
-        met = levels.met + levels.information[:, None] * carry
-        products = self.data + carry.T @ levels.met + met.T @ carry
+        levels, lifts = self.levels, self.lifts
+        met = levels.met + levels.information @ self.carry[:-1]
+        products = self.told + met.reshape(lifts.shape).T @ lifts
         return _Sums(
             products[None],
             np.zeros((1, len(products))),
             np.arange(levels.count)[None],
             met[None],
             levels.information[None],
-            np.zeros((1, levels.count)),
+            np.zeros((1, levels.count, levels.size)),
         )
 
     @cached_property
@@ -290,59 +305,80 @@ class Mode:
         Avoids multiplying by ``S_oo``, which would introduce rounding error at large smoothing
         parameters.
         """
+        core, own = self._target
+        return core + own @ self.lifts
+
+    @cached_property
+    def _target(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Return ``A @ beta`` split into ``o`` and uncentred solved-out levels.
+
+        Formed from data products, summed row scores and ``tilt`` rather than multiplying by ``S``,
+        preserving outer-criterion terms on columns not balanced by a smoothing penalty.
+        """
         high, low = self.centre
-        total = float(np.sum(self.score))
+        total, levels = float(np.sum(self.score)), self.levels
         slopes = self.design.rmatvec(self.score) - (high if low is None else high + low) * total
-        found = self.told @ self._fitted + np.concatenate([[total], slopes])
-        return found if self.tilt is None else found + self.tilt
+        met, effects = levels.met.reshape(self.lifts.shape), self._effects
+        core = self.data @ self._fitted + met.T @ effects + np.append(total, slopes)
+        own = levels.information @ effects.reshape(levels.count, levels.size, 1)
+        for a, each in enumerate(levels.times(self.score, np.arange(len(self.score))).T):
+            own[:, a, 0] += np.bincount(levels.code, each, levels.count + 1)[: levels.count]
+        whole = own.ravel() + met @ self._fitted
+        if self.tilt is None:
+            return core, whole
+        beside = self.tilt[self.others]
+        return core + beside, whole + self.tilt[levels.columns] + levels.centring @ beside
 
     @cached_property
     def _fitted(self) -> NDArray[np.float64]:
         """Coefficients on ``o`` for a zero-mean response, intercept shifted by the levels' mean."""
-        levels = self.beta[self.levels.at.start - 1 : self.levels.at.stop - 1]
-        shift = self.mean @ levels if self.levels.count else 0.0
-        return np.concatenate([[-shift], self.beta[self.others[1:] - 1]])
+        own = np.append(0.0, self.beta[self.others[1:] - 1])
+        return own - self._effects @ self.levels.centring
+
+    @property
+    def _effects(self) -> NDArray[np.float64]:
+        """Fitted coefficients of the solved-out levels, ordered by ``Levels.columns``."""
+        return np.append(0.0, self.beta)[self.levels.columns]
 
     def _every(self, others: NDArray, levels: NDArray) -> NDArray[np.float64]:
         """Combine ``others`` and ``levels`` into ``(intercept, slopes)`` with a zero intercept."""
-        found = np.zeros(len(self.data) + self.levels.count)
-        found[self.others[1:]], found[self.levels.at] = others, levels
+        found = np.zeros(len(self.data) + len(levels))
+        found[self.others[1:]], found[self.levels.columns] = others, levels
         return found
 
     def dense(self) -> tuple[NDArray, NDArray, NDArray]:
         """Return dense ``(H, S, A @ beta)`` over ``(centred intercept, slopes)`` with levels."""
-        levels, o = self.levels, self.others
-        k = np.arange(levels.at.start, levels.at.stop)
+        levels, o, k = self.levels, self.others, self.levels.columns
         data, penalty = np.zeros((2, len(o) + len(k), len(o) + len(k)))
         data[np.ix_(o, o)], penalty[np.ix_(o, o)] = self.data, self.penalty
-        across = np.array(levels.met)
-        across[:, 0] = 0.0
-        data[np.ix_(k, o)], data[np.ix_(o, k)] = across, across.T
-        data[np.ix_(k, k)] = np.diag(levels.information) - self.data[0, 0] * np.outer(
-            self.mean, self.mean
-        )
-        penalty[k, k] = levels.penalty
-        effects = self.beta[levels.at.start - 1 : levels.at.stop - 1] if levels.count else k
-        score = np.bincount(levels.code, self.score, len(k) + 1)[:-1]
-        own = levels.met @ self._fitted + levels.information * effects + score
-        right = self._every(self.right[1:] - own @ self.carry[:-1, 1:], own)
+        met, moved = levels.met.reshape(self.lifts.shape), levels.centring @ self.data
+        data[np.ix_(k, o)], data[np.ix_(o, k)] = met - moved, (met - moved).T
+        among = (met - 0.5 * moved) @ levels.centring.T
+        data[np.ix_(k, k)], penalty[k, k] = -among - among.T, levels.penalty.ravel()
+        each = k.reshape(-1, levels.size)
+        data[each[:, :, None], each[:, None]] += levels.information
+        right, (core, own) = np.zeros(len(data)), self._target
+        right[o], right[k] = np.append(0.0, core[1:]), own
+        right[k] -= levels.centring @ right[o]
         return data, penalty, right
 
-    def parts(self, parts: Sequence[Part]) -> tuple[list[Part], int | None]:
-        """Map ``parts`` onto ``o`` and return the index of any part on the solved-out levels.
+    def parts(self, parts: Sequence[Part]) -> tuple[list[Part], dict[int, int]]:
+        """Map ``parts`` onto ``o``, with ``{index: predictor}`` of those on the solved-out levels.
 
-        Replaces a solved-out level part with an empty ``Part``; returns ``None`` if none matches.
+        Replaces a solved-out level part with an empty ``Part``.
         """
-        found, mine, at = [], None, self.levels.at
+        found, mine, levels = [], {}, self.levels
         for i, part in enumerate(parts):
             own, root = part.at, part.root
             if isinstance(own, np.ndarray):
-                found.append(Part(own - self.levels.count * (own >= at.stop), root))
-                continue
-            shift = self.levels.count if own.start >= at.stop else 0
-            if self.levels.count and own == at:
-                mine, own, root, shift = i, slice(0, 0), np.zeros((0, 0)), 0
-            found.append(Part(slice(own.start - shift, own.stop - shift), root))
+                every = slice(0, len(self.data))
+                found.append(Part(every, root @ self.onto[own]) if levels.count else part)
+            elif own in levels.at:
+                mine[i] = levels.at.index(own)
+                found.append(Part(slice(0, 0), np.zeros((0, 0))))
+            else:
+                first = int(np.searchsorted(self.others, own.start))
+                found.append(Part(slice(first, first + own.stop - own.start), root))
         return found, mine
 
     def rows(self, at: NDArray[np.intp], scale: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -351,25 +387,32 @@ class Mode:
         from superglm.reml.stacked_rows import StackedRows
 
         found = np.empty((len(at), len(self.data)))
-        found[:, 0] = scale
         if isinstance(self.design, StackedRows):
+            found[:, 0] = 0.0
             self.design.fill(at, scale, found[:, 1:])
-            return found
-        high, low = self.centre
-        about = {"center": high, "center_lo": low, "row_scale": scale}
-        _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
+        else:
+            found[:, 0] = scale
+            high, low = self.centre
+            about = {"center": high, "center_lo": low, "row_scale": scale}
+            _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
         if self.levels.count:
-            found += scale[:, None] * self.carry[self.levels.code[at]]
+            lever, carry = self.levels.times(scale, at), self.carry[self.levels.code[at]]
+            found += np.einsum("ma,mad->md", lever, carry)
         return found
 
     def taken(self, at: slice, penalty: NDArray[np.float64]) -> float:
         """Compute ``tr(A^+ P)`` for a penalty matrix ``P`` on columns ``at``."""
         (part,), mine = self.parts([Part(at, penalty)])
-        if mine is None:
+        if not mine:
             return float(np.sum(self.inverse[part.at, part.at] * penalty))
-        lifted = self.carry[:-1]
-        own = self.pull[:-1] + np.sum(lifted @ self.inverse * lifted, axis=1)
-        return float(np.sum(np.diag(penalty) * own))
+        return float(np.sum(np.diag(penalty) * self._own_inverse[:, mine[0]]))
+
+    @cached_property
+    def _own_inverse(self) -> NDArray[np.float64]:
+        """Diagonal entries of ``A^+`` on the solved-out levels, shaped ``(count, size)``."""
+        lifted = np.sum(self.lifts @ self.inverse * self.lifts, axis=1)
+        own = np.diagonal(self.pull[:-1], axis1=1, axis2=2)
+        return own + lifted.reshape(own.shape)
 
     def against_data(self, at: slice, penalty: NDArray, rank: int) -> NDArray[np.float64]:
         """Return generalised eigenvalues of ``penalty`` against the data block on ``at`` alone.
@@ -379,13 +422,13 @@ class Mode:
         carry no data information (such as the penalised part of a curve on a two-valued column)
         and are returned as ``inf``.
         """
-        (part,), mine = self.parts([Part(at, penalty)])
-        if mine is not None:
-            data = self.levels.information
+        if at == self.effect:
+            data = self.spread[at]
             least = 1e-12 * max(float(np.mean(data)), 1e-300)
             values, own = np.diag(penalty) / (data + least), data / (data + least)
         else:
-            data = np.array(self.data[part.at, part.at])
+            (part,), mine = self.parts([Part(at, penalty)])
+            data = self.dense()[0][at, at] if mine else np.array(self.data[part.at, part.at])
             least = 1e-12 * max(float(np.trace(data)) / len(data), 1e-300)
             data[np.diag_indices_from(data)] += least
             values, axes = scipy.linalg.eigh(penalty, data, check_finite=False)
@@ -397,11 +440,15 @@ class Mode:
     def freedom(self) -> NDArray[np.float64]:
         """Per-column effective degrees of freedom over ``(intercept, slopes)``.
 
-        Computed on the core columns ``o`` via ``diag(C^+ told)``; returns ``0`` on the intercept
-        and on solved-out ``levels``.
+        Computed on the core columns ``o`` via ``diag(C^+ told)`` and on the levels by what their
+        penalty leaves; returns ``0`` on the intercept and on ``effect``.
         """
-        own = np.sum(self.inverse * self.told, axis=1)
-        return self._every(own[1:], np.zeros(self.levels.count))
+        own, levels = np.sum(self.inverse * self.told, axis=1), self.levels
+        left = (self._own_inverse > 0.0) - levels.penalty * self._own_inverse
+        found = self._every(own[1:], left.ravel())
+        if self.effect is not None:
+            found[self.effect] = 0.0
+        return found
 
     @cached_property
     def half(self) -> NDArray[np.float64]:
@@ -421,48 +468,26 @@ class Mode:
 
         One row per change; ``own`` adds into the solved-out levels indexed by ``level``.
         """
-        at, found = self.levels.at, np.empty((len(change), len(self.data) + self.levels.count))
-        each = np.zeros((len(change), self.levels.count + 1))
+        found = np.empty((len(change), len(self.data) + len(self.lifts)))
+        each = np.zeros((len(change), self.levels.count + 1, self.levels.size))
         np.add.at(each, (np.arange(len(change))[:, None], level), own)
-        levels = each[:, :-1] + change @ self.carry[:-1].T
-        found[:, self.others], found[:, at] = change, levels
-        found[:, 0] += levels @ self.mean
+        levels = each[:, :-1].reshape(len(change), len(self.lifts)) + change @ self.lifts.T
+        found[:, self.others] = change + levels @ self.levels.centring
+        found[:, self.levels.columns] = levels
         return found
 
     def whole(self, spread: Spread) -> NDArray[np.float64]:
         """Expand ``spread`` into a sum of ``v v'`` over ``(centred intercept, all slopes)``."""
-        o, k = self.others, np.arange(self.levels.at.start, self.levels.at.stop)
-        lifted, found = self.carry[:-1], np.empty((len(self.data) + len(k),) * 2)
-        found[np.ix_(o, o)] = spread.core
-        if len(k):
-            across = lifted @ spread.core + spread.across.T
-            found[np.ix_(k, o)], found[np.ix_(o, k)] = across, across.T
-            beside = lifted @ spread.across
-            found[np.ix_(k, k)] = lifted @ spread.core @ lifted.T + beside + beside.T + spread.own
-            found[0] += self.mean @ found[k]
-            found[:, 0] += found[:, k] @ self.mean
+        o, k, lifted, turn = self.others, self.levels.columns, self.lifts, self.levels.centring
+        found = np.empty((len(o) + len(k),) * 2)
+        across, beside = lifted @ spread.core + spread.across.T, lifted @ spread.across
+        among = lifted @ spread.core @ lifted.T + beside + beside.T + spread.own
+        # The levels centred: their effects at their means go to the intercept.
+        moved = turn.T @ (across + 0.5 * among @ turn)
+        found[np.ix_(o, o)] = spread.core + moved + moved.T
+        across = across + among @ turn
+        found[np.ix_(k, o)], found[np.ix_(o, k)], found[np.ix_(k, k)] = across, across.T, among
         return found
-
-
-def has_levels(design: DesignMatrix) -> bool:
-    """Return whether ``design`` contains a random effect whose levels ``Mode`` solves out."""
-    return any(type(matrix) is RandomEffectGroupMatrix for matrix in design.group_matrices)
-
-
-def _widest(design: DesignMatrix) -> tuple[slice, NDArray[np.intp], DesignMatrix]:
-    """Return the widest random effect's slice, row level codes and remaining ``DesignMatrix``.
-
-    The column slice indexes ``(intercept, slopes)``.
-    """
-    matrices = design.group_matrices
-    wide = [i for i, matrix in enumerate(matrices) if type(matrix) is RandomEffectGroupMatrix]
-    widest = max(wide, key=lambda i: matrices[i].shape[1])
-    levels = matrices[widest].shape[1]
-    first = 1 + sum(matrix.shape[1] for matrix in matrices[:widest])
-    codes = cast(RandomEffectGroupMatrix, matrices[widest]).codes
-    others = [matrix for i, matrix in enumerate(matrices) if i != widest]
-    left = DesignMatrix(others, design.n, design.p - levels)
-    return slice(first, first + levels), codes, left
 
 
 def summed_rows(design, leaves, centre, values, rows, start) -> NDArray[np.float64]:
@@ -503,14 +528,15 @@ def summed_rows(design, leaves, centre, values, rows, start) -> NDArray[np.float
 
 
 def _batches(sizes: NDArray[np.intp], each: NDArray[np.int64]) -> Iterator[slice]:
-    """Yield slices of consecutive clusters whose byte sizes ``each`` fit the batch budget.
+    """Yield slices of consecutive clusters that fit the batch budget once padded to their widest.
 
-    Always yields at least one cluster per batch.
+    ``each`` gives the bytes of each cluster alone. Always yields at least one cluster per batch.
     """
     budget = min(_BATCH_BYTES, resolve_max_memory() // 4)
     first = 0
     while first < len(sizes):
-        within = np.cumsum(each[first:]) <= budget
+        widest = np.maximum.accumulate(each[first:])
+        within = widest * np.arange(1, len(widest) + 1) <= budget
         last = first + max(int(np.argmin(within)) if not within[-1] else len(within), 1)
         yield slice(first, last)
         first = last
@@ -527,12 +553,8 @@ def _inverse(whole: NDArray[np.float64]) -> NDArray[np.float64]:
 
     Directions unobserved by both data rows and penalties are dropped.
     """
-    scale = _over(np.ones(len(whole)), np.sqrt(np.maximum(np.diag(whole), 0.0)))
+    scale = over(np.ones(len(whole)), np.sqrt(np.maximum(np.diag(whole), 0.0)))
     values, axes = np.linalg.eigh(scale[:, None] * whole * scale)
-    seen = values > 1e-12 * max(float(values[-1]), 0.0)
+    seen = values > 1e-12 * np.max(values, initial=0.0)
     half = scale[:, None] * axes[:, seen] / np.sqrt(values[seen])
     return half @ half.T
-
-
-def _over(top: NDArray[np.float64], bottom: NDArray[np.float64]) -> NDArray[np.float64]:
-    return np.divide(top, bottom, out=np.zeros_like(top), where=bottom > 0.0)
