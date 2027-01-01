@@ -11,7 +11,7 @@ from sklearn.model_selection import GroupKFold, KFold
 
 import superglm as sg
 from superglm import GammaLS, PoissonLS, SuperLSS, cat, cross_validate, s
-from superglm.distributional.solver import derivatives
+from superglm.distributional.solver import solver
 from superglm.distributional.weights import LikelihoodWeightError
 from superglm.editor.cv import BOUNDED_ROWS, check_cv_data
 from superglm.editor.evaluation import EvaluationDataset
@@ -140,6 +140,12 @@ def _cv(rows, model=None, **given):
     return cross_validate(model or _model(), given.pop("X", X), seen, **given)
 
 
+@pytest.fixture(scope="module")
+def censored(rows):
+    """NEON: The folds of the right-censored rows, fitted once for the tests that compare with them."""
+    return _cv(rows, censored=rows[1] > rows[4])
+
+
 def _never_fitted(monkeypatch):
     for kind in (SuperLSS, sg.SuperGLM):
         monkeypatch.setattr(kind, "fit", lambda *a, **k: pytest.fail("a fold was fitted"))
@@ -187,37 +193,36 @@ def test_a_window_from_zero_binds_a_family_with_a_mass_at_zero(rows, family):
     assert above.data_fingerprint != plain.data_fingerprint
 
 
-@pytest.mark.parametrize("given", ["scalar", "series", "polars", "list", "walk-forward", "groups"])
-def test_each_row_keeps_its_own_bounds_however_they_are_given(rows, given):
-    """Bounds are read by position, as ``fit`` reads them, whatever holds them and whatever draws
-    the folds."""
+def test_bounds_are_read_by_position_whatever_holds_them(rows):
+    """NEON: Bounds are read by position, as ``fit`` reads them: a Series with another index, a Polars
+    column, a list with labels and one value for all rows each give what arrays give, to the last
+    bit."""
+    _X, y, _shift, _low, high, _counts = rows
+    capped, back = y > high, np.arange(N)[::-1]
+    top = np.where(capped, np.inf, high + 1.0)  # a window no row's amount lies outside
+
+    def nll(window, flags):
+        return _cv(rows, truncation=window, censored=flags).fold_scores["nll"]
+
+    arrays = nll((None, top), capped)
+    series = pd.Series(top, index=back), pd.Series(capped, index=back)
+    assert nll((None, series[0]), series[1]).equals(arrays)
+    assert nll((None, pl.Series(top)), pl.Series(capped)).equals(arrays)
+    labels = ["right" if flag else False for flag in capped]
+    assert nll([None, list(top)], labels).equals(arrays)
+    repeated = np.full(N, 0.001), np.full(N, np.inf)
+    assert nll((0.001, None), capped).equals(nll(repeated, capped))
+
+
+@pytest.mark.parametrize("cv", [sg.WalkForward(test=3, train=5), GroupKFold(3)])
+def test_each_row_keeps_its_own_bounds_whatever_draws_the_folds(rows, cv):
     X, y, _shift, _low, high, _counts = rows
-    limit = np.full(N, 8.0) if given == "scalar" else high
-    capped, seen = y > limit, np.minimum(y, limit)
-    extra = {}
-    if given in ("walk-forward", "groups"):
-        extra["groups"] = np.random.default_rng(1).integers(0, 12, N)
-        extra["cv"] = sg.WalkForward(test=3, train=5) if given == "walk-forward" else GroupKFold(3)
-    top = np.where(capped, np.inf, limit + 1.0)  # a window no row's amount lies outside
-    bounds = {"truncation": (None, top), "censored": capped}
-    given_as = {
-        "scalar": {"truncation": (0.001, None), "censored": capped},
-        "series": {
-            "truncation": (None, pd.Series(top, index=np.arange(N)[::-1])),
-            "censored": pd.Series(capped, index=np.arange(N)[::-1]),
-        },
-        "polars": {"truncation": (None, pl.Series(top)), "censored": pl.Series(capped)},
-        "list": {
-            "truncation": [None, list(top)],
-            "censored": ["right" if flag else False for flag in capped],
-        },
-    }.get(given, bounds)
-    if given == "scalar":
-        bounds = {"truncation": (np.full(N, 0.001), np.full(N, np.inf)), "censored": capped}
-    result = _cv(rows, y=seen, **extra, **given_as)
+    capped, seen = y > high, np.minimum(y, high)
+    groups = np.random.default_rng(1).integers(0, 12, N)
+    result = _cv(rows, cv=cv, groups=groups, censored=capped)
     for fold, (train, test) in enumerate(result.fold_indices):
-        model = _model().fit(X.iloc[train], seen[train], lambdas=LAMBDAS, **_at(bounds, train))
-        log = model.scores(X.iloc[test], seen[test], which=("log",), **_at(bounds, test))["log"]
+        model = _model().fit(X.iloc[train], seen[train], lambdas=LAMBDAS, censored=capped[train])
+        log = model.scores(X.iloc[test], seen[test], which=("log",), censored=capped[test])["log"]
         assert result.fold_scores.loc[fold, "nll"] == pytest.approx(log.mean(), rel=1e-12)
 
 
@@ -350,20 +355,18 @@ def test_training_rows_that_fit_refuses_are_refused_before_the_first_fit(rows, m
         if not plan.observation.is_complete:
             raise ValueError("the fit's own words")
 
-    monkeypatch.setattr(derivatives, "require_cluster_curvature", whole_rows_only)
+    monkeypatch.setattr(solver, "require_cluster_curvature", whole_rows_only)
     with pytest.raises(ValueError, match="the fit's own words"):
         _cv(rows, _model(cluster="group"), cv=_stored(early, early[::-1]), **given)
 
 
-def test_a_model_fitted_on_censored_rows_is_cross_validated_under_their_bounds(rows):
+def test_a_model_fitted_on_censored_rows_is_cross_validated_under_their_bounds(rows, censored):
     """A fitted model's folds are its declaration's, and ``truncation=(None, None)`` says the
     rows are complete."""
     X, y, _shift, _low, high, _counts = rows
     seen, capped = np.minimum(y, high), y > high
     fitted = _model().fit(X, seen, lambdas=LAMBDAS, censored=capped)
-    assert _cv(rows, fitted, censored=capped).pooled_scores == (
-        _cv(rows, censored=capped).pooled_scores
-    )
+    assert _cv(rows, fitted, censored=capped).pooled_scores == censored.pooled_scores
     complete = _cv(rows, fitted, y=y, truncation=(None, None))
     assert complete.pooled_scores == _cv(rows, y=y).pooled_scores
     assert fitted._require_fitted().fit_state.censored_row_count == int(capped.sum())
@@ -397,21 +400,14 @@ def test_a_fold_that_trains_on_censored_rows_only(rows):
     assert np.isfinite(result.fold_scores["nll"][1]) and result.fold_scores["converged"][1]
 
 
-def test_run_cv_in_the_editor_says_that_the_rows_are_bounded(rows):
-    """NEON: The editor cannot fit censored rows, so the same table does not help: it says so."""
+def test_censored_rows_never_pass_for_complete_ones(rows, censored):
+    """The fingerprint tells censored rows from the same amounts read as complete, and one limit
+    from another. NEON: The editor cannot fit censored rows, so the same table does not help there:
+    its Run CV says so."""
     X, y, _shift, _low, high, _counts = rows
     data = EvaluationDataset("cv", "CV", X, np.minimum(y, high))
-    assert check_cv_data(_cv(rows, censored=y > high), data, None).reason == BOUNDED_ROWS
-    assert check_cv_data(_cv(rows), data, None).reason is None
-
-
-def test_censored_rows_never_pass_for_complete_ones(rows):
-    """The fingerprint tells censored rows from the same amounts read as complete, and one limit
-    from another."""
-    _X, y, _shift, _low, high, _counts = rows
-    capped = y > high
-    found = [
-        _cv(rows, **bounds).data_fingerprint
-        for bounds in ({}, {"censored": capped}, {"truncation": (None, 99.0), "censored": capped})
-    ]
-    assert len(set(found)) == 3
+    limited = _cv(rows, truncation=(None, 99.0), censored=y > high)
+    found = [_cv(rows), censored, limited]
+    assert len({result.data_fingerprint for result in found}) == 3
+    said = [check_cv_data(result, data, None).reason for result in found]
+    assert said == [None, BOUNDED_ROWS, BOUNDED_ROWS]
