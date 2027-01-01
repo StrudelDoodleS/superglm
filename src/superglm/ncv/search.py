@@ -19,6 +19,10 @@ no curvature is examined.
 - the first-order test is ``max_j |g_j| <= tol |V|`` over the slopes ``g = dV/d rho`` that are
   not projected out (below).  A criterion of exactly zero has zero slopes and is its least
   possible value, a sum of deviances;
+- for a binomial model, both this test and the optimiser read ``V`` less the constant added by
+  splitting identical rows into separate trials (:func:`saturated_part`), so an aggregated
+  multi-trial row and its expanded single-trial rows held out together choose the same
+  smoothing;
 - the optimiser works on ``V / s``, ``s`` the largest such slope at its start.  L-BFGS-B's
   first step in a box is the negative gradient itself, so this moves the steepest component by
   one unit of ``log lambda``;
@@ -92,6 +96,7 @@ from scipy.optimize import OptimizeResult, minimize
 
 from superglm._lambda_box import LambdaBox, glm_lambda_box
 from superglm._roundoff import EPS
+from superglm.distributions import Binomial
 from superglm.ncv.engine import (
     DEFAULT_NCV_TOL,
     Evaluation,
@@ -105,6 +110,7 @@ from superglm.ncv.engine import (
 )
 from superglm.ncv.neighbourhoods import Neighbourhoods
 from superglm.ncv.result import NCVResult, StopReason, TrialFailure
+from superglm.solvers.clip_rows import own_share_log_lik
 
 DEFAULT_MAX_NCV_ITER = 100
 
@@ -210,7 +216,8 @@ class Descent:
     why; ``path`` each such start and each accepted step.  ``warm`` is the last usable inner
     fit, which starts the next one and carries the bar it runs to (``engine.first_bar``).
     ``reasons`` counts the infeasible trials by reason, and ``beside`` holds an earlier end that a
-    later search stops at when it enters the same valley (:meth:`joined`).
+    later search stops at when it enters the same valley (:meth:`joined`).  Each stored
+    :class:`Point` holds the criterion minus ``saturated`` (:func:`saturated_part`).
     """
 
     criterion: Criterion
@@ -218,6 +225,7 @@ class Descent:
     tol: float = DEFAULT_NCV_TOL
     max_iter: int = DEFAULT_MAX_NCV_ITER
     warm: ModeFit | None = None
+    saturated: float = 0.0
     beside: Point | None = None
     ends: list[tuple[Point, StopReason]] = field(default_factory=list)
     path: list[Point] = field(default_factory=list)
@@ -266,7 +274,8 @@ class Descent:
         )
         if not (evaluation.feasible and finite):
             return self._infeasible(_trial_failure(evaluation))
-        return Point(rho, float(evaluation.value), np.asarray(slopes, dtype=np.float64))
+        value = float(evaluation.value) - self.saturated
+        return Point(rho, value, np.asarray(slopes, dtype=np.float64))
 
     def _infeasible(self, reason: TrialFailure) -> None:
         """Count a trial that gave no point, under ``reason``."""
@@ -490,6 +499,7 @@ def search(
         for name, lam in (start or {}).items()
         if name in problem.names
     }
+    descent.saturated = saturated_part(problem, nb)
     provisional = solve_mode(problem, declared, work=descent.work)
     default = smoother = declared
     if provisional.usable:
@@ -508,6 +518,33 @@ def search(
         if descent.outcome()[0] is descent.beside:
             first, descent.steps, descent.path, descent.warm = before
     return _outcome(problem, descent, first)
+
+
+def saturated_part(problem: NCVProblem, nb: Neighbourhoods) -> float:
+    """Return the constant a binomial criterion gains from splitting identical rows into trials.
+
+    Active scored rows in the same neighbourhood that share every design column and offset
+    represent one aggregated binomial row and receive one held-out prediction.  Written as
+    separate rows, their summed deviance exceeds the aggregated deviance by twice the
+    difference in saturated log-likelihoods, a constant independent of the smoothing.  Removing
+    it prevents a relative stopping tolerance from firing early on expanded binary tables.
+    Returns ``0.0`` for non-binomial families or when no scored rows within a neighbourhood
+    coincide.
+
+    Coinciding rows within each neighbourhood are grouped via a fixed-seed random linear
+    projection of the design plus the offset.
+    """
+    if not isinstance(problem.distribution, Binomial):
+        return 0.0
+    sizes = nb.sizes() if nb.score_ptr is None else np.diff(nb.score_ptr)
+    rows, owner = nb.scored_rows(), np.repeat(np.arange(nb.m), sizes)
+    rows, owner = rows[problem.active[rows]], owner[problem.active[rows]]
+    mark = problem.dm.matvec(np.random.default_rng(0).normal(size=problem.dm.p)) + problem.offset
+    _, like = np.unique(owner + 1j * mark[rows], return_inverse=True)
+    share, trials = problem.y[rows], problem.weights[rows]
+    together = np.bincount(like, trials)
+    yes = np.bincount(like, trials * share) / together
+    return 2.0 * float(trials @ own_share_log_lik(share) - together @ own_share_log_lik(yes))
 
 
 def _fit_box(problem: NCVProblem) -> LambdaBox:
@@ -561,9 +598,9 @@ def _outcome(problem: NCVProblem, descent: Descent, first: NDArray[np.float64]) 
         converged=reason in ("gradient", "no_smoothing_parameters")
         and descent.work.stagnated_fits == 0,
         lambda_history=[_lambdas(problem, visited.rho) for visited in descent.path],
-        objective=None if point is None else point.value,
+        objective=None if point is None else point.value + descent.saturated,
         reml_penalties=None,
-        objective_history=[visited.value for visited in descent.path],
+        objective_history=[visited.value + descent.saturated for visited in descent.path],
         termination_reason=reason,
         lambda_box=descent.box,
         bound_pressure=() if point is None else order.pressure(problem.names),

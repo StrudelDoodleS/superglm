@@ -45,7 +45,7 @@ weights' own units, as ``fit_reml`` does.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from numbers import Integral, Real
 from typing import Any
@@ -62,7 +62,7 @@ from superglm.diagnostics.convergence import (
     warn_ncv_nonconvergence,
 )
 from superglm.diagnostics.separation import refuses_on_publication
-from superglm.distributions import resolve_distribution, scale_is_known
+from superglm.distributions import NegativeBinomial, resolve_distribution, scale_is_known
 from superglm.features._spline_penalties import knot_stiffness
 from superglm.features.interaction import declared_group_names
 from superglm.features.points import finds_points
@@ -105,17 +105,20 @@ from superglm.ncv.engine import (
     DEFAULT_NCV_TOL,
     LeaveOutRankError,
     ModeFit,
+    NCVProblem,
     build_problem,
     evaluate_fit,
     first_bar,
     ncv_mode_aim,
     ncv_mode_bar,
+    solver_arguments,
     two_level,
 )
 from superglm.ncv.neighbourhoods import Neighbourhoods, build_neighbourhoods, unidentified_levels
 from superglm.ncv.result import NCVResult
 from superglm.ncv.rows import row_loss
 from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, search_smoothing
+from superglm.profiling.nb import warn_unsettled
 from superglm.reml.identified import SmoothingIdentificationWarning
 from superglm.reml.penalty_algebra import build_penalty_context
 from superglm.reml.result import _map_beta_between_bases, _map_centred_state_between_bases
@@ -274,15 +277,7 @@ def _refuse_unsupported_model(model) -> None:
             "fit with fit_reml."
         )
     distribution = resolve_distribution(configured_family(model))
-    link = resolve_link(configured_link(model), distribution)
-    try:
-        row_loss(distribution, link)
-    except ValueError:
-        raise ValueError(
-            "fit_ncv supports a Gaussian family with an identity link and a Poisson family "
-            f"with a log link; this model has {type(distribution).__name__} with "
-            f"{type(link).__name__}. Choose its smoothing with fit_reml."
-        ) from None
+    row_loss(distribution, resolve_link(configured_link(model), distribution))
     intent = normalize_selection_penalty(configured_penalty(model).lambda1)
     if intent == "auto" or (intent is not None and intent > 0.0):
         raise ValueError(
@@ -409,7 +404,7 @@ def _fit_ncv_in_workspace(
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _refuse_unsupported_terms(model)
     _validate_rule_fit_conflicts(model)
-    declared = configured_lambda2(model)
+    declared, reml = configured_lambda2(model), None
     y, sample_weight, offset = model_build_design_matrix(model, X, y, sample_weight, offset)
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
@@ -424,9 +419,11 @@ def _fit_ncv_in_workspace(
     )
     penalties, _, _ = build_penalty_context(model._dm.group_matrices, reml_groups)
     _refuse_removed_levels(model, nb, sample_weight > 0.0, penalties)
+    if getattr(model._distribution, "theta", None) == "auto":
+        reml = _reml_fit(model, X_ref, y_ref, sample_weight_ref, offset_ref)
+        _hold_reml_size(model, reml)
     lambdas, estimated = initialize_component_lambdas(penalties, declared)
     fixed = {name: value for name, value in lambdas.items() if name not in estimated}
-    aim, bar = ncv_mode_aim(tol), ncv_mode_bar(tol)
 
     def problem_of(components):
         """The engine's problem on the model's current design: built anew, it holds no cache."""
@@ -441,8 +438,8 @@ def _fit_ncv_in_workspace(
             offset=offset,
             weight_semantics=model_weight_semantics(model),
             fixed_lambdas=fixed,
-            mode_bar=bar,
-            mode_aim=aim,
+            mode_bar=ncv_mode_bar(tol),
+            mode_aim=ncv_mode_aim(tol),
             pirls_tol=pirls_tol,
             max_pirls_iter=max_pirls_iter,
         )
@@ -453,10 +450,9 @@ def _fit_ncv_in_workspace(
     )
     named = {name: value for name, value in start.items() if name in estimated}
     claimless = bool(separated_terms(model))
-    if claimless:
-        start = _reml_start(
-            model, X_ref, y_ref, sample_weight_ref, offset_ref, penalties, estimated, start
-        )
+    if claimless and not set(estimated) <= set(start):
+        reml = reml or _reml_fit(model, X_ref, y_ref, sample_weight_ref, offset_ref)
+        start = _reml_start(model, reml, penalties, start)
     # The search's problem lives for this call only, and its cross-product cache with it.
     outcome = search_smoothing(
         problem_of(penalties),
@@ -471,20 +467,14 @@ def _fit_ncv_in_workspace(
     terminal, penalties = _publish(
         model,
         outcome,
+        problem_of,
         reml_groups=reml_groups,
         penalties=penalties,
-        y=y,
-        sample_weight=sample_weight,
-        offset=offset,
+        published=published,
         X_ref=X_ref,
         y_ref=y_ref,
         sample_weight_ref=sample_weight_ref,
         offset_ref=offset_ref,
-        aim=aim,
-        bar=bar,
-        pirls_tol=pirls_tol,
-        max_pirls_iter=max_pirls_iter,
-        published=published,
     )
     result = _evaluate_published(model, outcome.result, problem_of(penalties), nb, terminal)
     result.pirls_result = model._solver_result
@@ -530,25 +520,45 @@ def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
     return start
 
 
-def _reml_start(
-    model, X, y, sample_weight, offset, penalties, estimated, start
-) -> dict[str, float]:
-    """Complete ``start`` with ``fit_reml`` smoothing when separated categorical levels exist.
-
-    Skips ``fit_reml`` when ``start`` already covers every estimated component;
-    otherwise fits ``fit_reml`` quietly (which holds separated levels while
-    choosing smoothing) and keeps caller entries in ``start`` intact. Any
-    interaction curve belonging to a separated level receives no bending from
-    its rows, so ``fit_reml`` leaves its smoothing as declared and this helper
-    starts it at ``STRAIGHT_START`` times the search box ceiling instead.
-    """
-    if set(estimated) <= set(start):
-        return start
+def _reml_fit(model, X, y, sample_weight, offset):
+    """Fit a fresh workspace copy of ``model`` quietly with ``fit_reml`` without publishing it."""
     other = model._config.materialize(type(model))
     other._discarded_fit = True
     with quiet_warnings():
-        other.fit_reml(X, y, sample_weight=sample_weight, offset=offset)
-    straight = STRAIGHT_START * fitted_lambda_box(other).ceiling
+        return other.fit_reml(X, y, sample_weight=sample_weight, offset=offset)
+
+
+def _hold_reml_size(model, reml) -> None:
+    """Fix ``model``'s negative binomial size to ``reml``'s estimate for the NCV search.
+
+    Forwards any size warning from ``reml``, drops REML refit profiling and determinant terms,
+    and records a caution so intervals invert the fixed-mean profile at the published means.
+    """
+    size = reml._nb_profile_result
+    warn_unsettled(size)
+    model.family = model._distribution = NegativeBinomial(theta=size.theta_hat)
+    model._nb_profile_result = replace(
+        size,
+        _refits=None,
+        _half_leverage=0.0,  # drop fit_reml's determinant term; fit_ncv does not profile REML
+        _caution=(
+            f"theta_hat={size.theta_hat:g} is the size fit_reml() estimated and fit_ncv() held "
+            "fixed, not the optimum at the published mean; the theta interval is inverted from "
+            "that fixed-mean optimum instead. Refit with fit_reml() for a jointly profiled "
+            "interval, or pass NegativeBinomial(theta=...) to treat the size as fixed."
+        ),
+    )
+
+
+def _reml_start(model, reml, penalties, start) -> dict[str, float]:
+    """Fill missing entries of ``start`` from ``reml`` when ``model`` has separated terms.
+
+    ``fit_reml`` holds separated directions fixed while selecting smoothing.  Explicit entries
+    in ``start`` take precedence; any interaction curve belonging to a separated level starts
+    at ``STRAIGHT_START`` times the search box ceiling because its rows provide no curvature
+    to ``fit_reml``.
+    """
+    straight = STRAIGHT_START * fitted_lambda_box(reml).ceiling
     empty = {
         group.name
         for group in model._groups
@@ -559,78 +569,53 @@ def _reml_start(
         )
     }
     own_curves = {part.name: straight for part in penalties if part.group_name in empty}
-    return {**other._reml_lambdas, **own_curves, **start}
+    return {**reml._reml_lambdas, **own_curves, **start}
 
 
 def _publish(
     model,
     outcome: SearchOutcome,
+    problem_of: Callable[[list], NCVProblem],
     *,
     reml_groups,
     penalties,
-    y,
-    sample_weight,
-    offset,
-    X_ref,
-    y_ref,
-    sample_weight_ref,
-    offset_ref,
-    aim: float,
-    bar: float,
-    pirls_tol: float,
-    max_pirls_iter: int,
     published: bool,
+    **refs,
 ) -> tuple[ModeFit, list]:
-    """Fit the model at the search's smoothing and publish that fit as ``fit`` publishes one.
+    """Fit ``model`` at the chosen smoothing and publish it as ``fit`` does.
 
-    The design is rebuilt in the basis the smoothing gives, as a ``fit`` declared with that
-    smoothing builds it, and solved on the model's configured route from the search's last
-    usable coefficients.  The solve follows the inner fit's two-level rule
-    (``engine.two_level``): to ``aim``, or at once to the bar the search's fit ran to; then
-    from where it stopped to ``bar``; then, unless it stagnated at the limit of float64, to
-    ``bar`` from the solver's own start.  A fit certified at either bar is published as
-    converged, and any other as not converged.  Returns the solve as the engine reads one,
-    with the geometry it was made in, and the penalty components in the rebuilt basis.
+    Rebuilds the design in the basis for ``outcome.result.lambdas``, then solves with the
+    search's own solver settings (``engine.solver_arguments``) on the model's configured route,
+    warm-started from the last usable inner fit under ``engine.two_level``.  A fit certified at
+    either bar publishes as converged; ``refs`` forwards the caller's raw input arrays to
+    ``_publish_fit_statistics``.  Returns ``(terminal, penalties)`` in the rebuilt basis.
     """
     from superglm.model.base import rebuild_dm_with_lambdas
 
     lambdas = outcome.result.lambdas
     searched = model._dm.group_matrices
-    design = rebuild_dm_with_lambdas(model, lambdas, sample_weight)
+    design = rebuild_dm_with_lambdas(model, lambdas, model._fit_weights)
     model._dm = design
     penalties, _, _ = build_penalty_context(
         list(design.group_matrices), reml_groups, _reuse_raw_from=penalties
     )
     separation = "error" if published and refuses_on_publication(model) else "record"
+    problem = problem_of(penalties)
 
     def solve(start: dict[str, Any], to: float) -> ModeFit:
         cache: dict[str, Any] = {}
         solved = fit_irls_direct(
-            X=model._dm,
-            y=y,
-            weights=sample_weight,
-            family=model._distribution,
-            link=model._link,
-            groups=model._groups,
-            lambda2=lambdas,
-            offset=offset,
-            max_iter=max_pirls_iter,
-            tol=pirls_tol,
-            convergence="mode_score",
-            _mode_bar=to,
+            **solver_arguments(problem, lambdas, start, to),
             cache_out=cache,
             direct_solve=model._direct_solve,
-            reml_penalties=penalties,
-            _retain_reml_decomposition=True,
             _published=True,
             separation=separation,
-            weight_semantics=model_weight_semantics(model),
-            **start,
         )
         return ModeFit.from_solve(lambdas, solved[0], solved[1], cache, to)
 
     start = _terminal_start(outcome.fit, searched, model)
-    terminal = two_level(solve, start, first_bar(outcome.fit, aim, bar), bar)
+    first = first_bar(outcome.fit, problem.mode_aim, problem.mode_bar)
+    terminal = two_level(solve, start, first, problem.mode_bar)
 
     # The decomposition serves the held-out evaluation; a published result carries none.
     result = replace(terminal.result, reml_slope_decomposition=None)
@@ -639,16 +624,7 @@ def _publish(
     model._result = result
     model._reml_lambdas = lambdas
     model._reml_penalties = penalties
-    _publish_fit_statistics(
-        model,
-        y,
-        sample_weight,
-        offset,
-        X_ref=X_ref,
-        y_ref=y_ref,
-        sample_weight_ref=sample_weight_ref,
-        offset_ref=offset_ref,
-    )
+    _publish_fit_statistics(model, problem.y, model._fit_weights, model._fit_offset, **refs)
     update_reml_r_inv(model, reml_groups, lambdas)
     runtime_canonicalize.canonicalize_fitted_model(model)
     _warn_unresolved_rows(model)
@@ -914,6 +890,7 @@ def ncv_diagnostics(model) -> dict[str, Any]:
         "search_converged": search_converged,
         "coefficients_converged": coefficients_converged,
         "coefficient_termination": coefficient_termination,
+        "theta_converged": getattr(model._nb_profile_result, "converged", None),
         "heldout_available": result.heldout is not None,
         "heldout_failure": result.heldout_failure,
         "lambdas": dict(result.lambdas),

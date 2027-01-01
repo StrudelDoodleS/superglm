@@ -23,11 +23,11 @@ from sklearn.model_selection import KFold, RepeatedKFold, TimeSeriesSplit
 
 from superglm import SuperGLM
 from superglm._parallel import parallel_config
-from superglm.distributions import clip_mu
+from superglm.distributions import Binomial, Gamma, NegativeBinomial, Tweedie, clip_mu
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
-from superglm.links import stabilize_eta
+from superglm.links import resolve_link, stabilize_eta
 from superglm.model.base import model_weight_semantics
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.ncv import engine, from_groups, from_neighbours, from_splitter, single_rows
@@ -40,6 +40,7 @@ from superglm.ncv.engine import (
     evaluate_fit,
     solve_mode,
 )
+from superglm.ncv.rows import row_loss
 from superglm.reml.penalty_algebra import build_penalty_context, build_penalty_matrix
 from superglm.solvers.irls_direct import fit_irls_direct
 from superglm.solvers.mode_score import centred_warm_start, linear_predictor
@@ -558,6 +559,188 @@ def test_gradient_matches_finite_differences(family, form):
     nb = neighbourhoods(form, c)
     _, _, kappa = one_step(family, 300, form)
     assert_gradient_matches_differences(c.problem, nb, RHO, kappa)
+
+
+PAIRS = {
+    "gaussian log": ("gaussian", "log"),
+    "poisson sqrt": ("poisson", "sqrt"),
+    "gamma log": ("gamma", "log"),
+    "gamma inverse": ("gamma", "inverse"),
+    "tweedie log": (Tweedie(1.5), "log"),
+    "tweedie sqrt": (Tweedie(1.7), "sqrt"),
+    "nb log": (NegativeBinomial(2.0), "log"),
+    "nb sqrt": (NegativeBinomial(2.0), "sqrt"),
+    "binomial logit": (Binomial(), "logit"),
+    "binomial probit": (Binomial(), "probit"),
+}
+SIGNED = ("tweedie sqrt", "nb sqrt")
+
+
+@cache
+def pair_case(pair, n=300):
+    """Return a spline-plus-factor case per pair, with positive means or 3-trial proportions."""
+    family, link = PAIRS[pair]
+    rng = np.random.default_rng(17)
+    x, f = np.sort(rng.uniform(0, 1, n)), rng.choice(list("ab"), n)
+    signal = np.sin(6 * x) + 0.2 * (f == "b")
+    mean, weights = np.exp(1.0 + 0.6 * signal), np.ones(n)
+    name = pair.split()[0]
+    if name == "binomial":
+        weights = np.full(n, 3.0)
+        y = rng.binomial(3, 1 / (1 + np.exp(-1.3 * signal))) / 3
+    elif name == "gaussian":
+        y = mean + rng.normal(0, 0.5, n)
+    elif name == "gamma":
+        y = rng.gamma(2.0, mean / 2.0)
+    else:
+        y = rng.poisson(mean * (rng.gamma(2.0, 0.5, n) if name != "poisson" else 1.0)).astype(float)
+    frame = pd.DataFrame({"x": x, "f": f})
+    model = SuperGLM(
+        features={"x": Spline(kind="ps", n_knots=8), "f": Categorical()},
+        family=family,
+        link=link,
+        selection_penalty=0,
+        spline_penalty=1.0,
+    )
+    model.fit(frame, y, sample_weight=weights)
+    return Case(problem_of(model, y, weights, np.zeros(n)), frame, np.arange(n) // 20)
+
+
+@pytest.mark.parametrize("form", ["rows", "threes", "groups", "cv"])
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_gradient_matches_finite_differences(pair, form):
+    """Pin analytical gradients against Richardson differences across all pairs and hold-out forms.
+
+    A wrong loss derivative or using Fisher curvature instead of observed curvature causes the
+    search to stop away from the criterion minimum.
+    """
+    c = pair_case(pair)
+    rho, h = np.array([0.5]), 0.03
+    nb = from_groups(np.arange(300) // 3, 300) if form == "threes" else neighbourhoods(form, c)
+    base = evaluate(c.problem, nb, rho)
+    assert (base.work.stacked > 90) == (form == "threes")
+    values = {
+        s: evaluate(c.problem, nb, rho + s * h, gradient=False).value for s in (-4, -2, -1, 1, 2, 4)
+    }
+    difference, truncation = richardson(values, h)
+    assert truncation <= 5e-6 * abs(difference)
+    assert base.gradient[0] == pytest.approx(difference, rel=1e-5)
+    signed = np.any(
+        engine._Trial.start(c.problem, nb, base.fit, False, False, base.work).curvature < 0
+    )
+    assert signed == (pair in SIGNED)
+    for route in ("woodbury", "factor"):
+        alone = evaluate(c.problem, nb, rho, route=route)
+        assert alone.value == pytest.approx(base.value, rel=1e-10)
+        assert alone.gradient == pytest.approx(base.gradient, rel=1e-8)
+
+
+@pytest.mark.parametrize(("link", "n", "trials"), [("probit", 200, 500), ("cloglog", 500, 1)])
+def test_rows_past_the_working_clip_are_solved_as_they_are_scored(link, n, trials):
+    """Pin probit and cloglog gradients when fitted rows lie past the working clip.
+
+    Solving at the working clip while scoring on likelihood rows breaks mode stationarity and
+    corrupts the criterion gradient.
+    """
+    rng, weights = np.random.default_rng(42), np.full(n, float(trials))
+    x = rng.uniform(0, 1, n)
+    signal = -2.0 + 8.5 * x if link == "probit" else 3.0 * np.sin(4 * x) + 1.0
+    y = rng.binomial(trials, resolve_link(link, Binomial()).inverse(signal)) / trials
+    frame, splitter = pd.DataFrame({"x": x}), KFold(5, shuffle=True, random_state=0)
+    spec = {"x": Spline(kind="ps", n_knots=8)}
+    model = SuperGLM(features=spec, family="binomial", link=link, selection_penalty=0)
+    model.fit(frame, y, sample_weight=weights)
+    problem = problem_of(model, y, weights, np.zeros(n))
+    nb, rho, h = from_splitter(splitter, frame, y), np.array([-4.0]), 0.03
+    base = evaluate(problem, nb, rho)
+    past = linear_predictor(problem.dm, base.fit.result, problem.offset)
+    mean = problem.link.inverse(past)
+    assert np.any(clip_mu(mean, Binomial()) != mean)
+    values = {
+        s: evaluate(problem, nb, rho + s * h, gradient=False).value for s in (-4, -2, -1, 1, 2, 4)
+    }
+    assert base.gradient[0] == pytest.approx(richardson(values, h)[0], rel=1e-5)
+
+
+@pytest.mark.parametrize("link", ["log", "sqrt", "identity", "inverse", "cauchit"])
+def test_a_trial_clipped_against_its_outcome_has_no_loss_where_a_link_has_no_tail_rows(link):
+    """Pin that non-tail binomial links reject rows clipped against ``y`` while keeping ``y == 0``.
+
+    Scoring an event past the ``1e-15`` deviance clip gives a nonzero slope where the deviance
+    is flat, whereas rejecting ``y == 0`` drops converged fits with event-free levels.
+    """
+    loss = row_loss(Binomial(), resolve_link(link, Binomial()))
+    for share in (1e-12, 1e-16):
+        eta = loss.link.link(np.array([share]))
+        if abs(eta[0]) < np.inf and loss.link.inverse(eta)[0] > 0.0:
+            assert not loss.scored(np.ones(1), np.ones(1), eta)[3]
+            assert link == "inverse" or loss.scored(np.zeros(1), np.ones(1), eta)[3]
+
+
+def test_a_mean_whose_variance_is_not_finite_has_no_loss():
+    """Pin that rows with overflowing variance are marked off scale instead of giving NaN slopes."""
+    loss = row_loss(Gamma(), resolve_link("log", Gamma()))
+    assert not loss.scored(np.ones(1), np.ones(1), np.array([360.0]))[3]
+    assert loss.scored(np.ones(1), np.ones(1), np.array([100.0]))[3]
+
+
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_heldout_error_falls_with_the_square_of_a_blocks_influence(pair):
+    """Pin quadratic decay of one-step leave-block-out error as the block's weight falls.
+
+    Using the expected Hessian instead of the observed Hessian leaves a first-order error that
+    decays linearly rather than quadratically.
+    """
+    c = pair_case(pair)
+    n, block = c.problem.n, np.arange(100, 120)
+    lambdas, moved, missed = c.problem.lambdas(np.zeros(1)), [], []
+    for share in (0.1, 0.01):
+        weights = np.where(np.isin(np.arange(n), block), share, 1.0) * c.problem.weights
+        problem = replace(c.problem, weights=weights)
+        full = library_fit(problem, lambdas)
+        refit = library_fit(problem, lambdas, np.setdiff1d(np.arange(n), block), start=full)
+        rows = problem.dm.row_subset(block)
+        want = linear_predictor(rows, refit, np.zeros(20))
+        held = evaluate(problem, from_groups(c.labels, n), np.zeros(1), gradient=False).heldout
+        moved.append(np.linalg.norm(want - linear_predictor(rows, full, np.zeros(20))))
+        missed.append(np.linalg.norm(want - held.predictor[block]))
+    assert np.log(missed[0] / missed[1]) / np.log(moved[0] / moved[1]) == pytest.approx(
+        2.0, abs=0.2
+    )
+
+
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_slope_is_the_derivative_of_its_loss_wherever_a_row_is_usable(pair):
+    """Pin that usable predictors from -300 to 300 have slopes matching their deviance derivative.
+
+    Treating a row with underflowed variance as usable gives a near-zero slope on a huge
+    deviance, letting the search report false convergence.
+    """
+    loss, y, usable = pair_case(pair).problem.loss, np.array([1.0 / 3.0]), 0
+    for eta in np.concatenate((np.linspace(-300.5, 300.5, 60), np.linspace(-4.1, 4.1, 21))):
+        h = 1e-5 * max(1.0, abs(eta))
+        at = [loss.scored(y, np.ones(1), np.array([eta + s * h])) for s in (-1, 0, 1)]
+        if all(row[3] for row in at):
+            usable += 1
+            difference = (at[2][1][0] - at[0][1][0]) / (2 * h)
+            size = abs(at[1][1][0]) / h
+            assert at[1][2][0] == pytest.approx(difference, rel=1e-5, abs=1e-9 * size), eta
+    assert usable > 10
+
+
+def test_a_block_that_keeps_rows_of_negative_curvature_loses_the_trial_not_the_search():
+    """Pin that ``kept_fit`` marks a trial ``leave_out_rank`` when kept rows have ``l'' <= 0``.
+
+    Passing negative curvatures into the row factor takes square roots of negative numbers and
+    produces unexplained NaN criteria.
+    """
+    c = pair_case("nb sqrt")
+    nb = from_groups(c.labels, c.problem.n)
+    fit = solve_mode(c.problem, np.array([0.5]))
+    trial = engine._Trial.start(c.problem, nb, fit, True, True, engine.WorkCounts())
+    with pytest.raises(engine._InfeasibleTrial) as stop:
+        trial.kept_fit(nb, 0, 0.0)
+    assert stop.value.reason == "leave_out_rank"
 
 
 @pytest.mark.parametrize("route", ["woodbury", "factor"])
@@ -1184,16 +1367,23 @@ def test_large_neighbourhoods_are_read_in_bounded_blocks(monkeypatch):
         assert_same_criterion(c.problem, got, whole[form], kappa)
 
 
-def test_unsupported_family_is_refused():
+def test_family_without_a_declared_curvature_is_refused():
+    """Pin that ``build_problem`` refuses a custom family without ``reml_curvature``.
+
+    Without the check, the criterion would rely on an undeclared curvature definition.
+    """
+
+    class Own(Gamma):
+        pass
+
     c = case("gaussian", 300)
     p = c.problem
-    gamma = SuperGLM(features={"x1": Spline(kind="ps", n_knots=8)}, family="gamma")
-    with pytest.raises(ValueError, match="Gaussian family with an identity link and a Poisson"):
+    with pytest.raises(NotImplementedError, match=r"define reml_curvature\(counterpart\)"):
         build_problem(
             dm=p.dm,
             groups=p.groups,
             penalties=p.penalties,
-            distribution=gamma._distribution,
+            distribution=Own(),
             link=p.link,
             y=p.y,
             weights=p.weights,

@@ -32,8 +32,8 @@ the stored AIC and `log(n)` per level above the stored BIC (section 2 below).
 | --- | --- | --- |
 | `fit()`: Poisson, binomial, negative binomial with given size | Unchanged | Unchanged |
 | `fit()`: Gaussian, Gamma, Tweedie | `+2` | `+ log(n)` |
-| `fit_reml()` (and `fit_ncv()`, Poisson log): Poisson, binomial, negative binomial with given size | `+ 2 ×` the smoothing's part (`0` to about `4` per smoothing parameter) | Unchanged |
-| `fit_reml()` (and `fit_ncv()`, Gaussian identity): Gaussian, Gamma, Tweedie | `+2` for dispersion plus `2 ×` the smoothing's part (up to `4` per parameter with many rows; up to `6` with three rows per level and `8` with two for a random effect) | `+ log(n)` |
+| `fit_reml()` and `fit_ncv()`: Poisson, binomial, negative binomial with fixed size | `+ 2 ×` the smoothing's part (`0` to about `4` per smoothing parameter) | Unchanged |
+| `fit_reml()` and `fit_ncv()`: Gaussian, Gamma, Tweedie | `+2` for dispersion plus `2 ×` the smoothing's part (up to `4` per parameter with many rows; up to `6` with three rows per level and `8` with two for a random effect) | `+ log(n)` |
 | Power from `estimate_p()`, size from `estimate_theta()` or `theta="auto"` | `+2` more | `+ log(n)` more |
 
 - AICc uses `aic_df`, moves slightly more than AIC (`2.04` against `2.00` on 2,000 rows; more on

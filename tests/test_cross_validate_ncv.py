@@ -267,8 +267,7 @@ class NoSplit:
 
 MODEL_REFUSALS = [
     "binned route",
-    "family",
-    "link",
+    "family of the user's own",
     "selection penalty",
     "selection penalty chosen by the fit",
     "random effect",
@@ -280,11 +279,12 @@ MODEL_REFUSALS = [
 ]
 
 
+@pytest.mark.pins_behaviour
 @pytest.mark.parametrize("name", MODEL_REFUSALS)
 def test_what_fit_ncv_refuses_without_rows_is_refused_before_any_fold_in_its_words(name):
-    """The sentence ``fit_ncv`` gives, raised before the splitter is drawn."""
+    """Pin the sentence ``fit_ncv`` gives, raised before the splitter is drawn."""
     model, b, arguments, _ = refusal_case(name)
-    with pytest.raises((ValueError, TypeError)) as direct:
+    with pytest.raises((ValueError, TypeError, NotImplementedError)) as direct:
         model.fit_ncv(b.frame, b.y, sample_weight=b.weights, offset=b.offset, **arguments)
     with pytest.raises(direct.type) as outer:
         cross_validate(

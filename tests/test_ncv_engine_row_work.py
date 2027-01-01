@@ -31,6 +31,7 @@ from superglm.ncv.rows import CentredRows, augmented_rows, serves_compact
 from superglm.ncv.search import search
 from superglm.solvers.mode_score import dense_columns, linear_predictor
 from tests.test_ncv_engine import (
+    PAIRS,
     RHO,
     KeptRows,
     U,
@@ -38,6 +39,7 @@ from tests.test_ncv_engine import (
     case,
     deviance_slope,
     neighbourhoods,
+    pair_case,
     predictor_slack,
     problem_of,
     translated,
@@ -84,6 +86,35 @@ def condition(problem, nb, rho, fit):
 def searching(problem):
     """``problem`` with the inner-fit bars a search runs at, not the tests' tight one."""
     return rebuilt(problem, mode_bar=engine.ncv_mode_bar(), mode_aim=engine.ncv_mode_aim())
+
+
+def test_inner_fits_run_to_the_closer_aim_only_where_the_solver_is_not_newtons():
+    """Pin that ``OBSERVED_AIM`` tightens only Fisher-scoring pairs (including Gamma/log).
+
+    Tightening canonical or observed-Newton pairs pushes separated levels further out so
+    single-row leave-out loses leverage resolution.
+    """
+    aims = {pair: searching(pair_case(pair).problem).mode_aim for pair in PAIRS}
+    closer = {pair for pair, aim in aims.items() if aim < engine.ncv_mode_aim()}
+    assert closer == {"gaussian log", "poisson sqrt", "gamma log", "tweedie sqrt", "nb sqrt"}
+
+
+def test_a_row_of_negative_curvature_in_doubt_is_read_from_its_dense_row():
+    """Pin that ``_lean_stack`` subtracts ``|W| * bound`` regardless of curvature sign.
+
+    Using signed curvature turns a wide bound on a negative-curvature row into extra margin,
+    skipping its dense-row check.
+    """
+    problem = pair_case("nb sqrt").problem
+    nb, rows = single_rows(problem.n), np.arange(problem.n)
+    fit = solve_mode(problem, np.array([0.5]))
+    trial = engine._Trial.start(problem, nb, fit, False, False, engine.WorkCounts())
+    assert np.any(trial.curvature < 0.0)
+    wide = 10.0 / np.min(np.abs(trial.curvature))
+    held = np.zeros(problem.n)
+    stacks = engine._lean_stack(trial, (held, wide), rows, rows[:, None], rows[:, None])
+    assert trial.work.rows_read == problem.n
+    assert sorted(np.concatenate([stack.ks for stack in stacks])) == rows.tolist()
 
 
 def assert_same_evaluation(problem, got, want, kappa):
@@ -400,6 +431,12 @@ def test_centred_rows_products_are_the_dense_rows(anchor):
     gram = Z.T @ (weights[:, None] * Z)
     assert np.all(
         np.abs(compact.gram(weights) - gram) <= bound * (sizes.T @ (weights[:, None] * sizes))
+    )
+    # Signed weights split into positive minus negative non-negative Grams.
+    signed = weights * np.where(np.arange(len(rows)) % 3 == 0, -1.0, 1.0)
+    assert np.all(
+        np.abs(compact.gram(signed) - Z.T @ (signed[:, None] * Z))
+        <= 2.0 * bound * (sizes.T @ (weights[:, None] * sizes))
     )
     half = rng.normal(size=(problem.width, problem.width))
     matrix = half + half.T

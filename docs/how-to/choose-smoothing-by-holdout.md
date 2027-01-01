@@ -37,11 +37,12 @@ model.fit_ncv(X, y, neighbours=near)                                     # per r
 model.fit_ncv(X, y)                                                      # one row at a time
 ```
 
-`fit_ncv` is opt-in and leaves `fit` and `fit_reml` unchanged. It currently
-supports `SuperGLM` with a **Gaussian family and identity link** or a **Poisson
-family and log link**, without covariate binning (`discrete=False`). See
-[When to use it and when not](#when-to-use-it-and-when-not) for the
-full list of limits.
+`fit_ncv` is opt-in and leaves `fit` and `fit_reml` unchanged. It supports
+**every built-in family and link of `SuperGLM`** (Gaussian, Poisson, Gamma,
+Tweedie, negative binomial and binomial) — plus custom families and links with
+the required derivatives — without covariate binning (`discrete=False`). See
+[When to use it and when not](#when-to-use-it-and-when-not) for the full list
+of limits.
 
 ## A real example: the Spanish health portfolio
 
@@ -532,16 +533,19 @@ Read the three rows plainly:
   form at least ~10 neighbourhoods, and only without thin factors: with vehicle
   model as a `Categorical`, the printed score was absurd in 6 of 24 simulated
   books.
-- **Poisson one-step approximation**: for a Gaussian model with an identity
-  link, every leave-out fit inside `fit_ncv` is exact. For a Poisson model with
-  a log link, each leave-out fit is one Newton step from the full fit. Against
-  exact brute-force leave-group-out refits in the study script, the relative
-  error in the summed held-out deviance is 0.004% at 120 rows per coefficient
-  (1,200 rows, 30 groups, 10 coefficients) and 0.036% at 21.4 rows per
-  coefficient (600 rows, 15 groups, 28 coefficients), rising to 1.762% when rows
-  per coefficient drop to 5.0 with large quarter-book folds (140 rows, 4
-  groups, 28 coefficients). Treat Poisson `fit_ncv` carefully on very small books, very large folds, or
-  models with thin factor levels (see
+- **One-step approximation**: for a Gaussian model with an identity
+  link, every leave-out fit inside `fit_ncv` is exact. For every other family
+  and link, each leave-out prediction is one Newton step from the full fit
+  using the observed Hessian, so its gap to a full refit shrinks with the
+  square of how much the held-out rows move the fit. For a Poisson model,
+  against exact brute-force leave-group-out refits in the study script, the
+  relative error in the summed held-out deviance is 0.004% at 120 rows per
+  coefficient (1,200 rows, 30 groups, 10 coefficients) and 0.036% at 21.4 rows
+  per coefficient (600 rows, 15 groups, 28 coefficients), rising to 1.762% when
+  rows per coefficient drop to 5.0 with large quarter-book folds (140 rows, 4
+  groups, 28 coefficients). Treat non-Gaussian or non-identity `fit_ncv`
+  results carefully on very small datasets, very large folds, or models with
+  sparse factor levels (see
   [How `fit_ncv` relates to `cross_validate`](#how-fit_ncv-relates-to-cross_validate)).
 - **Fitting cost**: `fit_ncv` evaluates the held-out criterion across two
   smoothing starts and does more work than `fit_reml`. On 80% of the public
@@ -562,9 +566,12 @@ Read the three rows plainly:
 `fit_ncv` refuses unsupported configurations before running any fit, with an
 error naming what is unsupported and what to do instead:
 
-- **Other families and links**: only Gaussian with an identity link and Poisson
-  with a log link are supported. Gamma, Tweedie, NegativeBinomial and Binomial
-  models must choose smoothing with `fit_reml`.
+- **Custom families and links**: a custom family or link must define
+  `reml_curvature(counterpart)` returning `'fisher'` or `'observed'`, along
+  with the derivatives needed for observed curvature (`variance`,
+  `variance_derivative` and `variance_second_derivative` on the family;
+  `deriv_inverse`, `deriv2_inverse` and `deriv3_inverse` on the link). Every
+  built-in family and link of `SuperGLM` provides them.
 - **Binned fits (`discrete=True`)**: `fit_ncv` runs on the exact route only
   (`discrete=False`). Use `fit_reml` for binned fits on very large books.
 - **Selection penalties**: `selection_penalty` must be `None` or `0.0`. Use
@@ -599,7 +606,9 @@ knots and factor levels do not depend on the fold,
 `cross_validate(..., fit_mode="fit").pooled_scores["deviance"]` for a Gaussian
 identity model (if knots or factor levels are rebuilt per fold, the two differ
 by that rebuild). For Poisson, they stay close only where every level keeps
-claims outside each fold (within 0.04% to 0.24% without a thin factor); with
+claims outside each fold (within 0.04% to 0.24% without a thin factor; every
+other non-Gaussian or non-identity pair uses the same one-step approximation
+and was not measured separately here); with
 thin levels, rows whose level has no claim outside the fold make
 `criterion_mean` 15% to 25% lower (4 of 4 simulated books with about 140
 vehicle models and ten customer folds). Quote `cross_validate`.
@@ -643,8 +652,9 @@ How `fit_mode="fit_ncv"` runs inside each outer fold:
   both its smoothing search and its final coefficient fit converged; a fold
   whose search stops short is still fitted and scored, with `converged=False`
   and a `ConvergenceWarning`.
-- **Per-fold refusals**: model-level refusals (an unsupported family,
-  `discrete=True`, or a `SuperLSS`) raise before any fold runs. A refusal that
+- **Per-fold refusals**: model-level refusals (a custom family or link missing
+  the required methods, `discrete=True`, or a `SuperLSS`) raise before any
+  fold runs. A refusal that
   depends on a fold's rows — for instance, only one group left in a training
   fold, or a factor level whose weighted rows all sit in one group of that fold
   — fails that fold only: under the default `error_score=np.nan`, `fold_scores`
@@ -798,6 +808,13 @@ reducing the log-rate error in 4 and raising it in 3 (mean error moving from
   its smoothing parameter). A term at the ceiling is shrunk close to its
   unpenalised shape (a straight line for an ordinary spline; replace with a
   linear term if expected, or check the covariate).
+- **Negative binomial size on a search bound (`NBThetaBoundWarning`)**: with
+  `NegativeBinomial("auto")`, the size estimated by `fit_reml` hit a limit of
+  its search range — usually the upper bound when the counts are no more
+  variable than Poisson (or the lower bound under extreme overdispersion).
+  `diag["theta_converged"]` is then `False` independently of `converged` for
+  the smoothing and coefficients. Switch to `family="poisson"` when the upper
+  bound is active.
 - **Unknown key in `lambda2_init` (`UserWarning`)**: a name in `lambda2_init`
   matched no smoothing component or term and was ignored. Use the keys from
   `model.ncv_diagnostics()["lambdas"]` or term names.
@@ -807,8 +824,8 @@ reducing the log-rate error in 4 and raising it in 3 (mean error moving from
 | Method | What chooses the smoothing | What it assumes | When to use it |
 |---|---|---|---|
 | `fit()` | Fixed by you (`spline_penalty`) | Nothing about automatic smoothness; you set the penalties | Sparse screening (`selection_penalty > 0`), fixed-penalty challengers, or reproducing known penalties |
-| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and, without `cluster=`, rows are conditionally independent given the covariates | Default for GAMs, grouped rows via `cluster=` (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm), datasets where the declared law fits well, large binned datasets (`discrete=True`), Gamma/Tweedie/NB/Binomial, monotone terms and `FactorSmooth` |
-| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Gaussian/identity or Poisson/log unbinned fits when counts are far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 claims a group) where you want held-out smoothing rather than `fit_reml()` with `cluster=`, with at least ~10 neighbourhoods |
+| `fit_reml()` | Marginal / restricted likelihood (REML / Laplace approximation) | The declared variance/count law holds and, without `cluster=`, rows are conditionally independent given the covariates | Default for GAMs, grouped rows via `cluster=` (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm), datasets where the declared law fits well, large binned datasets (`discrete=True`), monotone terms and `FactorSmooth` |
+| `fit_ncv()` | Held-out deviance over neighbourhoods you define | Observations outside a neighbourhood predict it without sharing its noise (does not trust the count law or row independence) | Unbinned fits of any family when the response is far more variable than the declared law allows, or for spatial/period neighbourhoods or grouped rows (from ~10 events per group) where you want held-out smoothing rather than `fit_reml()` with `cluster=`, with at least ~10 neighbourhoods |
 
 ## How `fit_ncv` works
 
@@ -824,9 +841,29 @@ to obtain the leave-out predictor on $d(k)$ (Wood, 2024).
 - For a Gaussian family with an identity link, the working weights do not move
   with $\boldsymbol{\beta}$, so that single Newton step is the **exact**
   leave-out fit.
-- For a Poisson family with a log link, it is a one-step approximation to
-  refitting each neighbourhood to convergence, avoiding a full iterative solve
-  per neighbourhood.
+- For every other family and link, it is a one-step approximation to refitting
+  each neighbourhood to convergence, avoiding a full iterative solve per
+  neighbourhood. Both $\mathbf{H}$ and $\mathbf{W}$ use the observed curvature
+  from `fit_reml`'s observed geometry, so individual row entries in
+  $\mathbf{W}$ can be negative.
+- The held-out deviance is evaluated for a fixed family. A Tweedie model uses
+  the power you pass, or the power previously installed by `estimate_p()`.
+  With `NegativeBinomial("auto")`, `fit_reml()` estimates the size first and
+  holds it fixed during the smoothing search, because letting the size vary
+  would change the deviance scale across trials.
+- Multi-trial binomial rows are scored identically to their expanded
+  single-trial rows held out together: identical rows within a neighbourhood
+  choose the same smoothing whether aggregated or expanded. Expanding rows
+  adds a fixed saturated-likelihood constant to the deviance, which the search
+  subtracts when checking convergence so the stopping bar stays invariant.
+- Under links with a restricted domain (such as inverse, identity or square
+  root) or extreme predictors whose mean or variance overflows, a leave-out
+  step can land off scale. That smoothing yields no finite criterion, the
+  search routes around it, and `ncv_diagnostics()["infeasible_reasons"]`
+  records the trial under `"clipped_prediction"`. For a binomial model with a
+  link other than logit, probit or cloglog, any row clipped against its
+  outcome (`y > 0` below `1e-7`, or `y < 1` above `1 - 1e-7`) is treated in
+  the same way.
 - The criterion is the summed weighted deviance over all scored pairs, and its
   gradient in $\log \lambda_j$ is computed analytically via one adjoint solve
   per neighbourhood regardless of how many smoothing parameters the model has.

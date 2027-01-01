@@ -27,11 +27,15 @@ from functools import cache
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize_scalar
+from scipy.special import expit, ndtr
+from scipy.stats import chi2, nbinom
 from sklearn.model_selection import KFold, RepeatedKFold, ShuffleSplit, TimeSeriesSplit
 
 from superglm import Constraint, FactorSmooth, RandomEffect, SuperGLM
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.diagnostics.separation import SeparationWarning
+from superglm.distributions import Gamma, NegativeBinomial, Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
@@ -43,6 +47,7 @@ from superglm.ncv import search as search_module
 from superglm.ncv.engine import LeaveOutRankError
 from superglm.ncv.result import TRIAL_FAILURES
 from superglm.ncv.search import search
+from superglm.profiling.nb import NBThetaBoundWarning
 from superglm.solvers import pirls
 from superglm.solvers.irls_direct import _fit as direct_fit
 from superglm.types import LambdaPolicy
@@ -493,6 +498,177 @@ def test_a_region_without_a_claim_starts_the_search_at_fit_remls_smoothing(monke
     assert report["start_lambdas"] == pytest.approx(start)
     assert report["lambdas"] == report["start_lambdas"] and report["n_evaluations"] == 1
     assert given.ncv_diagnostics()["start_lambdas"] == pytest.approx({**start, "age": 3.0})
+
+
+# ── every other family and link ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("link", ["logit", "probit"])
+def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
+    """Pin that aggregated binomial shares and expanded 0/1 trial rows choose the same smoothing.
+
+    Misreading weights or keeping the saturated split-row constant in the stopping bar makes
+    the expanded table stop early at a different curve.
+    """
+    rng, n = np.random.default_rng(2), 40
+    x, labels, trials = np.linspace(0, 1, n), np.arange(n) // 2, rng.integers(100, 300, n)
+    yes = rng.binomial(trials, 0.5 + 0.03 * np.sin(6 * x))
+    row = np.repeat(np.arange(n), trials)
+    single = np.concatenate([np.arange(of) < those for of, those in zip(trials, yes)]).astype(float)
+    spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 8)[1:-1])}
+    reports = []
+    for of, y, w in ((np.arange(n), yes / trials, trials.astype(float)), (row, single, None)):
+        model = model_of("binomial", spec, link=link)
+        model.fit_ncv(pd.DataFrame({"x": x[of]}), y, sample_weight=w, groups=labels[of])
+        assert model.result.converged
+        reports.append(model.ncv_diagnostics())
+    shares, rows = reports
+    assert rows["criterion"] > 100.0 * shares["criterion"]
+    assert rows["lambdas"]["x"] == pytest.approx(shares["lambdas"]["x"], rel=1e-5)
+    assert rows["criterion_history"][-1] == pytest.approx(rows["criterion"], rel=1e-12)
+
+
+def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
+    """Pin single-row binomial logit NCV convergence when the reference level has no events.
+
+    Tightening the inner aim on canonical pairs drives the separated reference level further
+    out until the inverse Hessian cannot resolve row leverages.
+    """
+    rng, n = np.random.default_rng(7), 300
+    x, f = rng.uniform(0, 1, n), rng.choice(list("abcd"), n, p=[0.2, 0.2, 0.2, 0.4])
+    y = np.where(f == "d", 0.0, rng.binomial(1, 1 / (1 + np.exp(-np.sin(6 * x)))))
+    spec = {"x": Spline(kind="ps", n_knots=8), "f": Categorical(base="d")}
+    with pytest.warns(SeparationWarning):
+        model = model_of("binomial", spec).fit_ncv(pd.DataFrame({"x": x, "f": f}), y)
+    assert model.ncv_diagnostics()["converged"]
+
+
+def test_the_published_fit_runs_to_the_searchs_own_aim(monkeypatch):
+    """Pin that the published fit uses the search's tightened aim on Fisher-scoring pairs.
+
+    Publishing at the looser default aim returns a fit that differs from the mode scored by
+    the criterion.
+    """
+    b = curve_book()
+    b = replace(b, y=np.exp(0.5 * b.y))
+    logs: tuple[list, list] = ([], [])
+    for module, log in zip((engine, ncv_ops), logs, strict=True):
+        monkeypatch.setattr(module, "fit_irls_direct", solver_ending(lambda _: None, log))
+    run(curve_model("gaussian", link="log"), b, groups=b.labels)
+    search, (final, *_) = logs
+    assert final.bar == min(solve.bar for solve in search) < AIM
+
+
+def test_probit_rows_past_the_clip_are_published_as_the_search_solved_them():
+    """Pin that probit fits past the working clip converge and publish on likelihood rows.
+
+    Solving at the working clip breaks convergence and makes the published fit disagree with
+    the criterion evaluated during the search.
+    """
+    rng, n = np.random.default_rng(42), 200
+    frame = pd.DataFrame({"x": rng.uniform(0, 1, n)})
+    y = rng.binomial(500, ndtr(-2.0 + 8.5 * frame.x)) / 500
+    model = model_of("binomial", {"x": Spline(kind="ps", n_knots=8)}, link="probit")
+    splitter = KFold(5, shuffle=True, random_state=0)
+    model.fit_ncv(frame, y, sample_weight=np.full(n, 500.0), cv=splitter)
+    report = model.ncv_diagnostics()
+    assert report["converged"] and model.predict(frame).max() > 1.0 - 1e-7
+    assert report["criterion"] == pytest.approx(report["criterion_history"][-1], rel=1e-9)
+
+
+def test_heldout_means_are_the_ones_the_rows_were_scored_at():
+    """Pin that ``ncv_heldout`` and ``ncv_heldout_groups`` report unclipped scored probabilities.
+
+    Applying the solver's ``1e-7`` working clip reports a probability of ``1e-7`` (implying
+    deviance 32) beside a scored deviance of 55 from ``p ≈ 1e-12``.
+    """
+    rng, n = np.random.default_rng(42), 600
+    frame = pd.DataFrame({"f": np.where(np.arange(n) < 31, "b", "a")})
+    y = rng.binomial(1, 0.5, n).astype(float)
+    y[:30], y[30] = 1.0, 0.0
+    model = model_of("binomial", {"f": Categorical()})
+    model.fit_ncv(frame, y, groups=np.arange(n) // 30)
+    held = model.ncv_heldout()
+    np.testing.assert_allclose(held.heldout[:30], expit(np.log(30.0) - 31.0), rtol=1e-6)
+    np.testing.assert_allclose(held.heldout_deviance[:30], -2.0 * np.log(held.heldout[:30]))
+    expected = model.ncv_heldout_groups().heldout_expected
+    assert expected.iloc[0] == pytest.approx(held.heldout[:30].sum())
+
+
+def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched():
+    """Pin that ``NegativeBinomial("auto")`` holds ``fit_reml``'s size fixed and profiles it.
+
+    Letting ``theta`` move during NCV changes the deviance scale across trials, and retaining
+    REML's determinant leverage shifts the reported ``theta`` interval.
+    """
+    b = curve_book("poisson")
+    noise = np.random.default_rng(8).gamma(2.0, 0.5, len(b.y))
+    b = replace(b, y=np.random.default_rng(9).poisson((b.y + 1.0) * noise).astype(float))
+    spec = {"x": Spline(kind="ps", n_knots=8)}
+    groups = np.arange(len(b.y)) // 12
+    reml = model_of(NegativeBinomial("auto"), spec).fit_reml(b.frame, b.y)
+    model = model_of(NegativeBinomial("auto"), spec).fit_ncv(b.frame, b.y, groups=groups)
+    size = reml._distribution.theta
+    assert model._distribution.theta == size
+    given = model_of(NegativeBinomial(size), spec).fit_ncv(b.frame, b.y, groups=groups)
+    np.testing.assert_array_equal(model.predict(b.frame), given.predict(b.frame))
+    assert model.ncv_diagnostics()["theta_converged"] is True
+    assert given.ncv_diagnostics()["theta_converged"] is None
+    with pytest.warns(
+        UserWarning, match=r"is the size fit_reml\(\) estimated and fit_ncv\(\) held"
+    ):
+        low, high = model._nb_profile_result.ci(0.05)
+    assert low < size < high
+
+    def fall(log_size):
+        """Return the NB2 log-likelihood at the published means using SciPy's ``nbinom``."""
+        at = np.exp(log_size)
+        return nbinom.logpmf(b.y, at, at / (at + model.predict(b.frame))).sum()
+
+    best = minimize_scalar(lambda s: -fall(s), bounds=(-3.0, 6.0), options={"xatol": 1e-9})
+    for end in (low, high):
+        assert 2.0 * (-best.fun - fall(np.log(end))) == pytest.approx(chi2.ppf(0.95, 1), rel=1e-5)
+
+
+def test_a_size_that_ran_to_its_bound_is_said_to_have_not_converged():
+    """Pin that an NB2 size hitting its upper search bound warns and sets ``theta_converged=False``.
+
+    Swallowing the bound warning hides an unsettled size behind ``converged=True``.
+    """
+    b = curve_book("poisson")
+    steady = np.round(np.exp(1.0 + np.sin(6 * b.frame.t))).to_numpy()
+    model = model_of(NegativeBinomial("auto"), {"t": Spline(kind="ps", n_knots=6)})
+    with pytest.warns(NBThetaBoundWarning, match="upper search bound"):
+        model.fit_ncv(b.frame, steady, groups=b.labels)
+    report = model.ncv_diagnostics()
+    assert report["theta_converged"] is False and report["coefficients_converged"]
+
+
+@pytest.mark.parametrize(
+    ("family", "link"),
+    [("binomial", "logit"), ("binomial", "probit"), ("binomial", "log"), (Tweedie(1.5), "log")],
+)
+def test_a_level_without_a_yes_keeps_its_heldout_table(family, link):
+    """Pin convergence and finite held-out deviances beside a non-reference all-zero level.
+
+    Evaluating all-zero rows at the working clip or marking them off scale loses the
+    criterion or drops the held-out table.
+    """
+    rng, n = np.random.default_rng(12), 600
+    frame = pd.DataFrame({"x": rng.uniform(0, 1, n), "f": rng.choice(list("aabbccd"), n)})
+    signal = np.sin(6 * frame.x).to_numpy()
+    if family == "binomial":
+        y = rng.binomial(1, 1 / (1 + np.exp(-signal))).astype(float)
+    else:
+        y = rng.poisson(np.exp(signal)) * rng.gamma(2.0, 0.5, n)
+    y[frame.f == "d"] = 0.0
+    spec = {"x": Spline(kind="ps", n_knots=8), "f": Categorical()}
+    model = model_of(family, spec, link=link)
+    with pytest.warns(SeparationWarning):
+        model.fit_ncv(frame, y, cv=KFold(12, shuffle=True, random_state=1))
+    report = model.ncv_diagnostics()
+    assert report["converged"] and report["heldout_available"] and report["infeasible_trials"] == 0
+    assert np.isfinite(model.ncv_heldout().heldout_deviance).all()
 
 
 # ── row 5: the diagnostics ────────────────────────────────────────────────────
@@ -1173,6 +1349,10 @@ def lone_level(b: Book, level) -> np.ndarray:
     return np.where(b.frame.f == level, "apart", b.labels)
 
 
+class OwnGamma(Gamma):
+    """Custom Gamma subclass that omits ``reml_curvature``."""
+
+
 REFUSALS = {
     "binned route": (
         {"discrete": True},
@@ -1180,16 +1360,11 @@ REFUSALS = {
         r"fit_ncv does not support discrete=True, which fits on binned covariates; construct "
         r"the model with discrete=False",
     ),
-    "family": (
-        {"family": "gamma"},
+    "family of the user's own": (
+        {"family": OwnGamma()},
         {},
-        r"fit_ncv supports a Gaussian family with an identity link and a Poisson family with "
-        r"a log link; this model has Gamma with LogLink\. Choose its smoothing with fit_reml",
-    ),
-    "link": (
-        {"link": "log"},
-        {},
-        r"this model has Gaussian with LogLink\. Choose its smoothing with fit_reml",
+        r"custom family/link combinations require an explicit ordinary REML curvature protocol; "
+        r"define reml_curvature\(counterpart\) returning 'fisher' or 'observed'",
     ),
     "selection penalty": (
         {"selection_penalty": 0.1},
@@ -1300,7 +1475,7 @@ def refusal_case(name):
     if "interactions" in settings:
         settings["features"] = {term: spec for term, spec in terms().items() if term != "f"}
     b = book("gaussian")
-    if settings.get("family") == "gamma" or "link" in settings:
+    if "family" in settings:
         b = replace(b, y=np.abs(b.y) + 1.0)
     return model_of(**settings), b, {k: v(b) for k, v in arguments.items()}, message
 
@@ -1318,7 +1493,7 @@ def test_what_is_not_supported_is_refused_before_any_solve(solves, name):
     method, revision = fit_method.method_of(model), model._fit_revision
     assert sum(solves.values()) >= 1
     solves.clear()
-    with pytest.raises((ValueError, TypeError), match=message):
+    with pytest.raises((ValueError, TypeError, NotImplementedError), match=message):
         run(model, b, **arguments)
     assert sum(solves.values()) == 0
     assert fit_method.method_of(model) == method and model._fit_revision == revision

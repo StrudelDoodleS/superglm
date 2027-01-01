@@ -6,7 +6,7 @@ a fixed-penalty sparse model.
 | Situation | Recommended path | Why |
 |---|---|---|
 | Standard spline pricing model | `fit_reml()` with `selection_penalty=0` | Automatic smoothness selection and clean GAM-style inference |
-| Rows sharing a customer or month; overdispersed counts or spatial neighbours | `fit_reml()` with `cluster=` first (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm); `fit_ncv()` (Gaussian/identity or Poisson/log) for overdispersed counts or spatial/time neighbours | `cluster=` adjusts smoothing and 95% confidence bands for shared group noise; `fit_ncv()` chooses smoothness by held-out prediction |
+| Rows sharing a customer or month; overdispersed responses or spatial neighbours | `fit_reml()` with `cluster=` first (see [Fit models when rows are grouped or related](fit-related-rows.md) for when a `RandomEffect` beside it helps and when it does harm); `fit_ncv()` (unbinned, any family) for overdispersed responses or spatial/time neighbours | `cluster=` adjusts smoothing and 95% confidence bands for shared group noise; `fit_ncv()` chooses smoothness by held-out prediction |
 | The same Gaussian model refitted again and again as rows arrive | `fit_reml()` once, then `update()` (see [Refit a model each night from the new rows alone](update-with-new-rows.md)) | It reads the new rows only; not for other families |
 | Large-`n` spline pricing model | `fit_reml(discrete=True)` | Same modeling story, cheaper outer iterations |
 | High-cardinality random effect or factor smooth | `fit_reml()` with `direct_solve="auto"` | A compact solver for large terms, chosen from the model's size |
@@ -73,8 +73,9 @@ with `fit_reml()` rather than calling `fit_ncv()` without `groups=`:
 model.fit_ncv(df, claims, offset=np.log(exposure), groups=df["policy_id"])
 ```
 
-`fit_ncv()` is currently supported on `SuperGLM` for Gaussian (identity link)
-and Poisson (log link) models without binning (`discrete=False`). See
+`fit_ncv()` supports every built-in family and link of `SuperGLM` without
+binning (`discrete=False`), as well as custom families and links that declare
+`reml_curvature` and supply the derivatives needed for observed curvature. See
 [Choose smoothing by held-out prediction](choose-smoothing-by-holdout.md) for
 the comparison with `RandomEffect`, real-data examples, all four hold-out
 forms, held-out group tables, diagnostics and limits.

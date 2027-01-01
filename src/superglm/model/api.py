@@ -1212,8 +1212,9 @@ class SuperGLM:
         spatial cells. For each neighbourhood, a set of rows is removed from
         the fit and a subset of those rows is predicted; the search minimises
         the summed weighted held-out deviance over the estimated smoothing
-        parameters. Leave-out fits are exact for a Gaussian identity model and
-        one Newton step from the full fit for a Poisson log model.
+        parameters. Leave-out fits are exact for a Gaussian identity model; for
+        every other family and link, each leave-out prediction is one Newton step
+        from the full fit using the observed Hessian.
 
         Once smoothing is chosen, the model is fitted and published at those
         smoothing parameters just like :meth:`fit`: coefficients, standard
@@ -1234,9 +1235,12 @@ class SuperGLM:
         - ``neighbours`` alone: each row is scored after removing the rows
           listed for it (including itself).
 
-        Only ``SuperGLM`` with a Gaussian family and identity link or a Poisson
-        family and log link is supported, without binning (``discrete=False``).
-        Unsupported configurations — other families or links, ``discrete=True``,
+        Every built-in family and link of ``SuperGLM`` is supported without
+        binning (``discrete=False``), as is any custom family or link that
+        declares ``reml_curvature`` and supplies the derivatives needed for
+        observed curvature. With ``NegativeBinomial("auto")``, ``fit_reml``
+        estimates the size first and holds it fixed while smoothing is searched.
+        Unsupported configurations — ``discrete=True``,
         a nonzero or ``"auto"`` ``selection_penalty``, ``RandomEffect``,
         ``FactorSmooth``, fit-time shape-constrained terms,
         ``direct_solve="structured"``, invalid controls or hold-out arguments,
@@ -1824,6 +1828,10 @@ class SuperGLM:
               reason, or ``"score_stagnated"`` when fits of the search or the
               final fit stopped at the limit of floating-point accuracy for
               the data.
+            - ``"theta_converged"`` : bool or None. Whether the negative binomial
+              size estimated before the search settled inside its search range
+              (``None`` when no size was estimated). Reported separately from
+              ``"converged"``.
             - ``"heldout_available"`` : bool. Whether :meth:`ncv_heldout` and
               :meth:`ncv_heldout_groups` have results to read.
             - ``"heldout_failure"`` : str or None. Reason held-out results
@@ -1901,7 +1909,9 @@ class SuperGLM:
             - ``"weight"`` : observation weight.
             - ``"actual"`` : observed response ``y``.
             - ``"heldout"`` : mean predicted for the row with its neighbourhood
-              removed (offset included).
+              removed (offset included), evaluated at the unclipped inverse link
+              at which the row was scored rather than the solver's ``1e-7``
+              working clip.
             - ``"fitted"`` : mean predicted by the full published fit (offset
               included).
             - ``"heldout_deviance"`` : weighted unit deviance evaluated at
