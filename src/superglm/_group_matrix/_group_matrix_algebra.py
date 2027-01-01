@@ -14,10 +14,10 @@ from numpy.typing import NDArray
 
 from ._factor_smooth_products import FactorRows, factor_rows_fit, sparse_rows_fit
 from ._group_matrix_core import (
+    ONE_HOT_CODE_TYPES,
     DenseGroupMatrix,
     FactorSmoothGroupMatrix,
     SparseSSPGroupMatrix,
-    is_one_hot_group,
 )
 from ._group_matrix_kernels import (
     _cat_cat_weighted_crosstab,
@@ -1161,7 +1161,7 @@ def _cross_gram_factor_smooth(
     profile: dict[str, Any] | None,
 ) -> NDArray | None:
     """Return factor' W other for built-in partners, or leave the pair to the column fallback."""
-    if is_one_hot_group(other):
+    if type(other) in ONE_HOT_CODE_TYPES:
         sums = _factor_by_bin(factor, other.codes, W, other.n_levels, cache)
         return None if sums is None else sums.T
     if type(other) is DenseGroupMatrix:

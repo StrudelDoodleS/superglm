@@ -25,7 +25,7 @@ from superglm._group_matrix._group_matrix_centered import (
     packed_centered_gram_rhs,
     try_raw_moment_centering,
 )
-from superglm._group_matrix._group_matrix_core import is_one_hot_group
+from superglm._group_matrix._group_matrix_core import ONE_HOT_CODE_TYPES
 from superglm._group_matrix._group_matrix_kernels import (
     _native,
     _weighted_bincount_2d,
@@ -1624,14 +1624,14 @@ def _bounded_transpose_products(
         else:
             if factor_rows_fit(gm) and gm not in formed:
                 formed[gm] = FactorRows.project(gm)
-            summed.append(is_one_hot_group(gm) or type(gm) is DiscretizedSCOPGroupMatrix)
+            summed.append(type(gm) in (*ONE_HOT_CODE_TYPES, DiscretizedSCOPGroupMatrix))
     weighted = None if all(summed) else rows * W[:, None]
     stops = np.cumsum([gm.shape[1] for gm in dm.group_matrices], dtype=np.intp)
 
     def fill(index: int) -> None:
         gm = dm.group_matrices[index]
         target = products[stops[index] - gm.shape[1] : stops[index]]
-        if is_one_hot_group(gm):
+        if type(gm) in ONE_HOT_CODE_TYPES:
             target[:] = _weighted_bincount_2d(_native(gm.codes), W, rows_ro, gm.n_levels + 1)[
                 : gm.n_levels
             ]

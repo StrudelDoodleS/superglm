@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import Literal, TypeGuard, cast
+from typing import Literal, cast
 
 import numpy as np
 import scipy.sparse as sp
@@ -217,11 +217,6 @@ class RandomEffectGroupMatrix(CategoricalGroupMatrix):
 # ``n_levels`` an empty row).  Routes that read ``codes`` admit these types only,
 # never a subclass, whose algebra may differ.
 ONE_HOT_CODE_TYPES = (CategoricalGroupMatrix, RandomEffectGroupMatrix)
-
-
-def is_one_hot_group(group: object) -> TypeGuard[CategoricalGroupMatrix]:
-    """Whether reading the stored codes preserves the group's public products."""
-    return type(group) in ONE_HOT_CODE_TYPES
 
 
 class FactorSmoothGroupMatrix:
