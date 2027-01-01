@@ -366,9 +366,8 @@ def test_a_level_of_shares_holds_both_outcomes_and_a_level_of_no_yes_does_not():
 
 
 def test_both_sides_of_a_comparison_read_typed_shares_alike(fitted):
-    """NEON: A model equals its own stored predictions, and meets another family, on shares of three
-    decimals and trials from arithmetic. Read by the binomial side alone they were taken for two
-    different sets of rows, and every such comparison was refused."""
+    """Pins that ``compare`` and ``crps_by_threshold`` pass identically snapped proportions and
+    trials to both sides, as snapping only the binomial side triggers a row-mismatch refusal."""
     X, yes, trials, model = fitted
     share, count = np.round(yes / trials, 3), trials * 0.1 * 10.0
     other = sg.SuperGLM(family="gaussian", terms=["x"]).fit(X, yes / trials, sample_weight=trials)
@@ -384,8 +383,8 @@ def test_both_sides_of_a_comparison_read_typed_shares_alike(fitted):
 
 
 def test_the_editor_knows_the_rows_of_a_fit_whose_trials_came_from_arithmetic():
-    """NEON: The fit read 3.0000000000000004 trials as 3. Compared with the number typed, the editor took
-    the model's own rows for others and asked for a refit."""
+    """Pins that the fit stores snapped integer trial counts (``0.1 * 3 * 10`` as ``3``),
+    so the editor recognises the fit's own rows instead of requesting a refit."""
     X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 60)})
     term = sg.s("x", k=5, constraint=sg.Constraint.fit.increasing)
     model = sg.SuperGLM(family="binomial", terms=[term], selection_penalty=0.0)

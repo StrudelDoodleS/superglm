@@ -240,10 +240,10 @@ def rows_of(model, y, sample_weight, *, name: str = "sample_weight") -> tuple[ND
 
 
 def shared_rows(models, y, sample_weight) -> tuple[Any, Any]:
-    """NEON: Return the outcomes and weights that ``models`` are compared on, the same for each.
+    """Return normalised ``(y, sample_weight)`` shared across every model in a comparison.
 
-    A binomial ``SuperGLM`` among them decides how typed shares and trials are read (``rows_of``);
-    without one both come back as given.
+    Applies ``rows_of`` for any binomial ``SuperGLM`` in ``models`` so every compared side
+    receives identical snapped proportions and trial counts; returns inputs unchanged otherwise.
     """
     for model in models:
         if y is not None and isinstance(getattr(model, "_distribution", None), Binomial):

@@ -2764,7 +2764,7 @@ def _prime_fit_caches(
     if model_reads_offset(model):
         X_ref = as_eager_frame(offset_frame(model, X_ref, offset_ref)).native
     model._fit_X_ref = X_ref
-    # Keep the snapped proportions the fit used when typed shares were rounded to whole counts.
+    # Keep the snapped proportions and integer trials the fit used when typed inputs drifted.
     model._fit_y_ref = y_ref if np.array_equal(y_ref, y_arr) else y_arr
     if sample_weight_ref is not None and isinstance(model._distribution, Binomial):
         trials = rows_of(model, y_arr, sample_weight_ref)[1]
