@@ -100,7 +100,7 @@ def refuse_spline_rules(spec: Any) -> None:
                 "band the feature with OrderedCategorical"
             )
         at = rule._shown.no_effect
-        if rule.kind == "cap" and rule.link and {None, at} == set(cast(tuple, rule.bounds)):
+        if rule.kind == "cap" and rule.link and at in cast(tuple, rule.bounds):
             raise ValueError(
                 f"{rule.describe()} has a bound at {at}, and a spline averages {at}, so the curve "
                 f"could only be flat; move the bound away from {at}"

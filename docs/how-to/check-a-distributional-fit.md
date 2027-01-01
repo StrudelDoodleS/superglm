@@ -943,10 +943,11 @@ A model fitted with `truncation=` or `censored=` (see
 [Truncated and censored rows](fit-a-distributional-model.md#truncated-and-censored-rows))
 needs the same bounds when its training rows are checked. Pass them to
 `residual_set`, `residuals`, `check`, `check_2d`, `scores` and the diagnostic
-plots when the family supplies the required distribution functions. All
-scalar families but `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` (which take no bounds) support bounded joint log likelihood and log scoring. Residuals
-of bounded rows are refused for the two families with point masses,
-`NegativeBinomialLS` and `TweedieLSS`; for counts seen only above zero,
+plots when the family supplies the required distribution functions. All scalar
+families except `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT`
+and `Hurdle` (which take no bounds) support bounded joint log likelihood and log
+scoring. Residuals of bounded rows are refused for the two families with point
+masses, `NegativeBinomialLS` and `TweedieLSS`; for counts seen only above zero,
 [Check claim-free policies](check-claim-free-policies.md) shows the direct
 check `(F(k) - F(0)) / (1 - F(0))` using `predict_cdf`. For supported
 continuous families, a truncated row's PIT is read inside its window and a censored

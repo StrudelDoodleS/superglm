@@ -374,12 +374,16 @@ def slopes_left(
         # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
         # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
         # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
-        if (
-            held is not None
-            and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] > -_NO_INFORMATION
-        ):
-            own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
-            bend = held.curvature - own, fit.coefficients[at]
+        if held is not None:
+            kept, (values, axes) = held.curvature, np.linalg.eigh(moves.T @ held.curvature @ moves)
+            if values[0] < 0.0 and lacks_a_peak(family, layout, fit):
+                # At a bounded parameter's limit nothing curves and rounding decides the sign;
+                # drop the sign so small negative eigenvalues do not make the refit indefinite.
+                back = np.linalg.solve(moves.T, axes)
+                kept = (back * np.abs(values)) @ back.T
+            if values[0] > -_NO_INFORMATION:
+                own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
+                bend = kept - own, fit.coefficients[at]
         slopes = fit.terminal_score[at] if fit.held is None else fit.held[0]
         layout = replace(layout, held_slopes=tuple(slopes.tolist()), held_bend=bend)
     return informed(family, layout, fit, response, plan)
