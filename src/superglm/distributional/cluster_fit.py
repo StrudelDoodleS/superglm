@@ -75,8 +75,8 @@ from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
-# NEON: least pivot of the curvature on unit columns from which its columns count as apart; a pivot is
-# at least the least eigenvalue (``cluster_levels.repeated``).
+# Minimum Cholesky pivot on the equilibrated curvature before falling back to ``_inverse``. Each
+# pivot is at least the smallest eigenvalue (compare ``cluster_levels.repeated``).
 _APART = 1e-8
 (_dpotrf,) = scipy.linalg.get_lapack_funcs(("potrf",), dtype=np.float64)
 _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgError)
@@ -321,7 +321,7 @@ def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.
 
 
 def _stacked(mode: Mode) -> StackedRows:
-    """NEON: Return the rows of ``mode`` over the coefficients of every term."""
+    """Return the full ``StackedRows`` of ``mode`` covering every term."""
     assert isinstance(mode.design, StackedRows)
     return mode.design.whole
 

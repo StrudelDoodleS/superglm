@@ -1,13 +1,13 @@
 """Fitted coefficient mode in the form cluster noise needs, and compact row sums over clusters.
 
 ``Mode`` holds a penalised coefficient mode in centred coordinates with the levels of the widest
-factor or random effect solved out; ``Part`` names a curve or coefficient to measure; ``Spread`` accumulates outer
-products of coefficient changes; ``summed_rows`` sums design rows over cluster ranges without
-forming a dense matrix.
+factor or random effect solved out. ``Part`` names a curve or coefficient to measure, ``Spread``
+accumulates outer products of coefficient changes, and ``summed_rows`` sums design rows over
+cluster ranges without forming a dense matrix.
 
-Not here: the levels and which term's they are (``reml.cluster_levels``), cluster noise and
-jackknife covariances (``reml.cluster_noise``), errors of
-single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
+Not here: the eliminated levels and term selection (``reml.cluster_levels``), measured directions
+(``reml.cluster_directions``), cluster noise and jackknife covariances (``reml.cluster_noise``),
+errors of single-cluster levels (``reml.cluster_inside``), smoothing uncertainty
 (``reml.cluster_allowance``), the rows of several link predictors (``reml.stacked_rows``), and the
 fits that produce a mode (``model.cluster_rows``).
 """
@@ -49,8 +49,9 @@ class _Sums:
     """Per-cluster weighted row sums over the core columns and the solved-out levels met.
 
     First axis indexes clusters: ``products`` is ``J``, ``score`` is ``t``, and for each ``level``
-    met, ``met`` is the row sum ``R``, ``curvature`` is ``h``, and ``own`` is the level score ``s``.
-    NEON: these three have an axis for the level's coefficients (``Levels.size``).
+    met, ``met`` is the row sum ``R``, ``curvature`` is the level block ``h`` and ``own`` is the
+    level score ``s``. Those three carry ``Levels.size`` axes for the level's coefficients
+    (``(size, width)``, ``(size, size)`` and ``(size,)``).
     """
 
     products: NDArray[np.float64]
@@ -107,10 +108,10 @@ class Mode:
     are over ``o`` with the intercept centred at no level; ``beta`` holds all slopes; ``score``
     and ``curvature`` are per row in solver units; ``phi`` is the row dispersion in the same units.
     ``tilt``, when present, adds an outer-criterion score contribution to each column of
-    ``(centred intercept, all slopes)`` alongside the row scores and smoothing penalty. NEON:
-    ``effect`` is the widest random effect of a ``SuperGLM``, solved out or not: its smoothing is
-    bounded on levels that are not centred, it is never measured as one block, and beyond many
-    levels it has no allowance.
+    ``(centred intercept, all slopes)`` alongside the row scores and smoothing penalty. ``effect``
+    marks the widest random effect of a ``SuperGLM``, whether solved out or not: its straight-curve
+    bound uses uncentred level curvature, it is never measured as one block, and its smoothing
+    allowance is omitted above ``cluster_allowance._KNOWN`` levels.
     """
 
     design: DesignMatrix
@@ -143,8 +144,8 @@ class Mode:
         """Build a ``Mode`` with the levels of term ``i`` solved out in one row pass.
 
         ``penalty`` is indexed over ``(intercept, slopes)``. ``kept`` caches the row-pass sums and
-        reuses them across calls while ``curvature`` is bit-for-bit identical. NEON: ``None`` where
-        other columns repeat a factor's (``repeated``).
+        reuses them across calls while ``curvature`` is bit-for-bit identical. Returns ``None``
+        when term ``i`` is a factor and ``repeated`` detects collinearity in the reduced system.
         """
         from superglm.solvers.centered_system import _design_leaf_parts, build_centered_system
 
@@ -200,8 +201,11 @@ class Mode:
 
     @cached_property
     def middle(self) -> NDArray[np.float64]:
-        """Curvature-weighted mean of every slope column. NEON: 0 where the columns are centred on
-        another intercept than the mode's own (``Levels.centring``)."""
+        """Curvature-weighted mean of every slope column relative to the mode's intercept.
+
+        Entries are ``0`` where columns are centred on a predictor's own intercept rather than
+        column 0 (as recorded in ``Levels.centring``).
+        """
         high, low = self.centre
         return self._every(high if low is None else high + low, self.levels.centring[:, 0])[1:]
 
@@ -219,7 +223,7 @@ class Mode:
         return size
 
     def _mean_of(self, at: slice) -> NDArray[np.float64]:
-        """NEON: Column means of the slopes ``at`` of ``(intercept, slopes)``."""
+        """Return ``middle`` for the slope slice ``at`` in ``(intercept, slopes)`` coordinates."""
         return self.middle[at.start - 1 : at.stop - 1]
 
     @cached_property
@@ -241,13 +245,16 @@ class Mode:
 
     @property
     def _information(self) -> NDArray[np.float64]:
-        """NEON: The curvature sum of every level's coefficients."""
+        """Diagonal curvature sum for each solved-out level coefficient, ordered level by level."""
         return np.diagonal(self.levels.information, axis1=1, axis2=2).ravel()
 
     @cached_property
     def pull(self) -> NDArray[np.float64]:
-        """Inverse precision ``1 / l_k`` per level, with a trailing zero for rows at no level. NEON: a
-        block where a level has several coefficients."""
+        """Inverse precision ``(H_kk + S_kk)^+`` per level, with a trailing zero block.
+
+        Holds a ``size x size`` block per level (scalar ``1 / l_k`` for one predictor). The
+        trailing zero block serves rows at no level.
+        """
         return self.levels.half @ self.levels.half.transpose(0, 2, 1)
 
     @cached_property
@@ -269,12 +276,12 @@ class Mode:
 
     @property
     def lifts(self) -> NDArray[np.float64]:
-        """NEON: ``carry`` over every level's coefficients (``Levels.columns``)."""
+        """Flattened level shifts ``F`` of shape ``(len(Levels.columns), len(data))``."""
         return self.carry[:-1].reshape(-1, len(self.data))
 
     @cached_property
     def onto(self) -> NDArray[np.float64]:
-        """NEON: What each coefficient of ``(centred intercept, slopes)`` takes of those of ``o``."""
+        """Linear map from core ``o`` to full ``(centred intercept, slopes)`` coordinates."""
         found = np.zeros((len(self.data) + len(self.lifts), len(self.data)))
         found[self.others] = np.eye(len(self.data)) + self.levels.centring.T @ self.lifts
         found[self.levels.columns] = self.lifts
@@ -313,9 +320,11 @@ class Mode:
 
     @cached_property
     def _target(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """NEON: ``A @ beta`` on ``o`` and on the levels, their columns not centred: data products
-        and summed scores alone, so a column whose score its penalty does not balance (a spread
-        parameter's, on another criterion) keeps its own."""
+        """Return ``A @ beta`` split into ``o`` and uncentred solved-out levels.
+
+        Formed from data products, summed row scores and ``tilt`` rather than multiplying by ``S``,
+        preserving outer-criterion terms on columns not balanced by a smoothing penalty.
+        """
         high, low = self.centre
         total, levels = float(np.sum(self.score)), self.levels
         slopes = self.design.rmatvec(self.score) - (high if low is None else high + low) * total
@@ -341,7 +350,7 @@ class Mode:
 
     @property
     def _effects(self) -> NDArray[np.float64]:
-        """NEON: The coefficients of the solved-out levels."""
+        """Fitted coefficients of the solved-out levels, ordered by ``Levels.columns``."""
         return np.append(0.0, self.beta)[self.levels.columns]
 
     def _every(self, others: NDArray, levels: NDArray) -> NDArray[np.float64]:
@@ -365,7 +374,7 @@ class Mode:
 
     @property
     def _among_levels(self) -> NDArray[np.float64]:
-        """NEON: The data block of the levels' columns, centred."""
+        """Centred data Gram block ``H_kk`` over the solved-out levels' columns."""
         centring, size = self.levels.centring, self.levels.size
         across = (self.levels.met.reshape(centring.shape) - 0.5 * centring @ self.data) @ centring.T
         found, k = -across - across.T, np.arange(len(across)).reshape(-1, size)
@@ -419,7 +428,7 @@ class Mode:
 
     @cached_property
     def _own_inverse(self) -> NDArray[np.float64]:
-        """NEON: The diagonal of ``A^+`` at each level's coefficients."""
+        """Diagonal entries of ``A^+`` on the solved-out levels, shaped ``(count, size)``."""
         lifted = np.sum(self.lifts @ self.inverse * self.lifts, axis=1)
         own = np.diagonal(self.pull[:-1], axis1=1, axis2=2)
         return own + lifted.reshape(own.shape)

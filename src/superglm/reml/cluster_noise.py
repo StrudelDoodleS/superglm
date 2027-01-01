@@ -6,10 +6,10 @@ updates the factors alone in one row pass; ``prior_errors`` forms the smoothing 
 contribution; ``shares`` gives each cluster's share of any predicted mean; ``told_by`` maps
 equal-cluster counts to a 0-to-1 weight; ``label_sums`` sums rows per label.
 
-Not here: the mode and its row sums (``reml.cluster_mode``), the levels solved out of it
-(``reml.cluster_levels``), the directions measured (``reml.cluster_directions``), errors of levels that lie within one
-cluster (``reml.cluster_inside``), extra variance from estimating smoothing parameters
-(``reml.cluster_allowance``), pre-fit checks (``model.cluster_ops``), fit publication
+Not here: the mode and its row sums (``reml.cluster_mode``), the eliminated levels
+(``reml.cluster_levels``), the measured directions (``reml.cluster_directions``), errors of levels
+that lie within one cluster (``reml.cluster_inside``), extra variance from estimating smoothing
+parameters (``reml.cluster_allowance``), pre-fit checks (``model.cluster_ops``), fit publication
 (``model.cluster_finish``), smoothing search (``model.cluster_search``), and the persisted object
 readers ask (``model.shared_noise``).
 
@@ -201,10 +201,10 @@ class _Batch:
     """Batch statistics for a set of clusters or label runs (one row per cluster or run).
 
     Per part: ``shown`` is ``|U' s_g|^2``, ``carried`` is ``tr(U' H_g U)``, and ``absorbed`` is
-    ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds core ``change``, further change
-    ``own`` at ``level``, and in ``alone`` the directions one member of the batch settles, over
-    ``(centred intercept, slopes)``. NEON: ``settled`` holds the levels of which one settles a
-    direction, and the direction over the level's coefficients.
+    ``tr(U' H_g A^+ H_g U)``. When ``leave_out=True``, also holds core ``change``, level change
+    ``own`` at ``level``, ``alone`` for directions over ``(centred intercept, slopes)`` settled by
+    one cluster or run, and ``settled`` as ``(level_codes, directions)`` for directions settled
+    within a solved-out level's own coefficients.
     """
 
     shown: NDArray[np.float64]
@@ -315,7 +315,7 @@ def prior_errors(mode: Mode, parts: Sequence[Part], scales: Sequence[float]) -> 
 
 
 def _blocks(values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return the matrix with the blocks ``values`` (block, row, column) on its diagonal."""
+    """Assemble a block-diagonal matrix from 3D ``values`` shaped ``(block, row, column)``."""
     count, rows, columns = values.shape
     found = np.zeros((count, rows, count, columns))
     found[np.arange(count), :, np.arange(count)] = values
@@ -498,8 +498,8 @@ def _from_rows(
     """Evaluate small clusters from zero-padded weighted rows and residuals.
 
     Rows have shape ``(cluster, row, column)`` and residuals ``(cluster, row)``, padded to the
-    largest cluster in the batch. NEON: The change without a cluster that may settle a direction
-    alone comes from its sums, in a batch of its own: ``_from_sums`` alone says what is settled.
+    largest cluster in the batch. Any cluster flagged by ``_may_settle`` delegates its leave-out
+    solve to ``_from_sums`` in a second batch, so one path decides every settled direction.
     """
     sizes = np.diff(clusters.start)[members]
     inside = np.arange(int(sizes.max(initial=0))) < sizes[:, None]
@@ -646,9 +646,9 @@ def _from_sums(
         absorbed[:, part] += np.sum(pulled(pull, own) * own, axis=(1, 2))
     if not leave_out:
         return _Batch(shown, carried, absorbed)
-    # Re-eliminate the levels without the cluster, then remove the cluster from core. NEON: What the
-    # cluster alone settles of a factor's level is left where the core puts it; a random effect's
-    # goes to what its penalty says, however little that weighs beside the rows.
+    # Re-eliminate the levels without the cluster, then remove the cluster from the core. Any
+    # factor-level direction settled by this cluster alone stays at its core shift, whereas a
+    # random effect's level remains held by its smoothing penalty however small.
     half = mode.levels.half[level]
     share, axes = eigh(np.swapaxes(half, 2, 3) @ curvature @ half)
     rest, half = 1.0 - share, half @ axes
@@ -674,10 +674,10 @@ def _from_sums(
 
 
 def _over_levels(own: NDArray[np.float64], met: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Sum the rows ``met`` of every cluster's levels, each times its entry of ``own``."""
+    """Sum each cluster's level rows ``met`` weighted by its level entries ``own``."""
     return np.einsum("gma,gmad->gd", own, met)
 
 
 def _along_core(met: NDArray[np.float64], change: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return the rows ``met`` of every cluster's levels times its ``change`` of the core."""
+    """Project each cluster's core vector ``change`` onto its level rows ``met``."""
     return np.einsum("gmad,gd->gma", met, change)

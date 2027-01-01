@@ -54,8 +54,8 @@ def smoothing_allowance(
     return mode.whole(found) + extra
 
 
-# Above this many random effect levels, smoothing uncertainty shifts errors by under 0.5%. NEON: read
-# for the widest random effect of a ``SuperGLM`` only (``Mode.effect``).
+# Above this many random effect levels, smoothing uncertainty shifts errors by under 0.5%. Applied
+# only to the widest random effect of a ``SuperGLM`` (``Mode.effect``).
 _KNOWN = 500
 
 
@@ -139,7 +139,7 @@ def _alone(system, parts, weights, j: int) -> tuple:
             block += its
     held, across = whole[np.ix_(~own, ~own)], whole[np.ix_(~own, own)]
     # Scale each profiled-out column by its own information so covariate units do not affect it.
-    size = np.sqrt(np.diag(held))
+    size = np.sqrt(np.maximum(np.diag(held), 0.0))
     size = np.where(size > 0.0, size, 1.0)[:, None]
     held = held / size / size.T
     held[np.diag_indices_from(held)] += _HELD

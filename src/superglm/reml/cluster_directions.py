@@ -1,14 +1,18 @@
-"""NEON: The coefficient directions along which cluster noise is measured, beside solved-out levels.
+"""Coefficient directions for measuring cluster noise beside solved-out levels.
 
-``Directions`` holds ``U = A^+ D'`` for every ``Part`` and sums a cluster's quantities over each
-part: ``quadratic`` for ``tr(U' M U)``, ``shown`` for ``|U' s|^2`` and ``along`` for rows times ``U``.
+``Directions`` builds ``U = A^+ D'`` for each ``Part`` and evaluates cluster quantities over every
+part's slice: ``along`` for rows times ``U``, ``shown`` for ``|U' s|^2``, ``quadratic`` for
+``tr(U' M U)`` and ``total`` for summing direction columns within parts. ``pulled`` applies each
+level's inverse-precision block to its coefficient entries.
 
-Not here: the mode (``reml.cluster_mode``) and what is summed (``reml.cluster_noise``).
+Not here: the fitted mode (``reml.cluster_mode``), the eliminated levels
+(``reml.cluster_levels``), and the cluster sums and jackknife covariances
+(``reml.cluster_noise``).
 
-Method: a coefficient of a solved-out level ``k`` is ``F_k b_o`` and a part of its own, so its
-direction is ``F_k C^+`` on the other columns ``o`` and ``1 / l_k`` on the level. The levels of a
-random effect are one part of as many directions, summed level by level; those of a factor are a
-part each; the intercept, which is centred over the levels, moves with all of them.
+Method: in Schur-complement coordinates where rows carry ``z_o + F_k' z_k``, a solved-out level
+``k`` has direction ``F_k C^+`` on the core columns ``o`` and inverse precision ``l_k^+`` on its
+own block. A random effect's levels form one part of many directions summed level by level, a
+factor's levels form one part each, and any intercept centred over the levels combines all of them.
 """
 
 from __future__ import annotations
@@ -66,7 +70,8 @@ class Directions:
     def along(self, through: NDArray, level: NDArray, lever: NDArray) -> NDArray[np.float64]:
         """Compute rows times ``U`` from rows times ``C^+`` (last axis), per part's own columns.
 
-        NEON: ``lever`` is each row's entries in the columns of its ``level``.
+        ``level`` gives each row's solved-out level code (``levels.count`` for none) and ``lever``
+        gives its entries in that level's columns.
         """
         flat = through.reshape(-1, through.shape[-1])
         found = np.zeros((len(flat), self.each.shape[1] + 1))
@@ -101,9 +106,11 @@ class Directions:
         return shown
 
     def quadratic(self, core: NDArray, across: NDArray, own: NDArray, level) -> NDArray[np.float64]:
-        """NEON: Compute ``tr(U' M U)`` per part, but the ``overall`` ones, for a symmetric ``M`` a
-        cluster: ``core`` on ``o``, ``across`` its rows at ``level`` over ``o`` and ``own`` its
-        block there."""
+        """Compute ``tr(U' M U)`` per part for a per-cluster symmetric ``M``, excluding ``overall``.
+
+        ``core`` is the ``o`` block, ``across`` gives the rows at ``level`` over ``o``, and ``own``
+        holds the diagonal level blocks there. Parts in ``overall`` omit their level terms here.
+        """
         found = self.total(np.sum(self.each * (core @ self.each), axis=1))
         for i, within in self.within.items():
             found[:, i] = np.sum(core * within, axis=(1, 2))
@@ -114,7 +121,7 @@ class Directions:
 
 
 def pulled(pull: NDArray[np.float64], own: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return each level's block of ``pull`` times its coefficients' ``own``."""
+    """Apply each level's inverse-precision block in ``pull`` to its vector entries in ``own``."""
     return times(pull, own[..., None])[..., 0]
 
 
@@ -125,7 +132,10 @@ def _across(width: int, part: Part) -> NDArray[np.float64]:
 
 
 def _placed(values: NDArray, at: NDArray[np.intp], count: int) -> NDArray[np.float64]:
-    """NEON: Sum each cluster's ``values`` into the columns ``at`` of ``count``; one past them is none."""
+    """Sum each cluster's ``values`` into ``count`` output columns indexed by ``at``.
+
+    Entries with index ``count`` (one past the last column) are discarded.
+    """
     each = values.reshape(len(values), -1)
     place = at.reshape(*at.shape[:-2], -1) + (count + 1) * np.arange(len(each))[:, None]
     found = np.bincount(place.ravel(), each.ravel(), len(each) * (count + 1))

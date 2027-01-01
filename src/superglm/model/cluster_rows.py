@@ -120,7 +120,7 @@ class Rows:
         )
         mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
         if mode is None:
-            # NEON: Nothing stays of this fit: the next starts as one without the factor would.
+            # Drop the rejected factor and clear all reuse caches so the retry starts clean.
             self._wide.pop(0)
             self.kept.clear()
             self.levels_kept.clear()
@@ -130,7 +130,7 @@ class Rows:
 
     @cached_property
     def _wide(self) -> list[int]:
-        """NEON: The terms whose levels to solve out, less any found to be repeated."""
+        """Candidate term indices to solve out (rejected factors are popped by ``fit``)."""
         return wide_terms(self.design)
 
     def published(self, near, clusters: Clusters) -> None:

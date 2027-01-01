@@ -90,12 +90,15 @@ class StackedRows(DesignMatrix):
 
     @property
     def whole(self) -> StackedRows:
-        """NEON: The rows with every term, also of rows ``without`` one."""
+        """Full ``StackedRows`` over every term, even when called on a view from ``without``."""
         return self if self._whole is None else self._whole
 
     def widest(self) -> dict[int, int]:
-        """NEON: Return ``{predictor: term}`` of the widest factor whose levels may be solved out: of
-        every predictor that holds it with the same levels."""
+        """Return ``{predictor: term}`` for the widest eligible factor or random effect.
+
+        Includes every predictor whose widest eligible term (at least ``_WIDE`` columns) shares
+        the same width and row level codes. Returns an empty dict if no term qualifies.
+        """
         found = {k: wide_terms(its.design, any_effect=False) for k, its in enumerate(self.states)}
         found = {k: some[0] for k, some in found.items() if some}
         codes = {k: term_taken_out(self.states[k].design, i)[1] for k, i in found.items()}
@@ -107,7 +110,10 @@ class StackedRows(DesignMatrix):
         return {k: found[k] for k in sorted(alike)}
 
     def without(self, terms: Mapping[int, int]) -> StackedRows:
-        """NEON: Return the pseudo-rows without term ``terms[k]`` of each predictor ``k`` in it."""
+        """Return a ``StackedRows`` view omitting term ``terms[k]`` from each predictor ``k``.
+
+        Preserves ``whole`` and the remaining columns' ``middles``.
+        """
         states, middles, start = [], list(self.middles), 0
         for k, state in enumerate(self.states):
             lead, design = int(state.intercept_index is not None), state.design
@@ -292,8 +298,11 @@ def _beside_levels(
     data: NDArray,
     penalty: NDArray,
 ) -> Mode | None:
-    """NEON: Return the ``Mode`` with the widest term's levels solved out, or ``None`` where no term
-    is wide or other columns repeat it."""
+    """Return a ``Mode`` solving out ``design.widest()``, or ``None`` to carry all columns.
+
+    Returns ``None`` when no term is wide enough or ``repeated`` flags collinearity in the
+    reduced system.
+    """
     chosen = design.widest()
     if not chosen:
         return None
@@ -311,10 +320,11 @@ def _beside_levels(
 def _levels(
     design: StackedRows, terms: Mapping[int, int], data: NDArray, penalty: NDArray
 ) -> Levels:
-    """NEON: Return the ``Levels`` of one factor, term ``terms[k]`` of each predictor ``k`` in it.
+    """Build ``Levels`` for the shared term in ``terms`` (mapping predictor index to term index).
 
-    ``data`` and ``penalty`` are over every column behind the mode's own intercept, and ``data`` is
-    centred. A level's own columns are not: a row has one entry in each.
+    ``data`` and ``penalty`` cover ``(0, layout_coefficients)`` with ``data`` centred on each
+    predictor's intercept. Uncentres the level blocks so each pseudo-row carries one entry per
+    predictor (``lever``), recording the centring shifts in ``Levels.centring``.
     """
     at, means, effect = [], [], True
     for k, i in terms.items():

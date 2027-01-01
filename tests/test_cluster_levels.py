@@ -1,8 +1,8 @@
-"""NEON: ``cluster=`` beside a factor or random effect of many levels, whose levels are solved out.
+"""Tests for solving out wide factors and random effects under ``cluster=``.
 
-The numbers are those of dense sums over labels (``tests/_cluster_reference``,
-``tests/_stacked_reference``) or of the same fit with every level carried as a column; the work is
-counted in the columns that a fit carries, never in time.
+Checks numerical agreement against dense label sums (``tests/_cluster_reference`` and
+``tests/_stacked_reference``) and against carrying every level as a dense column. Structural
+assertions count carried columns or padded level slots rather than wall-clock time.
 """
 
 from __future__ import annotations
@@ -28,7 +28,10 @@ LABELS, NAMES = 24, 60
 
 @cache
 def _book():
-    """NEON: Rows of 60 names on 24 labels; ``area`` groups the names, ``place`` crosses them."""
+    """Return synthetic ``(frame, y, weight)`` for 60 names across 24 labels.
+
+    ``area`` nests ``name`` (each name lies in one area), while ``place`` crosses it.
+    """
     rng = np.random.default_rng(5)
     label = np.repeat(np.arange(LABELS), rng.integers(20, 60, LABELS))
     count = len(label)
@@ -56,11 +59,12 @@ def _curves():
 def _fit(model, frame, y, weight=None):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        warnings.simplefilter("error", RuntimeWarning)
         return model.fit_reml(frame, y, sample_weight=weight)
 
 
 def _seen(monkeypatch, model, *rows):
-    """NEON: Fit ``model`` and return it with the last ``Mode`` its noise was measured at."""
+    """Fit ``model`` and return ``(fitted, mode)`` with the last ``Mode`` passed to ``measure``."""
     seen = []
 
     def seeing(mode, *args, **options):
@@ -73,15 +77,18 @@ def _seen(monkeypatch, model, *rows):
 
 
 def _apart(found, wanted):
-    """NEON: the largest difference of two covariances, in standard errors."""
+    """Return the largest absolute covariance gap relative to ``wanted``'s standard errors."""
     size = np.sqrt(np.diag(wanted))
     size = np.where(size > 0.0, size, 1.0)
     return np.max(np.abs(found - wanted) / size / size[:, None])
 
 
 def test_a_label_that_meets_every_level_widens_no_other(monkeypatch):
-    """NEON: Labels are padded to the widest they are summed beside. One that meets every level, as
-    the rows of an unknown customer do, used to make each of the others pay for its width."""
+    """Pin that a cluster meeting every level does not pad narrow clusters summed beside it.
+
+    Without sorting and budgeting batches by padded width, one wide cluster (such as an unknown
+    customer) forced every narrow cluster in its batch to pad to all levels.
+    """
     few, counted, sums_of = 600, [], cluster_noise._from_sums
     name = np.r_[np.arange(NAMES), np.repeat(np.arange(few) % NAMES, 2)]
     label = np.r_[np.zeros(NAMES, dtype=int), np.repeat(1 + np.arange(few), 2)]
@@ -171,7 +178,7 @@ def test_the_levels_of_several_predictors_are_not_carried_as_columns(where, term
 
 
 def _awkward():
-    """NEON: a level that comes once, one under one label and one whose rows have no weight."""
+    """Return ``_book()`` modified with a single-row, single-label and zero-weight level."""
     frame, y, weight = _book()
     name = frame["name"].to_numpy(dtype=object)
     name[frame["label"] == 3] = "alone"
@@ -180,7 +187,7 @@ def _awkward():
 
 
 def _both_ways(monkeypatch, make, *rows):
-    """NEON: The fit as it is and with every level carried, each with its last ``Mode``."""
+    """Return ``(model, Mode)`` fitted normally and again with ``_WIDE`` raised to disable it."""
     found = _seen(monkeypatch, make(), *rows)
     with monkeypatch.context() as patched:
         patched.setattr(cluster_levels, "_WIDE", 10**9)
@@ -188,7 +195,7 @@ def _both_ways(monkeypatch, make, *rows):
 
 
 def _same(monkeypatch, make, *rows, rtol=1e-8):
-    """NEON: Every number read is the one with the levels carried; return the two modes."""
+    """Assert ``_both_ways`` fits agree on all published outputs and return both ``Mode`` values."""
     (model, mode), (wanted, carried) = _both_ways(monkeypatch, make, *rows)
     noise = [getattr(m, "_shared_noise", None) for m in (model, wanted)]
     if noise[0] is None:
@@ -213,7 +220,12 @@ def _same(monkeypatch, make, *rows, rtol=1e-8):
 @pytest.mark.parametrize("horizon", [None, 2])
 @pytest.mark.parametrize("beside", ["curves", "a base", "a random effect", "a slope a level"])
 def test_levels_that_few_rows_tell_of_read_as_when_carried(beside, horizon, monkeypatch):
-    """NEON: One label settles two levels alone; where one of them is the base it settles all."""
+    """Pin agreement with dense columns on single-label, single-row and zero-weight levels.
+
+    Covers curves, a single-label base (which settles every level contrast), a companion random
+    effect and per-level numeric slopes. Mishandling ``alone`` or centring shifts errors or which
+    levels are silenced.
+    """
     frame, y, weight = _awkward()
     name = sg.cat("name", base="alone" if beside == "a base" else "n00")
     number, terms = sg.term("row", sg.Numeric()), _curves()
@@ -234,8 +246,11 @@ def test_levels_that_few_rows_tell_of_read_as_when_carried(beside, horizon, monk
 
 @pytest.mark.parametrize("where", ["location", "scale", "both"])
 def test_levels_of_a_spread_read_as_when_carried(where, monkeypatch):
-    """NEON: a spread's levels sit on another criterion than the likelihood: their scores are not 0
-    at the fit, and the allowance for the smoothing has to take them as they are."""
+    """Pin ``SuperLSS`` wide factors on location, scale or both against carrying all columns.
+
+    Scale-parameter levels sit on LAML rather than the bare likelihood so their scores are
+    non-zero at the mode, and dropping their tilt corrupts the smoothing allowance.
+    """
     frame, y, weight = _awkward()
     terms = {
         at: [*_curves(), *([sg.cat("name", base="n00")] if where in (at, "both") else [])]
@@ -251,8 +266,11 @@ def test_levels_of_a_spread_read_as_when_carried(where, monkeypatch):
 
 @pytest.mark.parametrize("spread", [False, True])
 def test_a_factor_that_another_repeats_is_carried(spread, monkeypatch):
-    """NEON: a name lies in one area, so their coefficients have no single value: the fit reports the
-    one it did before, and carries every column for it."""
+    """Pin fallback to dense columns when another factor nests the wide factor.
+
+    Nested factors have non-unique coefficients, so eliminating the wide factor would alter which
+    coordinate representation the fit reports.
+    """
     frame, y, weight = _book()
     terms = [sg.cat("name"), sg.cat("area"), *_curves()]
 
@@ -268,8 +286,11 @@ def test_a_factor_that_another_repeats_is_carried(spread, monkeypatch):
 @pytest.mark.parametrize("spread", [False, True])
 @pytest.mark.parametrize("given", [None, 1e8])
 def test_a_random_effect_of_nothing_reads_as_when_carried(given, spread, monkeypatch):
-    """NEON: Where the clusters show no spread between levels the search ends at a bound worked out
-    on the levels, centred or not, and smoothing given beyond it is measured on the whole block."""
+    """Pin a zero-signal wide random effect under estimated and extreme fixed smoothing.
+
+    Estimated smoothing hits the straight-curve bound on centred or uncentred level blocks, and
+    extreme fixed smoothing hits the unbent-block path. Wrong level blocks shift the bound.
+    """
     frame, y, weight = _book()
     rng = np.random.default_rng(3)
     frame = frame.assign(place=[f"q{k:02d}" for k in rng.permutation(np.arange(len(y)) % 55)])
@@ -292,7 +313,11 @@ def test_a_random_effect_of_nothing_reads_as_when_carried(given, spread, monkeyp
 
 @pytest.mark.parametrize("term", [sg.cat, sg.re])
 def test_a_wide_factor_may_be_all_there_is(term, monkeypatch):
-    """NEON: Without a curve or an intercept no column is left beside the levels solved out."""
+    """Pin a no-intercept model consisting solely of a wide factor or random effect.
+
+    Eliminating the term leaves no core columns (``len(mode.data) == 1``), where an unguarded
+    empty eigendecomposition in ``_inverse`` would fail.
+    """
     frame, y, weight = _book()
     law = sg.GaussianLS()
 
@@ -306,9 +331,12 @@ def test_a_wide_factor_may_be_all_there_is(term, monkeypatch):
 
 @pytest.mark.parametrize("rows", [6, 20])
 def test_a_random_level_under_one_label_is_held_by_its_penalty(rows):
-    """NEON: Leaving the label out leaves such a level to its penalty, however little that weighs
-    beside the rows: it is not settled by one label, as a factor's would be. Labels with fewer rows
-    than columns, which are summed in another way, say the same."""
+    """Pin that a single-label random-effect level is held by its smoothing penalty, not settled.
+
+    Leaving out its only label leaves the level to its smoothing penalty however small, unlike a
+    factor level. Both small clusters (row path) and large clusters (summed path) agree with
+    ``Dense`` and avoid marking the level settled alone.
+    """
     rng = np.random.default_rng(2)
     label = np.repeat(np.arange(40), rows)
     y = rng.standard_normal(40)[label] + rng.standard_normal(len(label))
