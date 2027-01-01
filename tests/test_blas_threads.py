@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-
 import numpy as np
 import pytest
 from threadpoolctl import ThreadpoolController
@@ -509,84 +507,6 @@ def test_a_pooled_section_runs_blas_on_one_thread_under_every_policy(monkeypatch
             assert all(count == 1 for count in _blas_thread_counts())
         assert all(count == explicit for count in _blas_thread_counts())
     assert _blas_thread_counts() == before
-
-
-@pytest.mark.parametrize("policy", ["auto", "native", "1"])
-def test_a_dense_kernel_has_its_threads_while_its_own_section_is_the_only_one(monkeypatch, policy):
-    """A large factor in the serial part of a pooled section, as the all-pairs solver has them."""
-    from superglm._blas_threads import pooled_blas_threads
-    from superglm.all_pairs.passes import Threads
-
-    monkeypatch.setenv("SUPERGLM_BLAS_THREADS", policy)
-    before, threads = _native_blas_counts(), Threads(2)
-    with threads.pool():
-        with threads.dense(5_000):
-            assert set(_blas_thread_counts()) == {2}
-            with threads.dense(5_000):
-                assert set(_blas_thread_counts()) == {2}
-            with pooled_blas_threads():  # its own workers' sections too run on one
-                assert set(_blas_thread_counts()) == {1}
-            assert set(_blas_thread_counts()) == {2}
-        assert set(_blas_thread_counts()) == {1}
-        with threads.dense(1_999):
-            assert set(_blas_thread_counts()) == {1}
-    assert _blas_thread_counts() == before
-
-
-@pytest.mark.parametrize("other", ["a pooled section", "a fit", "a dense kernel"])
-def test_a_dense_kernel_gives_way_to_another_threads_cap_and_leaves_nothing_behind(
-    monkeypatch, other
-):
-    """Whichever of the two begins or ends first, the other sees one thread and the pools return."""
-    import threading
-
-    from superglm.all_pairs.passes import Threads
-
-    monkeypatch.delenv("SUPERGLM_BLAS_THREADS", raising=False)
-    before = _native_blas_counts()
-
-    @contextmanager
-    def theirs():
-        if other == "a fit":
-            with solver_blas_threads():
-                yield
-        else:
-            size = 5_000 if other == "a dense kernel" else 0
-            with Threads(2).pool(), Threads(2).dense(size):
-                yield
-
-    @contextmanager
-    def mine():
-        with Threads(2).pool(), Threads(2).dense(5_000):
-            yield
-
-    for first, second in ((theirs, mine), (mine, theirs)):
-        seen, opened, inside, closed = {}, *(threading.Event() for _ in range(3))
-
-        def begins_first(section=first):
-            with section():
-                opened.set()
-                assert inside.wait(20)
-                seen["first"] = _blas_thread_counts()
-            closed.set()
-
-        def ends_last(section=second):
-            assert opened.wait(20)
-            with section():
-                seen["second"] = _blas_thread_counts()
-                inside.set()
-                assert closed.wait(20)
-                seen["alone"] = _blas_thread_counts()
-
-        workers = [threading.Thread(target=run) for run in (begins_first, ends_last)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(30)
-        assert set(seen["first"]) == set(seen["second"]) == {1}
-        dense_alone = second is mine or other == "a dense kernel"
-        assert set(seen["alone"]) == ({2} if dense_alone else {1})
-        assert _blas_thread_counts() == before
 
 
 def test_a_design_the_structured_backend_cannot_take_keeps_the_cap_below_2500(monkeypatch):

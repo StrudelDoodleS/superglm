@@ -58,14 +58,14 @@ class _Stored:
 
     def __init__(self, data: Data, space: PairSpace, lambdas: NDArray):
         self.data, self.space = data, space
-        self.taken = Eliminated(space, data.at(lambdas))
+        self.taken = Eliminated(space, data.smoothing.at(lambdas))
         self._whiten = np.zeros((0, 0))
         self._profile: ProjectedProfile | None = None
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
         moved = not np.array_equal(lambdas, self.taken.fixed.lambdas)
         if moved:
-            self.taken = Eliminated(self.space, self.data.at(lambdas))
+            self.taken = Eliminated(self.space, self.data.smoothing.at(lambdas))
         grown = len(self._whiten) != self.space.size
         if grown:
             self._whiten = self.space.whiten()

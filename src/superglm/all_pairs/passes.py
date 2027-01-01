@@ -31,10 +31,6 @@ TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 18
 _LINE = 64  # bytes in a cache line
 #: Rows in one thread's piece of a pass. The rounding of a sum follows it, so it is not a setting.
 PIECE = 1 << 13
-#: Rows of a matrix from which BLAS may use the threads. On 8 of them a factor and its triangular
-#: inverse took 153 ms against 320 on one at 3,000 rows. At 1,200 they took 17 against 30 on their own,
-#: but far longer than one thread beside other work, whose cores the waiting threads of BLAS take.
-DENSE_SIZE = 2000
 
 
 class Threads:
@@ -56,20 +52,6 @@ class Threads:
 
         # Each section holds BLAS at one thread; held here too, that costs them nothing.
         with parallel_config(n_jobs=self.count), fit_pool(), pooled_blas_threads():
-            yield
-
-    @contextmanager
-    def dense(self, size: int) -> Iterator[None]:
-        """Let BLAS use the threads for matrices of ``size`` rows, where that is quicker.
-
-        NEON: only inside :meth:`pool`, and while no other fit in the process needs BLAS on one thread.
-        """
-        if self.count == 1 or size < DENSE_SIZE:
-            yield
-            return
-        from superglm._blas_threads import dense_blas_threads
-
-        with dense_blas_threads(self.count):
             yield
 
     def each(self, job: Callable, items) -> list:

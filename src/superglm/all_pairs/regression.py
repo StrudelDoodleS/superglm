@@ -83,13 +83,6 @@ class Data:
     weight_unit: float
     threads: Threads
 
-    def at(self, lambdas: NDArray) -> SmoothingPoint:
-        """The named terms' factor and traces, two thirds of their number cubed: a step's whole cost."""
-        with self.threads.dense(self.smoothing.size):
-            fixed = self.smoothing.at(lambdas)
-            _ = fixed.traces  # formed here, while BLAS may use the threads
-        return fixed
-
     def eliminate(self, fixed: SmoothingPoint, rows: NDArray) -> NDArray:
         """``P rows``, ``P = I - W^(1/2) X A^-1 X' W^(1/2)``: the named terms taken off."""
         named = fixed.solve(self.named.gather((self.root * rows)[:, None]))

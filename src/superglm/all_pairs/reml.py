@@ -15,7 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.climb import Climb
-from superglm.all_pairs.direct import DirectPairs, DirectProfile, coordinates, direct_is_cheaper
+from superglm.all_pairs.direct import DirectPairs, DirectProfile, direct_is_cheaper
 from superglm.all_pairs.iterative import solve_space
 from superglm.all_pairs.named import NamedDesign, Penalty, Smoothing
 from superglm.all_pairs.passes import Threads
@@ -65,7 +65,7 @@ class _NamedOnly:
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
         if self._last is None or not np.array_equal(self._last.fixed.lambdas, lambdas):
-            fixed, right = self.data.at(lambdas), self.data.right[:, None]
+            fixed, right = self.data.smoothing.at(lambdas), self.data.right[:, None]
             half = fixed.half(right)
             nothing = np.zeros((0, 0))
             small = Projection(
@@ -146,8 +146,7 @@ def fit_pairs(
     by predicted work, "direct" is exact, "krylov" iterative; ``tolerance`` share of the fitted
     values' typical statistical error allowed to the solve and to the last change; ``max_rounds``
     most times the smoothing is re-estimated, 0 keeps ``start`` as it is and only solves. The fit
-    runs on ``kernel.threads`` threads; their number changes no bit of it below 2,000 named
-    coefficients, and rounding alone above.
+    runs on ``kernel.threads`` threads; their number changes no bit of it.
 
     NEON facts, warns: ``RuntimeWarning`` when the named terms fit the response exactly; the scale
     is then nan and no pairs are fitted.
@@ -206,8 +205,7 @@ def fit_pairs(
             if route == "auto":
                 route = "direct" if direct_is_cheaper(kernel, named.size, used) else "krylov"
             if route == "direct":
-                with threads.dense(coordinates(kernel.columns)):
-                    fit = solve_direct(data, kernel, lambdas, shrinkage, **settings)
+                fit = solve_direct(data, kernel, lambdas, shrinkage, **settings)
             else:
                 fit = solve_space(
                     data, kernel, lambdas, shrinkage, probes=probes, seed=seed, **settings
@@ -276,8 +274,7 @@ def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> b
         return True
     if held:
         return False
-    with data.threads.dense(data.smoothing.size):
-        fixed = data.smoothing.at(data.smoothing.lowest)
+    fixed = data.smoothing.at(data.smoothing.lowest)
     if alone.square - data.right @ fixed.solve(data.right) > _NEAR_EXACT * alone.square:
         return False
     rest = data.root * data.response
@@ -295,7 +292,7 @@ def _exact_fit(data: Data, lambdas: NDArray) -> PairsFit:
         RuntimeWarning,
         stacklevel=3,
     )
-    fixed = data.at(lambdas)
+    fixed = data.smoothing.at(lambdas)
     edf = np.append(fixed.rank_terms - fixed.traces, 0.0)
     nothing = np.zeros((len(edf),) * 2)
     point = Point(
