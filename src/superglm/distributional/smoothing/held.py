@@ -377,8 +377,8 @@ def slopes_left(
         if held is not None:
             kept, (values, axes) = held.curvature, np.linalg.eigh(moves.T @ held.curvature @ moves)
             if values[0] < 0.0 and lacks_a_peak(family, layout, fit):
-                # NEON: At a limit of a bounded parameter nothing curves and rounding gives the sign,
-                # which is dropped: a negative value would make the refit indefinite.
+                # At a bounded parameter's limit nothing curves and rounding decides the sign;
+                # drop the sign so small negative eigenvalues do not make the refit indefinite.
                 back = np.linalg.solve(moves.T, axes)
                 kept = (back * np.abs(values)) @ back.T
             if values[0] > -_NO_INFORMATION:

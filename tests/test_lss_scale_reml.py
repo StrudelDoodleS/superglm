@@ -1218,8 +1218,8 @@ def test_an_interaction_cell_without_an_estimate_is_named_under_every_reference(
 def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case):
     """Pin a zero-truncated TweedieLSS dispersion standard error at the power limit to GammaLS.
 
-    Without keeping non-negative profile curvature on the refit, ``fit_reml()`` raises
-    ``CurvaturePolicyError`` or understates the dispersion standard error.
+    If rounding could turn the refit's curvature negative at the limit, ``fit_reml()`` would raise
+    ``CurvaturePolicyError`` or understate the dispersion standard error.
     """
     rng, n = np.random.default_rng({"alone": 0, "one fold": 5}.get(case, 1)), 400
     if case == "one fold":  # Its rows are those on which the fit ended in an error.
@@ -1246,8 +1246,8 @@ def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case
 def test_two_tweedie_powers_at_their_limit_leave_each_group_its_own_errors():
     """Pin each group's dispersion standard error at the power limit to its single-group fit.
 
-    Without keeping the profile curvature on the refit, ``fit_reml()`` raises
-    ``CurvaturePolicyError`` or falls back to nearest-semidefinite curvature, understating both.
+    If rounding could turn the refit's curvature negative at the limit, ``fit_reml()`` would raise
+    ``CurvaturePolicyError`` or fall back to nearest-semidefinite curvature, understating both.
     """
     rng, n = np.random.default_rng(808), 300
     amounts = np.ceil(rng.gamma(4.0, np.exp(1.0 + rng.random(n)) / 4.0))
