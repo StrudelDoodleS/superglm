@@ -739,6 +739,16 @@ def test_weights_and_offset_left_out_are_those_of_the_fit(used):
         pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
 
 
+def test_a_model_saved_before_fits_recorded_their_rows_is_compared_too():
+    """NEON: Release 0.14 saved no record of the rows' weights and offset, so the full model is fitted
+    again; reading the record without asking stopped with an ``AttributeError``."""
+    model, X, y, _ = _claims(used=["sample_weight"])
+    table = model.drop1(X, y)
+    assert table.set_index("feature")["p_value"]["noise"] > 0.05
+    del model._fit_geometry_guard
+    pd.testing.assert_frame_equal(model.drop1(X, y), table, rtol=1e-6)
+
+
 def test_a_fit_that_released_its_weights_is_compared_without_them():
     """NEON: The full model is then fitted without them too, and the table says so once. Other rows,
     weights and columns are in ``test_the_drop_table_compares_fits_of_the_same_data_only``."""

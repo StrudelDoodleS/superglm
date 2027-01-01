@@ -429,7 +429,8 @@ def _fitted_on(model, X, y, sample_weight, offset) -> bool:
     from superglm.diagnostics.separation import left_out_notes
     from superglm.model.fit_data_guard import _same_numeric_vector
 
-    guard, held, fitted = model._fit_geometry_guard, model._fit_data_guard, model._fit_weights
+    held, fitted = model._fit_data_guard, model._fit_weights
+    guard = getattr(model, "_fit_geometry_guard", None)  # NEON: Release 0.14 did not save one.
     # NEON: The editor may have scored the model on other rows than it was fitted on.
     if guard is None or (held is not None and not _same_numeric_vector(y, held.y_snapshot)):
         return False
