@@ -90,8 +90,7 @@ _PER_UNIT_KINDS = ("numeric", "offset_per_unit")
 # the format is scientific, not fixed-decimal. ``General`` is rejected because ECMA-376
 # s18.8.30 budgets it in display characters (leading zeros count) and then switches to
 # exponential with no pinned precision; ``0.0000000000E+00`` gives eleven significant
-# digits at every magnitude. NEON: Odds ratios and amounts can be as small or as large, so their
-# cells have this format too.
+# digits at every magnitude. NEON: Odds ratios and amounts have it too where one of them is small.
 _BASE_RELATIVITY_CELL = "C2"
 _BASE_RELATIVITY_NUMBER_FORMAT = "0.0000000000E+00"
 
@@ -301,6 +300,17 @@ def _piecewise_interpolation_note(
     )
 
 
+def _decimals_or_digits(values, per_unit: bool) -> str:
+    """NEON: Six decimals, or the base cell's digits for a number a unit or one below 0.001.
+
+    Six decimals show fewer than four digits of such a number, and of one below 5e-7 none. A
+    number a unit is multiplied by large values.
+    """
+    sizes = pd.DataFrame(values).apply(pd.to_numeric, errors="coerce").abs()
+    small = ((sizes > 0.0) & (sizes < 1e-3)).any(axis=None)
+    return _BASE_RELATIVITY_NUMBER_FORMAT if per_unit or small else "0.000000"
+
+
 def _main_effect_number_format(block, column_name: str, offset: int) -> str | None:
     """The format one column of one block should carry, or ``None`` for plain.
 
@@ -308,12 +318,12 @@ def _main_effect_number_format(block, column_name: str, offset: int) -> str | No
     half of a ppform block renders like the binned block it stands in for. Everything past the
     mandatory three-column prefix is the exact form and gets significant digits. Keyed on the
     block's ``kind``, so a column renamed in ``rating_tables`` cannot fall back to the default.
-    NEON: Odds ratios and amounts have the base cell's format.
+    NEON: Odds ratios and amounts have the format of ``_decimals_or_digits``.
     """
     if not offset:
         return None
     if column_name in ("Odds ratio", "Amount"):
-        return _BASE_RELATIVITY_NUMBER_FORMAT
+        return _decimals_or_digits(block.table[column_name], block.kind in _PER_UNIT_KINDS)
     if block.kind == "piecewise":
         return _PIECEWISE_NUMBER_FORMAT
     if column_name == "Relativity" and block.kind in _PER_UNIT_KINDS:
@@ -533,6 +543,8 @@ def _write_rating_blocks(ws, tables) -> None:
             ws.cell(row=interaction_row + 1, column=1, value=block.note)
         end_row, _ = _write_dataframe(ws, block.table, interaction_row + 2, 1)
         number_format = "0.000000" if block.per is None else _PER_UNIT_NUMBER_FORMAT
+        if not factors:
+            number_format = _decimals_or_digits(block.table.iloc[:, 1:], block.per is not None)
         for row in ws.iter_rows(
             min_row=interaction_row + 3,
             max_row=end_row,
@@ -540,7 +552,7 @@ def _write_rating_blocks(ws, tables) -> None:
             max_col=block.table.shape[1],
         ):
             for cell in row:
-                cell.number_format = number_format if factors else _BASE_RELATIVITY_NUMBER_FORMAT
+                cell.number_format = number_format
         interaction_row = end_row + 3
 
 

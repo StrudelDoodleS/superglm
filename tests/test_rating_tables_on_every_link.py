@@ -694,10 +694,22 @@ def test_a_small_number_can_be_read_off_the_sheet(tmp_path, family, link):
     for cell in cells:
         digits, scientific = re.fullmatch(r"0\.(0+)(E\+00)?", cell.number_format).groups()
         said = f"{cell.value:.{len(digits)}{'E' if scientific else 'f'}}"
-        assert float(said) == pytest.approx(cell.value, rel=1e-9, abs=0.0)
+        assert float(said) == pytest.approx(cell.value, rel=5e-4, abs=0.0)
         assert len(said) < sheet.column_dimensions[cell.column_letter].width
     shown = [_block_formats(block)[1] for block in payload.main_effects]
     assert shown == [sheet.cell(8, at).number_format for at in columns]
+
+
+@pytest.mark.parametrize(("family", "link"), [("gaussian", "identity"), ("binomial", "logit")])
+def test_ordinary_numbers_are_shown_in_decimals(tmp_path, family, link):
+    """NEON: Pin 1.491825 for an odds ratio, which the base cell's format shows as 1.4918246976E+00."""
+    X, rng = rows(900, 1), np.random.default_rng(3)
+    y = 1.0 * (rng.random(900) < np.where(X.area == "B", 0.5, 0.3))
+    features = {"area": sg.Categorical(base="first"), "year": sg.Numeric()}
+    model = sg.SuperGLM(family, link, selection_penalty=0.0, features=features).fit(X, y)
+    sheet = workbook(model, tmp_path / "t.xlsx", X, y)["Rating Tables"]
+    at = [cell.column for cell in sheet[7] if cell.value in ("Amount", "Odds ratio")]
+    assert [sheet.cell(8, i).number_format for i in at] == ["0.000000", "0.0000000000E+00"]
 
 
 def test_an_offset_that_adds_keeps_every_digit_and_may_be_zero():
