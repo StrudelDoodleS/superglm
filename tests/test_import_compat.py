@@ -1342,6 +1342,17 @@ _FIRST_USE: dict[str, str] = {
                 )
             ),
             *(
+                "superglm.all_pairs.level_lists." + name
+                for name in (
+                    "count_held",
+                    "list_held",
+                    "add_levels",
+                    "sum_levels",
+                    "count_pairs",
+                    "_additions",
+                )
+            ),
+            *(
                 "superglm.all_pairs.row_keys." + name
                 for name in (
                     "_join_by_lookup",

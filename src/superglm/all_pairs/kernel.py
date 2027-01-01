@@ -34,7 +34,7 @@ class PairKernel:
     def __init__(self, columns: PairColumns, *, threads: int = 1):
         if threads < 1:
             raise ValueError(f"NEON: threads must be at least 1, got {threads}")
-        self.columns, self._threads = columns, Threads(int(threads))
+        self.columns, self._threads, self.threads = columns, Threads(int(threads)), int(threads)
         self.n = len(columns.codes)
         self.cells = int(columns.levels @ (columns.scale > 0) @ columns.levels)
         self.entries = _pairs_of_uncommon_levels(columns)

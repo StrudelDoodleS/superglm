@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -361,3 +362,15 @@ def test_import_superglm_does_not_import_all_pairs():
     script = "import sys, superglm; print([m for m in sys.modules if 'all_pairs' in m])"
     found = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert found.stdout.strip() == "[]", found.stderr
+
+
+def test_products_side_by_side_do_not_share_work_space():
+    """Two threads on one kernel: each product finds its own room, kept for the next one."""
+    codes, levels = wide_table()
+    kernel = PairKernel(pair_columns(codes, levels))
+    rows = np.random.default_rng(3).normal(size=(4, len(codes), 16))
+    alone = [kernel.product(block) for block in rows]
+    with ThreadPoolExecutor(4) as pool:
+        for _ in range(3):
+            for left, right in zip(pool.map(kernel.product, rows), alone, strict=True):
+                np.testing.assert_array_equal(left, right)

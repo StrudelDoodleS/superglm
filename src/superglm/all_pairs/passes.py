@@ -24,8 +24,14 @@ from superglm.all_pairs.row_keys import LevelTable, RowKeys
 
 # What several threads hold at once, in blocks: tables, enough bundles of them to keep every thread
 # busy, and values read but not yet added to rows. A bundle or a key that needs more is taken alone.
-TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 17
+# With 100,000 rows, 530 uncommon levels and 8 threads a product took 70 ms at these values, 89 and
+# 127 with a quarter and an eighth of the values, and about the same with fewer tables.
+TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 18
 _LINE = 64  # bytes in a cache line
+#: Rows of a matrix from which BLAS may use the threads. On 8 of them a factor and its triangular
+#: inverse took 153 ms against 320 on one at 3,000 rows. At 1,200 they took 17 against 30 on their own,
+#: but far longer than one thread beside other work, whose cores the waiting threads of BLAS take.
+DENSE_SIZE = 2000
 
 
 class Threads:
@@ -36,15 +42,28 @@ class Threads:
 
     @contextmanager
     def pool(self) -> Iterator[None]:
-        """Keep the threads, when there is more than one, until the end of the block."""
-        if self.count == 1:
-            yield
-            return
+        """Keep the threads until the end of the block, and BLAS on one thread meanwhile."""
         from superglm._blas_threads import pooled_blas_threads
+
+        if self.count == 1:
+            with pooled_blas_threads():
+                yield
+            return
         from superglm._parallel import fit_pool, parallel_config
 
         # Each section holds BLAS at one thread; held here too, that costs them nothing.
         with parallel_config(n_jobs=self.count), fit_pool(), pooled_blas_threads():
+            yield
+
+    @contextmanager
+    def dense(self, size: int) -> Iterator[None]:
+        """Let BLAS use the threads for matrices of ``size`` rows, where that is quicker."""
+        if self.count == 1 or size < DENSE_SIZE:
+            yield
+            return
+        from superglm._blas_threads import _narrow_controller
+
+        with _narrow_controller().limit(limits=self.count, user_api="blas"):
             yield
 
     def each(self, job: Callable, items) -> list:
@@ -56,6 +75,28 @@ class Threads:
         return pooled_for(job, list(items), 0, long_items=True)
 
 
+class WorkSpace:
+    """An uninitialised array kept between products, which then find its memory mapped.
+
+    A product that runs beside another finds none to spare and gets its own.
+    """
+
+    def __init__(self):
+        self._spare: list[NDArray] = []
+
+    @contextmanager
+    def __call__(self, count: int) -> Iterator[NDArray]:
+        """``count`` blocks, until the end of the ``with``."""
+        try:
+            kept = self._spare.pop()
+        except IndexError:
+            kept = None
+        if kept is None or len(kept) < count:
+            kept = aligned_blocks(count)
+        yield kept[:count]
+        self._spare[:] = [kept]
+
+
 class RowBlocks:
     """The rows in one block a thread, and where each block starts in every key's list of rows."""
 
@@ -65,6 +106,7 @@ class RowBlocks:
         self.visit = np.empty((keys.keys[-1] if shared else 0, threads.count + 1), np.int64)
         if shared:
             pair_tables.split_visits(self.edges, keys.row_start, keys.rows, self.visit)
+        self.room, self.values = WorkSpace(), WorkSpace()
 
     def slices(self) -> list[slice]:
         return [slice(*ends) for ends in zip(self.edges[:-1], self.edges[1:], strict=True)]
@@ -144,26 +186,26 @@ def add_up(source, layout: Layout, blocks: RowBlocks, threads: Threads) -> NDArr
     out = aligned_blocks(blocks.n)
     margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
     batches = table_batches(levels, threads)
-    room = aligned_blocks(largest_run(levels.tables, batches))
     threads.each(lambda rows: out[rows].fill(0.0), blocks.slices())
-    for first, last in batches:
-        starts = levels.tables[first : last + 1] - levels.tables[first]
-        tables = {
-            first + i: room[start:stop]
-            for i, (start, stop) in enumerate(zip(starts[:-1], starts[1:], strict=True))
-        }
-        heaviest_first = sorted(tables, key=lambda bundle: -keys.work(bundle))
-        found = threads.each(partial(_centred, source, tables), heaviest_first)
-        centred = dict(zip(heaviest_first, found, strict=True))
-        for bundle in tables:
-            margins += centred[bundle][0]
-            constant += centred[bundle][1]
-        if threads.count > 1:
-            _read_in_rounds(layout, margins, tables, out, blocks, threads)
-            continue
-        for bundle in tables:
-            ends = keys.keys[bundle : bundle + 2]
-            _read(layout, margins, tables, out, None, (bundle, *ends))
+    with blocks.room(largest_run(levels.tables, batches)) as room:
+        for first, last in batches:
+            starts = levels.tables[first : last + 1] - levels.tables[first]
+            tables = {
+                first + i: room[start:stop]
+                for i, (start, stop) in enumerate(zip(starts[:-1], starts[1:], strict=True))
+            }
+            heaviest_first = sorted(tables, key=lambda bundle: -keys.work(bundle))
+            found = threads.each(partial(_centred, source, tables), heaviest_first)
+            centred = dict(zip(heaviest_first, found, strict=True))
+            for bundle in tables:
+                margins += centred[bundle][0]
+                constant += centred[bundle][1]
+            if threads.count > 1:
+                _read_in_rounds(layout, margins, tables, out, blocks, threads)
+                continue
+            for bundle in tables:
+                ends = keys.keys[bundle : bundle + 2]
+                _read(layout, margins, tables, out, None, (bundle, *ends))
     threads.each(lambda rows: np.add(out[rows], constant, out=out[rows]), blocks.slices())
     return out
 
@@ -202,13 +244,13 @@ def _read_in_rounds(layout: Layout, margins, tables: dict, out, blocks: RowBlock
         return  # every row is at the commonest level of all these columns
     starts = keys.row_start[[first for _, first, _ in pieces] + [pieces[-1][2]]]
     rounds = _runs(np.diff(starts), VALUE_BLOCKS)
-    values = aligned_blocks(largest_run(starts, rounds))
-    for start, stop in rounds:
-        first, last = pieces[start][1], pieces[stop - 1][2]
-        write = partial(_read, layout, margins, tables, values, starts[start])
-        threads.each(write, pieces[start:stop])
-        lists = keys.rows, keys.row_start, first, last, blocks.visit
-        threads.each(partial(pair_tables.add_values, out, values, *lists), range(threads.count))
+    with blocks.values(largest_run(starts, rounds)) as values:
+        for start, stop in rounds:
+            first, last = pieces[start][1], pieces[stop - 1][2]
+            write = partial(_read, layout, margins, tables, values, starts[start])
+            threads.each(write, pieces[start:stop])
+            lists = keys.rows, keys.row_start, first, last, blocks.visit
+            threads.each(partial(pair_tables.add_values, out, values, *lists), range(threads.count))
 
 
 def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:
