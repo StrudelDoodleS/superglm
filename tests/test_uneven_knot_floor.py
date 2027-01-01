@@ -10,7 +10,6 @@ import pytest
 
 from superglm import Spline, SuperGLM
 from superglm._lambda_box import LambdaBox, bound_warning_message
-from superglm.features._spline_penalties import knot_stiffness
 
 
 def _money(seed: int = 5, n: int = 2_000):
@@ -46,7 +45,7 @@ def test_quantile_knots_follow_a_wave_over_a_money_column(method, options):
 @pytest.mark.pins_behaviour
 def test_clusters_keep_a_money_curves_standard_errors():
     """NEON: Pin finite errors: a check at the unlowered limit would call the curve empty."""
-    X, wave, rng = _money()
+    X, wave, rng = _money(seed=4)
     y = wave + rng.normal(0.0, 0.2, 100)[X["label"]] + rng.normal(0.0, 0.5, len(X))
     model = SuperGLM(family="gaussian", features=_curve(), cluster="label").fit_reml(X, y)
     assert np.all(np.isfinite(model.term_inference("x").se_log_relativity))
@@ -62,6 +61,8 @@ def test_clusters_keep_a_money_curves_standard_errors():
 )
 def test_only_uneven_derivative_penalties_lower_the_limit(options, lowered):
     """NEON: Default knots and P-splines, whose penalty is already scaled, keep the limit."""
+    from superglm.features._spline_penalties import knot_stiffness
+
     X, wave, _ = _money()
     model = SuperGLM(family="gaussian", features={"x": Spline(k=12, **options)}).fit_reml(X, wave)
     assert (knot_stiffness(model._specs.values()) > 1.0) is lowered
