@@ -18,6 +18,7 @@ from ._group_matrix_kernels import (
     _native,
     _pattern_support_summaries,
 )
+from ._kept_tables import kept_tables
 from ._raw_gemm import try_raw_gemm_moments
 
 _MAX_PACKED_HIST_CELLS = 5_000_000
@@ -782,13 +783,14 @@ def _anchor_support_gram_rhs(
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Anchor-centred compact supports, their Grams and cross-Grams by joint histogram.
 
-    One row pass (``_disc_disc_2d_hist``) per pair of groups, except that a group whose codes
-    are a function of a tensor's cell codes takes its cross-Grams from the tensor's tables
-    (``_derived_support_family``, ``_pair_blocks``). Either route forms each cross entry
-    ``sum_r W_r s(r)_j t(r)_k`` (``W >= 0``) within ``gamma_K sum_r W_r |s(r)_j| |t(r)_k|``, ``K``
-    the two products plus at most ``n + n_t + n_c`` additions per term (Higham 2002, secs. 3.1
-    and 4.2), so the routes differ by at most twice that. Everything outside the family is
-    bitwise the per-pair route, on any number of threads.
+    One row pass (``_disc_disc_2d_hist``) per pair of groups, unless ``_kept_tables``
+    already holds the pair's table at unchanged working weights and codes, or a group's
+    codes are a function of a tensor's cells (``_derived_support_family``, ``_pair_blocks``).
+    Either route forms each cross entry ``sum_r W_r s(r)_j t(r)_k`` (``W >= 0``) within
+    ``gamma_K sum_r W_r |s(r)_j| |t(r)_k|``, ``K`` the two products plus at most
+    ``n + n_t + n_c`` additions per term (Higham 2002, secs. 3.1 and 4.2), so the routes
+    differ by at most twice that. Everything outside the family is bitwise the per-pair
+    route, on any number of threads.
     """
     # Reject an oversized support BEFORE materialising it.  A categorical block's
     # anchor support is a dense ``(K+1, K)`` identity with an O(K^3) Gram, and for a
@@ -842,8 +844,12 @@ def _anchor_support_gram_rhs(
     if parent is not None:
         _put_family(put, supports[parent], parent, expanded)
 
+    kept = kept_tables(
+        dm._structured_layout_cache, W, dm.group_matrices, [len(s.values) for s in supports]
+    )
+
     def cross(pair: tuple[int, int]) -> None:
-        for left, right, block in _pair_blocks(supports, *pair, W, parent, expanded):
+        for left, right, block in _pair_blocks(supports, *pair, W, parent, expanded, kept):
             put(left, right, block)
 
     free = [index for index in range(n_groups) if index not in children]
@@ -881,17 +887,22 @@ def _pair_blocks(
     W: NDArray,
     parent: int | None,
     expanded: dict[int, NDArray],
+    kept: dict[tuple[int, int], NDArray] | None,
 ) -> list[tuple[int, int, NDArray]]:
-    """The cross-Grams one joint table gives: the pair's, and its tensor's children's with the other.
+    """Return the cross-Grams from one joint table: the pair's and its tensor children's.
 
-    A child's codes are ``m(c)`` for tensor cell ``c``, so its joint table with any
-    group ``x`` is the tensor's summed over cells, ``H_ax = M' H_tx``, and ``S_a'
-    H_ax S_x = E' H_tx S_x`` with ``E = S_a[m]``.
+    A child's codes are ``m(c)`` for tensor cell ``c``, so its joint table with any group
+    ``x`` is ``H_ax = M' H_tx`` and ``S_a' H_ax S_x = E' H_tx S_x`` with ``E = S_a[m]``.
+    ``kept`` holds the tables summed so far by pair, or is ``None`` to keep none.
     """
     one, other = supports[left], supports[right]
-    joint = _disc_disc_2d_hist(
-        _native(one.codes), _native(other.codes), _native(W), len(one.values), len(other.values)
-    )
+    joint = None if kept is None else kept.get((left, right))
+    if joint is None:
+        joint = _disc_disc_2d_hist(
+            _native(one.codes), _native(other.codes), _native(W), len(one.values), len(other.values)
+        )
+        if kept is not None:
+            kept[left, right] = joint
     projected = np.dot(one.values.T, joint)
     blocks = [(left, right, np.dot(projected, other.values))]
     if left == parent:

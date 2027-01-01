@@ -267,12 +267,18 @@ def is_free_factor(spec) -> TypeGuard[Any]:
     return isinstance(spec, Categorical)
 
 
-# Near-nesting disclosure: an undeclared pair of random effects is named when all
-# but a few rows nest, "a few" being at most this share of the rows (at least
-# one).  A crossed pair breaks nesting on most rows; this is a disclosure choice,
+# Near-nesting disclosure: an undeclared pair of random effects is named when all but a few
+# rows nest, "a few" being at most this share of the rows (at least one), and the child's
+# levels place most of the rows off the parent's commonest level (Goodman & Kruskal's lambda
+# above one half; 1954, J. Amer. Statist. Assoc. 49, 732-764).  Without the second condition
+# a parent with one rare level would be named under every child.  This is a disclosure choice,
 # not a routing input.
 _NEAR_NESTING_SHARE = 0.01
 _NEAR_NESTING_ROWS_SHOWN = 3
+_NEAR_NESTING_PAIRS_SHOWN = 3
+# The first look takes at least this many rows (or all there are) on and off the parent's
+# commonest level, so an unrelated child is usually dropped without reading every row.
+_NEAR_NESTING_FIRST_ROWS = 4096
 
 
 def _factorized(values) -> tuple[NDArray[np.intp], NDArray]:
@@ -293,10 +299,10 @@ def _majority_parents(
 ) -> NDArray[np.intp]:
     """Each child level's most frequent parent level (ties: the lowest parent code).
 
-    Every child level has a row.  The child-by-parent counts are one
-    ``np.bincount`` over the rows when the table has no more cells than there
-    are rows, so it costs no more than the codes; a larger table is counted
-    over its occupied cells, sorted.
+    The entry of a child level with no row is unspecified.  The child-by-parent
+    counts are one ``np.bincount`` over the rows when the table has no more
+    cells than there are rows, so it costs no more than the codes; a larger
+    table is counted over its occupied cells, sorted.
     """
     pair = child_codes.astype(np.int64) * n_parent + parent_codes
     cells = n_child * n_parent
@@ -356,41 +362,49 @@ def validate_declared_nesting(specs, column) -> None:
             )
 
 
-def near_nesting_notes(specs, column) -> list[str]:
-    """Name each undeclared pair of random effects that nests on all but a few rows.
+def near_nesting_note(specs, column) -> str | None:
+    """Return one warning message naming every qualifying near-nested pair, or ``None``.
 
-    For every ordered pair (child, parent) of ``RandomEffect`` features with
-    at least as many child levels, the rows off their child level's most
-    frequent parent level break nesting.  A pair broken by at least one row
-    and at most ``_NEAR_NESTING_SHARE`` of the rows is named, with a few of
-    those rows: the fit treats such a pair as crossed.  The notes never
-    change a fit's route; ``validate_declared_nesting`` covers the declared
-    pairs.
+    A pair is an ordered (child, parent) of ``RandomEffect`` features with at least as many
+    child levels, neither declared (``validate_declared_nesting`` covers those) nor holding a
+    missing value. The rows off their child level's most frequent parent level break nesting;
+    ``_NEAR_NESTING_SHARE`` gives the rule that names a pair from their count, unweighted.
+    Pairs are listed by ``1 - lambda``, least broken first, the first few with example rows.
+    The fit treats each as crossed; the note never changes its route.
     """
     effects = random_effect_specs(specs)
-    if len(effects) < 2:
-        return []
-    coded = {name: _factorized(column(name)) for name in effects}
-    notes = []
-    for child, (child_codes, child_levels) in coded.items():
-        for parent, (parent_codes, parent_levels) in coded.items():
+    coded = {name: _factorized(column(name)) for name in effects} if len(effects) > 1 else {}
+    coded = {name: pair for name, pair in coded.items() if not np.any(pair[0] < 0)}
+    heads = {name: _first_rows(codes, len(levels)) for name, (codes, levels) in coded.items()}
+    found = []
+    for parent, (parent_codes, parent_levels) in coded.items():
+        n = len(parent_codes)
+        usual = parent_codes == np.bincount(parent_codes).argmax()
+        sides = (np.flatnonzero(~usual), np.flatnonzero(usual))
+        outside = sides[0].size
+        limit = min(max(1, int(_NEAR_NESTING_SHARE * n)), (outside - 1) // 2)
+        few = max(_NEAR_NESTING_FIRST_ROWS, 3 * limit)
+        first = np.concatenate([side[:: max(1, side.size // few)] for side in sides])
+        for child, (child_codes, child_levels) in coded.items():
             if (
-                parent == child
+                limit < 1
+                or parent == child
                 or getattr(effects[child], "nested_in", None) == parent
                 or len(child_levels) < len(parent_levels)
-                or np.any(child_codes < 0)
-                or np.any(parent_codes < 0)
             ):
                 continue
-            first = _first_rows(child_codes, len(child_levels))[child_codes]
-            if np.array_equal(parent_codes[first], parent_codes):
+            shape = len(child_levels), len(parent_levels)
+            # A subset never has more broken rows than all rows do. Look at one first only when
+            # it is at most a quarter of the rows and its table needs no sort.
+            if 4 * first.size <= n and shape[0] * shape[1] <= first.size:
+                some, above = child_codes[first], parent_codes[first]
+                if np.count_nonzero(_majority_parents(some, above, *shape)[some] != above) > limit:
+                    continue
+            if np.array_equal(parent_codes[heads[child]][child_codes], parent_codes):
                 continue  # nested: the solver detects it from the codes
-            majority = _majority_parents(
-                child_codes, parent_codes, len(child_levels), len(parent_levels)
-            )
+            majority = _majority_parents(child_codes, parent_codes, *shape)
             broken = np.flatnonzero(majority[child_codes] != parent_codes)
-            limit = max(1, int(_NEAR_NESTING_SHARE * len(child_codes)))
-            if not 0 < broken.size <= limit:
+            if broken.size > limit:
                 continue
             examples = "; ".join(
                 f"row {int(row)}: {child!r} level {child_levels[child_codes[row]]!r} under "
@@ -398,11 +412,17 @@ def near_nesting_notes(specs, column) -> list[str]:
                 f"are under {parent_levels[majority[child_codes[row]]]!r}"
                 for row in broken[:_NEAR_NESTING_ROWS_SHOWN]
             )
-            notes.append(
-                f"RandomEffect {child!r} is nested in {parent!r} except for {broken.size} "
-                f"row(s) ({examples}; rows are counted from 0 in the training data), so the "
-                f"fit treats the two as crossed. If each {child!r} level belongs to one "
-                f"{parent!r} level, fix those rows and declare "
-                f"RandomEffect(nested_in={parent!r})."
-            )
-    return notes
+            pair = f"{child!r} is nested in {parent!r} except for {broken.size} row(s)"
+            found.append((broken.size / outside, pair, examples))
+    if not found:
+        return None
+    found.sort(key=lambda entry: entry[0])
+    lines = [f"{pair} ({examples})" for _, pair, examples in found[:_NEAR_NESTING_PAIRS_SHOWN]]
+    lines += [pair for _, pair, _ in found[_NEAR_NESTING_PAIRS_SHOWN:]]
+    return (
+        f"{len(found)} pair(s) of random effects are nested except for a few rows, so the fit "
+        "treats each pair as crossed. If every level of the first effect belongs to one level "
+        "of the second, fix those rows and declare it with RandomEffect(nested_in=...). "
+        "Pairs are listed least broken first; rows are counted from 0 in the training "
+        "data.\n  " + "\n  ".join(lines)
+    )

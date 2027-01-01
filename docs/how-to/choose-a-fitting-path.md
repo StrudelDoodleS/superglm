@@ -384,9 +384,13 @@ semantics and the French motor example.
   any row that breaks it.
 - **A declaration fixes the hierarchy.** When `region` is the compact solver's
   main random effect, the declared parent is always part of its hierarchy.
-- **A near miss is reported.** If all but a few rows nest, a warning names
-  those rows and the fit treats the two random effects as crossed. Fixing
-  those rows makes the pair nested again.
+- **A near miss is reported.** One warning names every undeclared pair that
+  nests except for at most 1% of the rows (at least one), provided the child's
+  levels also place more than half of the rows off the parent's commonest level
+  (so an unrelated rare parent level is not named under every child; counts are
+  unweighted). Pairs are listed least broken first, with example rows for the
+  first three and the rest by name. The fit treats each such pair as crossed;
+  fixing those rows makes the pair nested again.
 
 ### Factor smooths with `basis="sz"`
 

@@ -4,8 +4,9 @@ The level-code pattern decides the elimination tree, as the pattern of ``Z``
 decides a sparse Cholesky's symbolic analysis.  ``RandomEffect(nested_in=)``
 declares a hierarchy: it is validated on the training rows, a violating row is
 an error naming the row and both parent levels, and a declared hierarchy is
-always used.  An undeclared pair that nests on all but a few rows is named in
-a warning that never changes the route: one broken row makes the pair crossed.
+always used.  Qualifying undeclared near-nested pairs (``near_nesting_note``)
+are named in one warning that never changes the route: one broken row makes
+the pair crossed.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pandas as pd
 import pytest
 
 from superglm import NegativeBinomial, Numeric, RandomEffect, SuperGLM, Tweedie
-from superglm.features.random_effect import near_nesting_notes, validate_declared_nesting
+from superglm.features.random_effect import near_nesting_note, validate_declared_nesting
 from superglm.group_matrix import DenseGroupMatrix, RandomEffectGroupMatrix
 from superglm.solvers._structured.selection import (
     resolve_structured_backend,
@@ -189,7 +190,7 @@ def test_one_broken_row_makes_the_pair_crossed_and_is_named() -> None:
     """T1 pin: with one row that breaks nesting the decision is the crossed one, and a
     warning names the row; the warning never changes the route.
 
-    Mutation: without ``near_nesting_notes`` no warning is raised.
+    Mutation: without ``near_nesting_note`` no warning is raised.
     """
     frame = _frame()
     y = _response(frame)
@@ -201,7 +202,7 @@ def test_one_broken_row_makes_the_pair_crossed_and_is_named() -> None:
     notes = [str(item.message) for item in caught if "is nested in 'country'" in str(item.message)]
     assert len(notes) == 1
     assert "except for 1 row(s)" in notes[0] and "row 11" in notes[0]
-    assert "nested_in='country'" in notes[0]
+    assert "RandomEffect(nested_in=" in notes[0]
     assert crossed._reml_profile["structured_chain"] == ("region",)
     # the warning decides nothing: the same fit with the warning silenced
     with warnings.catch_warnings():
@@ -216,7 +217,7 @@ def test_a_crossed_pair_and_a_nested_pair_are_not_named() -> None:
     rng = np.random.default_rng(9)
     frame["brand"] = [f"b{code}" for code in rng.integers(0, 8, len(frame))]
     specs = {"country": RandomEffect(), "region": RandomEffect(), "brand": RandomEffect()}
-    assert near_nesting_notes(specs, lambda name: frame[name].to_numpy()) == []
+    assert near_nesting_note(specs, lambda name: frame[name].to_numpy()) is None
     validate_declared_nesting(
         {"country": RandomEffect(), "region": RandomEffect(nested_in="country")},
         lambda name: frame[name].to_numpy(),
@@ -256,7 +257,7 @@ def test_a_near_nested_pair_names_each_level_majority_parent(monkeypatch, parent
     monkeypatch.setattr(np, "unique", lambda *a, **k: sorts.append(1) or unique(*a, **k))
 
     specs = {"child": RandomEffect(), "parent": RandomEffect()}
-    (note,) = near_nesting_notes(specs, lambda name: np.asarray(frame[name], dtype=object))
+    note = near_nesting_note(specs, lambda name: np.asarray(frame[name], dtype=object))
 
     assert len(sorts) == (parents == 40)
     assert f"except for {len(broken)} row(s)" in note
@@ -266,6 +267,34 @@ def test_a_near_nested_pair_names_each_level_majority_parent(monkeypatch, parent
             f"row {row}: 'child' level {level!r} under 'parent' level {value!r}, where most "
             f"of its rows are under {majority[level]!r}"
         ) in note
+
+
+def test_one_warning_names_every_near_nested_pair_and_no_unrelated_rare_level() -> None:
+    """Six near-nested pairs give one warning, ordered by broken share of non-modal parent rows.
+
+    ``seldom`` has a rare level on 48 of 3,000 rows (all but two of one 50-row child level),
+    so its ``broken / outside`` (2/48) sorts after ``parent5`` (5 over ~2,250). ``flag`` has
+    a rare level on 12 unrelated rows, so all but 12 rows "nest" in it under every child;
+    before this change ``flag`` was named too, with one warning per pair.
+    """
+    rng = np.random.default_rng(12)
+    every = np.arange(3000)
+    child = rng.permutation(np.repeat(np.arange(60), 50))
+    frame = {"child": child, "flag": np.where(rng.permutation(3000) < 12, "rare", "usual")}
+    for broken in (5, 1, 3, 2, 4):
+        parent = rng.permutation(np.repeat(np.arange(4), 15))[child]
+        off = np.isin(every, rng.choice(3000, broken, replace=False))
+        frame[f"parent{broken}"] = np.where(off, (parent + 1) % 4, parent)
+    frame["seldom"] = child == 7
+    frame["seldom"][np.flatnonzero(child == 7)[:2]] = False
+    specs = {name: RandomEffect() for name in frame}
+
+    note = near_nesting_note(specs, frame.__getitem__)
+
+    named = [line.split(" except for ")[0].strip() for line in note.splitlines()[1:]]
+    parents = [f"parent{broken}" for broken in (1, 2, 3, 4, 5)] + ["seldom"]
+    assert named == [f"'child' is nested in {parent!r}" for parent in parents]
+    assert note.count("where most of its rows") == 1 + 2 + 3
 
 
 def test_the_re_helper_declares_nesting() -> None:

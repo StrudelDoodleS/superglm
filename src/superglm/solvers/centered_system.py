@@ -30,6 +30,7 @@ from superglm._group_matrix._group_matrix_kernels import (
     _native,
     _weighted_bincount_2d,
 )
+from superglm._group_matrix._kept_tables import share_kept_tables
 from superglm._group_matrix._lookup_tables import table_centred_system, table_gram_plan
 from superglm._group_matrix._raw_gemm import raw_gemm_cache_scope
 from superglm._parallel import pooled_passes
@@ -1468,9 +1469,9 @@ class _DenseSplit:
 
 
 # One split per design, built on first use; the bounded design owns its rung
-# caches. Owner: the fit workspace holding the design. Lifetime: until
-# ``release_dense_split`` at publication or the design is collected. Depends
-# only on the design's groups, so nothing else invalidates it.
+# caches and shares ``dm``'s kept-table store when first built. Owner: the fit
+# workspace holding the design. Lifetime: until ``release_dense_split`` at
+# publication or the design is collected.
 _DENSE_SPLITS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -1503,6 +1504,7 @@ def _dense_split(dm: DesignMatrix) -> _DenseSplit:
         dense_index=np.asarray(dense_index, dtype=np.intp),
         bounded_index=np.asarray(bounded_index, dtype=np.intp),
     )
+    share_kept_tables(dm._structured_layout_cache, split.bounded._structured_layout_cache)
     _DENSE_SPLITS[dm] = split
     return split
 

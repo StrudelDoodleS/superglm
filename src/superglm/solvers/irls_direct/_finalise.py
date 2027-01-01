@@ -30,6 +30,7 @@ from superglm.solvers.centered_system import (
 from superglm.solvers.irls_direct._centred import _system_offset_mean
 from superglm.solvers.pirls import REMLGeometrySummary
 from superglm.solvers.rank import (
+    NULL_LEAK_FLOOR,
     SHARED_RANK_POLICY,
     Influence,
     RankDecomposition,
@@ -182,9 +183,9 @@ def _projected_rank(
         joint = np.linalg.qr(np.vstack((factor, beside)), mode="r")
         return joint, cross, roundings + extra.shape[0] + dm.p, np.maximum(reach, size)
 
-    # At floor=1e-6, Gram rounding leaking into a null direction stays around u / 1e-6 (~1e-10),
-    # roughly a hundredth of the estimability cutoff (factor_rcond) that blanks a standard error.
-    return decompose_gram_deflated(matrix, project, rows=rows, spectrum=spectrum, floor=1e-6)[0]
+    return decompose_gram_deflated(
+        matrix, project, rows=rows, spectrum=spectrum, floor=NULL_LEAK_FLOOR, solves=True
+    )[0]
 
 
 def _face_decomposition(
