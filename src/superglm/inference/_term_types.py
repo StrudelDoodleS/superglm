@@ -10,14 +10,10 @@ import numpy as np
 import pandas as pd  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
+from superglm._link_display import _MAX_LOG_REL
 from superglm.features.change_point import FoundChangePoint
 from superglm.features.missing import LEVEL, TOO_FEW, Blank, cap_on_level, counted_rows
 from superglm.features.points import TermPoint
-
-# Overflow guard for exp(log_rel ± z * se).  exp(500) ≈ 1.4e217, safely
-# within float64 range; quasi-separated levels get large but finite CIs
-# instead of inf/nan.
-_MAX_LOG_REL = 500.0
 
 
 def _safe_exp(x: np.ndarray | float) -> np.ndarray | float:
@@ -269,7 +265,7 @@ def blank_note(
             + (f" ({read[1]} to {read[2]})" if np.isfinite(half) else "")
         )
     if cap is not None and cap.against is None:
-        away = np.abs(np.subtract(cap._log_bounds, level.log_relativity)).min()
+        away = np.abs(np.subtract(cap._predictor_bounds, level.log_relativity)).min()
         said += ["the blank rows' level sits on the term's cap"] if away <= 1e-6 else []
     if alone:
         said.append(

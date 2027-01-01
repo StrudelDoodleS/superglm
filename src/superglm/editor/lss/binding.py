@@ -149,7 +149,7 @@ def _contacts(
 def _bounds(rule: ConstraintSpec, order: int) -> list[tuple[str, float]]:
     """The bounds of a rule on the derivative it bounds, each with the name of its side."""
     if rule.kind == "cap":
-        sides = zip(("floor", "ceiling"), rule._log_bounds, strict=True)
+        sides = zip(("floor", "ceiling"), rule._predictor_bounds, strict=True)
         return [(side, float(bound)) for side, bound in sides if np.isfinite(bound)]
     if rule.kind == "max_step":
         down, up = rule._slope

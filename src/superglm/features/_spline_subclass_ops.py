@@ -93,18 +93,17 @@ def refuse_spline_rules(spec: Any) -> None:
                 f"{rule.describe()} needs a continuous spline: degree 1 or more, and no jump or kink"
             )
         if rule.kind == "max_step" and rule.per is None:
-            up, down = (f"{100 * bound:g}%" for bound in cast(tuple, rule.bounds))
-            change = up if up == down else f"{up} up and {down} down"
             raise ValueError(
                 f"{rule.describe()} limits the step between adjacent levels, and a spline term "
                 "has no levels; give per=, the distance the limit is for, as in "
-                f"{replace(rule, per=1.0).describe()} for {change} per unit of the input, or "
+                f"{replace(rule, per=1.0).describe()} for a limit per unit of the input, or "
                 "band the feature with OrderedCategorical"
             )
-        if rule.kind == "cap" and {None, 1.0} == set(cast(tuple, rule.bounds)):
+        at = rule._shown.no_effect
+        if rule.kind == "cap" and rule.link and {None, at} == set(cast(tuple, rule.bounds)):
             raise ValueError(
-                f"{rule.describe()} has a bound at 1.0, and a spline's relativity averages 1.0, "
-                "so the curve could only be flat; move the bound away from 1.0"
+                f"{rule.describe()} has a bound at {at}, and a spline averages {at}, so the curve "
+                f"could only be flat; move the bound away from {at}"
             )
 
 
@@ -572,7 +571,7 @@ def _anchor_rows(spec: Any) -> LinearConstraintSet | None:
             f"[{spec._lo:g}, {spec._hi:g}]; give a point inside it"
         )
     rows = spec._basis_matrix(positions).toarray() - mean
-    values = np.log(np.array([rule.value for rule in anchors], dtype=np.float64))
+    values = anchors[0]._on_predictor(np.array([rule.value for rule in anchors]))
     return LinearConstraintSet(np.vstack([rows, -rows]), np.concatenate([values, -values]))
 
 
@@ -606,7 +605,7 @@ def _cap_rows(
         spec._knots,
         spec.degree,
         mean,
-        cap._log_bounds,
+        cap._predictor_bounds,
         domain=(lo, hi),
         monotone=monotone or (stretch is not None and stretch[0] == stretch[1]),
         against=None if cap.against is None else (spec._given, spec._given_mean),

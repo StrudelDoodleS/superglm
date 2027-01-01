@@ -1045,10 +1045,10 @@ def _rising_bands(n: int = 200, seed: int = 47) -> tuple[pd.DataFrame, np.ndarra
 
 
 def test_ordered_cap_refused_under_identity_link():
-    """A cap on an ordered term's basis is refused under an identity link, naming the feature.
+    """Factor cap bounds on an ordered term's basis are refused under an identity link.
 
-    The one link check every capped term passes through covers ordered terms.
-    Mutation: before the check the identity-link fit ran with no refusal.
+    Pins that link validation covers ordered terms and names the feature; without it,
+    factor bounds on an additive link fit silently on the wrong scale.
     """
     X, y = _rising_bands()
     model = SuperGLM(
@@ -1061,7 +1061,9 @@ def test_ordered_cap_refused_under_identity_link():
             )
         },
     )
-    with pytest.raises(ValueError, match=r"Feature 'band': cap\(0\.6, 1\.8\).*log link"):
+    with pytest.raises(
+        ValueError, match=r"Feature 'band' on the mean.*cap\(0\.6, 1\.8\).*contain 0"
+    ):
         model.fit(X, y.astype(float))
 
 
@@ -1432,19 +1434,21 @@ def test_ordered_flat_warning_names_levels():
     assert np.ptp(printed) > 0.5
 
 
-def test_ordered_max_step_refused_under_identity_link():
-    """A step limit bounds printed ratios, so it needs a log link, as a cap does.
+def test_ordered_max_step_bounds_the_difference_under_identity_link():
+    """Under an identity link, ``max_step`` bounds the additive gap between adjacent ordered levels.
 
-    Mutation: before the check the identity-link fit ran.
+    Without link-aware step conversion, the limit is logged as a ratio and binds at the wrong gap.
     """
-    rule = Constraint.fit.increasing & Constraint.fit.max_step(0.15)
     X, y = _band_rows(_steep_effect(), n=2_000)
-    spec = OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6, constraint=rule))
-    model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
-    with pytest.raises(
-        ValueError, match=r"Feature 'band': max_step\(0\.15\).*log link.*drop the max_step"
-    ):
-        model.fit(X, y)
+
+    def steps(rule):
+        spec = OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6, constraint=rule))
+        model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
+        return np.diff(model.fit(X, y).predict(pd.DataFrame({"band": _AGE_BANDS})))
+
+    most = 0.5 * steps(Constraint.fit.increasing).max()
+    held = steps(Constraint.fit.increasing & Constraint.fit.max_step(most))
+    assert -1e-9 <= held.min() and held.max() == pytest.approx(most, rel=1e-8)
 
 
 def test_ordered_overlapping_stretches_refused_in_labels():

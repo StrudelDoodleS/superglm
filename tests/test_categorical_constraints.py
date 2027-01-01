@@ -121,10 +121,13 @@ def test_categorical_cap_with_selection_penalty_refused():
         model.fit(X, y)
 
 
-def test_categorical_cap_refused_under_identity_link():
-    """A cap is refused under the identity link, naming the feature."""
+def test_categorical_cap_of_factors_refused_under_identity_link():
+    """A cap excluding 0 is refused under an identity link, naming the feature.
+
+    Without link validation, factor bounds on an additive link fit with the wrong scale.
+    """
     X, y = _region_rows(n=2_000)
-    with pytest.raises(ValueError, match=r"Feature 'region': cap\(0\.7, 1\.5\).*log link"):
+    with pytest.raises(ValueError, match=r"Feature 'region'.*cap\(0\.7, 1\.5\).*contain 0"):
         _fit(X, y, Categorical(constraint=C.cap(0.7, 1.5)), family="gaussian")
 
 

@@ -617,7 +617,7 @@ def test_stretch_on_a_degree_one_spline_is_refused():
 
 def test_cap_refused_under_identity_link():
     X, y = _rising_to_three()
-    with pytest.raises(ValueError, match=r"Feature 'x': cap\(0\.6, 1\.8\).*log link"):
+    with pytest.raises(ValueError, match=r"Feature 'x' on the mean.*cap\(0\.6, 1\.8\).*contain 0"):
         _cap_fit(X, y.astype(float), C.cap(0.6, 1.8), family="gaussian")
 
 

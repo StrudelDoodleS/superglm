@@ -1498,7 +1498,7 @@ _FOR_A_LEVEL = [
     ("group it with a similar level (Categorical(", "as printed"),
     ("fit the term as a RandomEffect", {"region": RandomEffect()}),
     (
-        "bound it with Constraint.fit.cap(...).with_interactions against a base with non-zero responses",
+        "bound it with Constraint.fit.cap(...).with_interactions against a base with responses off the boundary",
         {"region": Categorical(base="N", constraint=_BOUND.with_interactions)},
     ),
 ]
@@ -1541,15 +1541,20 @@ def _before_remedy(kind, family):
     [
         *((*remedy, "poisson") for remedy in _REMEDIES),
         *((*remedy, "binomial") for remedy in (_REMEDIES[0], _REMEDIES[2])),
+        *((*remedy, "binomial") for remedy in _REMEDIES if "cap" in remedy[1]),
     ],
 )
 def test_each_remedy_gives_the_policies_an_estimate(kind, words, instead, family):
-    """Every remedy printed in a separation warning must produce a converged, warning-free fit with finite estimates, and caps must be offered only on log links."""
+    """Every printed separation remedy produces a converged, warning-free fit with finite estimates.
+
+    Pins that caps are suggested on both Poisson and binomial links (excluding ordered levels);
+    without this, separation advice either omits valid non-log caps or offers broken remedies.
+    """
     X, y, gone, terms, pairs = _separated_book(kind)
     y = np.minimum(y, 1.0) if family == "binomial" else y
     notice, left = _before_remedy(kind, family)
     assert words in notice
-    assert (family == "poisson" and kind not in ("order", "values")) or "Constraint" not in notice
+    assert kind not in ("order", "values") or "Constraint" not in notice
     if instead == "as printed":
         known = {spec.__name__: spec for spec in (Categorical, OrderedCategorical, collapse_levels)}
         call = re.search(_GROUPING, notice).group(0)

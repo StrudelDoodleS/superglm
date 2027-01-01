@@ -559,7 +559,7 @@ def scan_categorical_term(
     A level with its own indicator separates along that coordinate. The base
     level needs an intercept that can walk against every non-base indicator.
     ``bounded`` names the levels kept finite by another mechanism, or is a callable returning
-    those levels given the set whose responses all sit on the boundary.
+    those levels given the set whose responses all sit on a boundary, and the boundary.
     ``build_codes`` are the term's build codes, when the caller holds them;
     the scan reads them instead of coding the column again.
     """
@@ -592,7 +592,7 @@ def scan_levels(
         flags, n_occupied = _separated_flags(codes, len(levels), y, sample_weight, boundary)
         at = np.flatnonzero(flags)
         gone = {levels[i] for i in at} if at.size else set()
-        stopped = bounded if isinstance(bounded, Collection) else bounded(gone)
+        stopped = bounded if isinstance(bounded, Collection) else bounded(gone, boundary)
         flags[[i for i in at if levels[i] in stopped]] = False
         if flags.any():
             findings.append(
@@ -813,7 +813,7 @@ NOUNS = {
 #: Separation kinds that ``separation="error"`` refuses.
 REFUSED = frozenset({"levels", "cells", "specials", "values", "ranges"})
 
-#: Plain-English remedies per separation kind (log-link relativity caps are in ``CAPS``).
+#: Plain-English remedies per separation kind (fit-time caps are in ``CAPS``).
 REMEDIES = {
     "levels": "group it with a similar level ({group})",
     "ordered": "group it with a similar level ({group})",
@@ -826,7 +826,7 @@ REMEDIES = {
 }
 CAPS = {
     "levels": ", or bound it with Constraint.fit.cap(...).with_interactions against a base "
-    "with non-zero responses",
+    "with responses off the boundary",
     "values": ", or enter it as a Categorical with Constraint.fit.cap",
     "cells": ", or bound one of its two terms with Constraint.fit.cap(...).with_interactions",
 }
@@ -847,7 +847,7 @@ def remedies(
     """Return the action sentence naming remedies for each separation kind in ``kinds``.
 
     ``example`` supplies a concrete ``collapse_levels`` call for a categorical level,
-    ``caps`` adds fit-time relativity caps (valid on log links in ``SuperGLM``), and
+    ``caps`` adds fit-time caps (in ``SuperGLM``), and
     ``uncrossed`` adds ``RandomEffect`` when no interaction uses the separated factor.
     """
     ways = [
@@ -888,8 +888,7 @@ class SeparatedLevels:
 
     ``specs`` holds every term of the build by name, main effects and
     interactions, and ``frame`` the build's training frame, which the disclosure
-    scores. Under a log ``link``, ``exp(offset)`` is row exposure and fit-time
-    relativity caps are offered; ``link`` is ``None`` in ``SuperLSS``. Totals weight
+    scores. Under a log ``link``, ``exp(offset)`` is row exposure; ``link`` is ``None`` in ``SuperLSS``. Totals weight
     each row by its ``sample_weight``, whatever its semantics; exposure counts each
     row once.
     """
@@ -1151,7 +1150,7 @@ def format_separated_levels(
     todo = remedies(
         [kind for kind in NOUNS if kind in ways],
         lines_example(lines, found.specs, parameter_effects=parameter_effects),
-        caps=is_multiplicative(found.link),
+        caps=found.link is not None,
         uncrossed=not any(line.term.endswith(crossed) for line in lines if line.kind == "levels"),
     )
     if mode == "error":

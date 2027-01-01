@@ -42,7 +42,7 @@ from superglm.features._spline_runtime import bin_knots, on_axis, read_elsewhere
 from superglm.features._spline_select import build_select_group_info
 from superglm.features._stretch import Ends, margins_on_stretches, placed_stretch, stretch_text
 from superglm.features.categorical import Categorical
-from superglm.features.constraint import reaches_interactions, rules_of
+from superglm.features.constraint import reaches_interactions, read_on_link, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.given_curve import (
     meetable,
@@ -489,6 +489,7 @@ class _Build:
     claims: LevelClaims | None = None
     response_ends: tuple = ()
     least_blank_rows: int = 1
+    rule_link: str = "log"
 
     @cached_property
     def informative(self) -> list[NDArray[np.bool_]]:
@@ -510,7 +511,8 @@ class _Build:
         """
         from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
 
-        up = self.parameter in RISE_ON_ZEROS
+        # A zero probability's cloglog link, log(-log(P(0))), falls as zeros become more likely.
+        up = self.parameter in RISE_ON_ZEROS and self.rule_link != "zero_cloglog"
         ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
         return list(zip(ways or ["zero"], self.informative, strict=True))
 
@@ -778,7 +780,7 @@ def _told(build: _Build, name: str, sides: Sequence[tuple[NDArray, NDArray]]) ->
 def _room(spec: Any) -> tuple[bool, float]:
     """Return ``(is_capped, -log_span)`` for ranking holder priority by relativity cap room."""
     cap = cap_on_level(spec)
-    return (False, 0.0) if cap is None else (True, float(np.subtract(*cap._log_bounds)))
+    return (False, 0.0) if cap is None else (True, float(np.subtract(*cap._predictor_bounds)))
 
 
 def _say_level_is_free(spec: Any) -> None:
@@ -1708,6 +1710,7 @@ def compile_predictor_design(
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
     least_blank_rows: int = 1,
+    rule_link: str = "log",
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1730,8 +1733,11 @@ def compile_predictor_design(
     curve held past its last response on the curve as scored, so the level's main effect
     is its average relativity as predicted (``SplineCategorical._centred_as_scored``).
     SuperLSS keeps the shared centring.  Each spline curve is centred, and any
-    relativity cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the predictor, whose own
-    curves a cap against a fitted model reads.  ``claims`` supplies per-row response counts
+    cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the
+    predictor whose own curves a cap against a fitted model reads, and
+    ``rule_link`` names that predictor's link, on which cap, step-limit and
+    anchor values are interpreted (``read_on_link``).  ``claims`` supplies
+    per-row response counts
     determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
     level's curve).  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as
@@ -1792,6 +1798,7 @@ def compile_predictor_design(
         interaction_specs = cast("dict[str, Any]", interaction_specs)
         interaction_order = cast("list[str]", interaction_order)
         pending_interactions = cast("list[tuple[str, str]]", pending_interactions)
+    read_on_link({**specs, **interaction_specs}, rule_link, parameter)
 
     build = _Build(
         X=X,
@@ -1817,6 +1824,7 @@ def compile_predictor_design(
         claims=claims,
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
+        rule_link=rule_link,
     )
     designs = [(specs, interaction_specs.values())]
     refuse = partial(refuse_blanks, X, designs)

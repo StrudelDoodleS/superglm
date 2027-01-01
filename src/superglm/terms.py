@@ -479,8 +479,11 @@ def cat(
         a group of ``grouping`` gives them that group's effect, also with a
         warning.
     constraint : ConstraintSpec or ConstraintRules, optional
-        Relativity cap, e.g. ``Constraint.fit.cap(0.7, 1.5)``; caps only — use
-        an ordered term for shapes.
+        Fit-time cap on each level's displayed effect against the base level: a
+        factor on a log link, an odds ratio on a logit link
+        (``Constraint.fit.cap(0.7, 1.5)``), or an additive amount on any other link
+        (``Constraint.fit.cap(-2, 3)``). Caps only; use ``OrderedCategorical`` for
+        shape rules.
     missing : {"error", "level", "average"}, default="error"
         How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
         ``null``) in this column. ``"error"`` refuses them (literal
@@ -616,13 +619,14 @@ def interaction(
         the interaction's class takes them.
     constraint : ConstraintSpec or ConstraintRules, optional
         Rules on an interaction of splines, ordered terms and factors, or of a spline or
-        an ordered term with a number, joined with
-        ``&``: ``Constraint.fit.cap(lo, hi)`` bounds its own relativities (``None``
-        leaves a side open), ``max_step(up, down=None)`` limits its steps between adjacent
-        levels of an ordered term (or, with ``per=1``, per unit of a curve's column or of a
-        number), and ``increasing_differences`` or
-        ``decreasing_differences`` lets the difference between the linear predictors
-        at two values of one term only rise, or only fall, along the other.
+        an ordered term with a number, joined with ``&``:
+        ``Constraint.fit.cap(lo, hi)`` bounds the interaction's displayed effect (a factor
+        on a log link, an odds ratio on a logit link, or an additive amount on any other;
+        ``None`` leaves a side open), ``max_step(up, down=None)`` limits its steps between
+        adjacent levels of an ordered term (or, with ``per=1``, per unit of a curve's column
+        or of a number), and ``increasing_differences`` or ``decreasing_differences`` lets
+        the difference between the linear predictors at two values of one term only rise,
+        or only fall, along the other.
 
     Returns
     -------

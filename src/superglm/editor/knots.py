@@ -20,6 +20,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
+from superglm._link_display import link_name
 from superglm._roundoff import UNIT_ROUNDOFF as _UNIT_ROUNDOFF
 from superglm._warn import quiet_warnings
 from superglm.dm_builder import knot_geometry_weight, resolve_discrete_n_bins, should_discretize
@@ -747,6 +748,7 @@ def probe_build(
             lambda2=configured_lambda2(model),
             level_bindings=dict(bindings) if bindings else None,
             physical_rows=model._weight_semantics != FREQUENCY_WEIGHTS,
+            rule_link=link_name(model._link),
         )
     if rules_must_hold:
         built: Any = compiled.specs[name]

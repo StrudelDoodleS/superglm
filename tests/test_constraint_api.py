@@ -232,13 +232,11 @@ def test_a_slope_limit_on_a_spline_of_degree_0_is_refused(rules):
 @pytest.mark.parametrize(
     "bad, match",
     [
-        (lambda: C.cap(1.1, 2.0), "contain 1"),
-        (lambda: C.cap(0.0, 2.0), "contain 1"),
+        (lambda: C.cap(1.1, 2.0), "must contain no effect"),
         (lambda: C.cap(0.5, 0.5), "lo < hi"),
         (lambda: C.cap(None, None), "bounds nothing"),
-        (lambda: C.max_step(0.1, 1.0), "down"),
+        (lambda: C.max_step(0.1, 0.0), "down above 0"),
         (lambda: C.max_step(0.0), "up"),
-        (lambda: C.max_step(1.5), "down"),
         (
             lambda: (
                 C.increasing.within(20, 40) & C.decreasing.within(30, 50)
@@ -417,7 +415,7 @@ def test_max_step_on_a_spline_is_refused_for_its_missing_levels_before_its_link(
         ValueError,
         match=r"^Feature 'x': max_step\(0\.2\) limits the step between adjacent levels, and a "
         r"spline term has no levels; give per=, the distance the limit is for, as in "
-        r"max_step\(0\.2, per=1\) for 20% per unit of the input, or band the feature with "
+        r"max_step\(0\.2, per=1\) for a limit per unit of the input, or band the feature with "
         r"OrderedCategorical$",
     ):
         model.fit(X, rng.normal(size=500))
@@ -430,7 +428,7 @@ def test_the_refusal_of_a_step_limit_on_a_spline_writes_the_rule_it_asks_for():
     with pytest.raises(
         ValueError,
         match=r"max_step\(0\.2, 0\.1\)\.below\(0\.5\) limits the step.* as in "
-        r"max_step\(0\.2, 0\.1, per=1\)\.below\(0\.5\) for 20% up and 10% down per unit of the "
+        r"max_step\(0\.2, 0\.1, per=1\)\.below\(0\.5\) for a limit per unit of the "
         r"input, or band",
     ):
         model.fit(X, np.ones(200))

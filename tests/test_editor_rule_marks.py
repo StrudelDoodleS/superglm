@@ -157,8 +157,8 @@ def test_each_mark_names_its_rule_and_each_term_says_which_rules_it_takes():
     assert stepped["defaults"]["cap"] and stepped["refused"]["max_step"].startswith("A shape rule")
     assert specials["refused"]["cap"].startswith("A cap binds the relativities of the ordered")
     for family, said in [
-        ("gaussian", "adds to the prediction"),
-        ("binomial", "fitted on a logit link"),
+        ("gaussian", "'x' is on the identity link"),
+        ("binomial", "'x' is on the logit link"),
     ]:
         added = sg.SuperGLM(family=family, terms=[sg.s("x", k=6)]).fit(X, (y > np.median(y)) * 1.0)
         refused = session_payload(EditorSession.from_model(added))["x"]["rule_tools"]["refused"]

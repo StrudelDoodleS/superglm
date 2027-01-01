@@ -63,7 +63,6 @@ from superglm.model.fit_state import (
     capture_fit_state,
     configured_family,
     configured_lambda2,
-    configured_link,
     configured_penalty,
 )
 from superglm.model.fit_workspace import FitWorkspace
@@ -3410,24 +3409,18 @@ def _reject_monotone_fit_conflicts(model, penalty, has_lambda1_targets) -> None:
 
 
 def _validate_rule_fit_conflicts(model) -> None:
-    """Refuse caps, step limits and anchors a fit cannot honour and disclose what a cap leaves out.
+    """Refuse unsupported caps, step limits and anchors, and warn on uncapped spline tails.
 
-    All three hold printed relativities, which are factors only under a log
-    link (the rating-table export refuses other links for the same reason).
-    A capped spline that extends linearly past its training range is capped
-    on that range only, so the fit warns once per feature that its tails are
-    not. Reads every main-effect and interaction spec by its rule objects; a
-    spec whose rows cannot hold one of them refuses it first, before
-    the link: an ordered term with special levels (``_refuse_level_rules``)
-    and a spline term given a rule it cannot hold (``refuse_spline_rules``).
+    Inspects every main-effect and interaction spec before ``read_on_link`` validates bounds
+    against the link: ordered terms with special levels (``_refuse_level_rules``) and splines
+    with unsupported rules (``refuse_spline_rules``) raise, and a capped spline with
+    ``extrapolation="extend"`` warns once that values beyond the training range are uncapped.
     """
     from superglm._warn import feature_build_messages, warn_feature
     from superglm.features._spline_subclass_ops import refuse_spline_rules
     from superglm.features.constraint import rules_of
     from superglm.features.spline import _SplineBase
-    from superglm.links import is_multiplicative, resolve_link
 
-    link = None
     for name, spec in itertools.chain(model._specs.items(), model._interaction_specs.items()):
         rules = rules_of(spec)
         if not any(rule.kind in ("cap", "max_step", "anchor") for rule in rules):
@@ -3438,16 +3431,6 @@ def _validate_rule_fit_conflicts(model) -> None:
                 refuse_level_rules()
             if isinstance(spec, _SplineBase):
                 refuse_spline_rules(spec)
-            held = next(rule for rule in rules if rule.kind in ("cap", "max_step", "anchor"))
-            if link is None:
-                family = resolve_distribution(configured_family(model))
-                link = resolve_link(configured_link(model), family)
-            if not is_multiplicative(link):
-                raise ValueError(
-                    f"{held.describe()} bounds printed relativities, which need a log link; "
-                    f"this model uses {type(link).__name__}. Fit with link='log' or drop the "
-                    f"{held.kind}"
-                )
             cap = next((rule for rule in rules if rule.kind == "cap"), None)
             if cap is not None and getattr(spec, "extrapolation", None) == "extend":
                 warn_feature(

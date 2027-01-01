@@ -166,8 +166,8 @@ REFUSED = {
         "takes increasing_differences, decreasing_differences, cap",
     ),
     "a floor of 1.0 along a whole spline": (
-        lambda: [sg.interaction(x, z.above(2), constraint=C.cap(1, None))],
-        "Put 'x' on a stretch",
+        lambda: [x, z, sg.interaction(x, z.above(2), constraint=C.cap(1, None))],
+        "put 'x' on a stretch",
     ),
     "a gap between two ends": (
         lambda: [sg.interaction(x.within(2, 8), s, constraint=UP)],
@@ -176,7 +176,7 @@ REFUSED = {
     "a gap's stretch": (lambda: [UP.below(3)], r"put the interaction on one"),
     "a gap on a spline": (lambda: [sg.s("x", constraint=UP)], r"interaction\(a, b, constraint="),
     "a gap on a factor": (lambda: [sg.cat("s", constraint=UP)], r"interaction\(a, b, constraint="),
-    "a cap without 1": (lambda: [C.cap(1.2, None)], "must contain 1"),
+    "a cap without 1": (lambda: [C.cap(1.2, None)], "must contain no effect"),
     "steps without levels": (lambda: [x, g, sg.interaction(x, g, constraint=STEP)], "Declare one"),
     "levels without an order": (lambda: [x, g, sg.interaction(x, g, constraint=UP)], "two levels"),
     "a line": (lambda: [sg.interaction(RAMP, g, constraint=CAP)], r"with s\(\.\.\.\)"),
@@ -199,16 +199,29 @@ def test_a_rule_that_cannot_be_held_is_refused(counts, case):
 
 
 @pytest.mark.parametrize("engine", ["glm", "lss"])
-def test_a_cap_needs_a_log_link(counts, engine):
-    terms = [x, s, sg.interaction(x, s, constraint=CAP)]
-    family = sg.GaussianLS()
-    model = (
-        sg.SuperGLM(family="gaussian", terms=terms)
-        if engine == "glm"
-        else sg.SuperLSS(family, family.location(*terms), family.scale())
-    )
-    with pytest.raises(ValueError, match="x:s.*needs? a log link"):
-        model.fit(*counts)
+def test_where_the_terms_add_a_cap_bounds_what_the_interaction_adds(counts, engine):
+    """An additive interaction cap holds on an identity link while factor bounds are refused.
+
+    Pins both ``SuperGLM`` and ``SuperLSS``; without this, valid additive caps fail or bounds
+    excluding 0 run on the wrong scale.
+    """
+
+    def added(rule):
+        terms, family = [x, s, sg.interaction(x, s, constraint=rule)], sg.GaussianLS()
+        if engine == "glm":
+            model = sg.SuperGLM(family="gaussian", selection_penalty=0.0, terms=terms).fit(*counts)
+        else:
+            model = sg.SuperLSS(family, family.location(*terms), family.scale())
+            model.fit(*counts, lambdas=1.0)
+        at = (pd.DataFrame({"x": counts[0].x, "s": level}) for level in ("M", "F"))
+        apart = np.subtract(*(np.asarray(model.predict(rows)) for rows in at))
+        return apart - apart.mean()
+
+    (free, held), cap = (added(None), added(C.cap(-0.05, 0.05))), 0.05 + 1e-8
+    assert free.min() < -0.1 and free.max() > 0.1
+    assert -cap <= held.min() < -0.04 and 0.04 < held.max() <= cap
+    with pytest.raises(ValueError, match="x:s.*bounds that contain 0"):
+        added(CAP)
 
 
 # ── Two splines ───────────────────────────────────────────────────────────────

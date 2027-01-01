@@ -116,7 +116,7 @@ def test_a_superlss_hand_edit_and_a_refit_keep_the_anchored_mean():
     ("anchors", "said"),
     [
         ([{"at": 40, "value": 1.1}], "outside the training range"),
-        ([{"at": 8, "value": 0}], "value > 0"),
+        ([{"at": 8, "value": 0}], "a value above 0"),
         ([{"at": None, "value": 1.1}], "finite numeric at"),
         ([{"at": 2, "value": 1.4}, {"at": 8, "value": 0.7}], "nothing meets"),
     ],

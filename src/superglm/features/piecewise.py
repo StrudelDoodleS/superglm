@@ -500,7 +500,7 @@ class Piecewise(RuledTerm):
         for rule in self._placed_rules:
             rows = slopes[self._segments(rule)]
             if rule.kind == "cap":
-                rows, (least, most) = values, rule._log_bounds
+                rows, (least, most) = values, rule._predictor_bounds
             elif rule.kind == "max_step":
                 least, most = rule._slope
             elif rule.kind == "flat":

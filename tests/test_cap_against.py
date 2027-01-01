@@ -921,21 +921,25 @@ def test_superlss_refuses_rather_than_drops_the_cap():
         with pytest.raises(ValueError, match=message):
             sg.SuperLSS(family, *terms).fit_reml(X, y)
     normal = sg.GaussianLS()
-    with pytest.raises(ValueError, match="needs a log link. Drop the cap"):
+    with pytest.raises(ValueError, match="bounds that contain 0"):
         sg.SuperLSS(normal, normal.location(cap(step)), normal.scale()).fit_reml(X, y)
 
 
 def test_what_against_refuses():
-    rule, up = (C.cap(*ends, against={"B": 1.1, "C": 1.2}) for ends in [(0.9, 1.1), (1, None)])
+    rule = C.cap(0.9, 1.1, against={"B": 1.1, "C": 1.2})
     by_area = sg.SuperGLM(family="gaussian", terms=[sg.cat("area")]).fit(*_areas(2, EFFECTS))
     gaps = pd.Series([1, 2], index=pd.IntervalIndex.from_tuples([(0, 1), (2, 3)]))
     age, area = sg.s("age"), sg.cat("area")
     terms = [age, area, sg.interaction(age, area, constraint=rule)]
     crossed = sg.SuperGLM(family="gamma", link="log", terms=terms)
+    terms = [age, area, sg.interaction(age, area)]
+    last = sg.SuperGLM(family="gamma", link="log", terms=terms).fit(*_claims(8, 8)[:2])
+    terms = [age, area, sg.interaction(age, area, constraint=C.cap(1, None, against=last))]
+    above = sg.SuperGLM(family="gamma", link="log", terms=terms)
     for error, message, write in [
         (TypeError, "got 'last year'", lambda: C.cap(0.9, 1.1, against="last year")),
         (ValueError, "two or more", lambda: C.cap(0.9, 1.1, against={})),
-        (ValueError, "above 0", lambda: C.cap(0.9, 1.1, against={1: 1.0, 2: 0.0})),
+        (ValueError, "above 0", lambda: _fit(C.cap(0.9, 1.1, against={1: 1.0, 2: 0.0}))),
         (ValueError, "that meet", lambda: C.cap(0.9, 1.1, against=gaps)),
         (RuntimeError, "Not fitted", lambda: C.cap(0.9, 1.1, against=sg.SuperGLM())),
         (ValueError, "a table does not say what the curve is", lambda: rule.with_interactions),
@@ -944,12 +948,12 @@ def test_what_against_refuses():
         (
             ValueError,
             "only be what it is against",
-            lambda: sg.interaction(age, area, constraint=up),
+            lambda: above.fit(*_claims(8, 8)[:2]),
         ),
         (ValueError, "has no curve for this term", lambda: _fit(rule)),
         (ValueError, "needs a relativity for the base level, 'A'", lambda: _levels(rule)),
-        # A model on a link that adds publishes no relativities.
-        (ValueError, "by level", lambda: _levels(C.cap(0.9, 1.1, against=by_area))),
+        # A comparator on an additive link produces amounts rather than factors.
+        (ValueError, "shows an amount added", lambda: _levels(C.cap(0.9, 1.1, against=by_area))),
     ]:
         with pytest.raises(error, match=re.escape(message)):
             write()

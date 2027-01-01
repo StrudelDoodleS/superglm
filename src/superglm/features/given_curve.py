@@ -14,15 +14,15 @@ from numpy.polynomial import chebyshev
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import linprog
 
+from superglm._link_display import link_name
 from superglm._row_arrays import PER_SECOND, as_numbers
 from superglm._warn import warn_caller, warn_feature
 from superglm.features._spline_runtime import on_axis, period_of
-from superglm.features.constraint import _fmt, rules_of
+from superglm.features.constraint import ConstraintSpec, _fmt, rules_of
 from superglm.features.hand_drawn import cuts_of
 from superglm.features.missing import refuse_counts
 from superglm.features.numeric import NumberScale, number_scale
 from superglm.features.points import points_of, to_find
-from superglm.links import _is_shifted_log_link
 from superglm.types import LinearConstraintSet
 
 # How far past a rule, on the log scale, the closest curve may be before the rule is refused.
@@ -33,13 +33,12 @@ _STEP = 1e-9
 
 @dataclass(frozen=True, eq=False)
 class GivenCurve:
-    """A log relativity that is a polynomial between neighbours in ``ends``, and on past both.
+    """Piecewise polynomial linear-predictor effect defined across intervals of ``ends``.
 
-    ``pieces`` has a column of Chebyshev coefficients for each, and for several curves at once a
-    third axis. ``closed_right`` says that the value at an end is the piece's below it, as in a
-    band ``(25, 30]``. ``span`` holds the outer edges of bands; ``period`` is the turn length of a
-    closed curve; ``jump`` records ``(last, first, change)`` where an open comparator read round a
-    circle steps across the join.
+    ``pieces`` stores Chebyshev coefficients per interval (with a third axis for multiple
+    curves). ``closed_right`` places cut endpoints in the left interval (as in ``(25, 30]``),
+    ``span`` holds outer band edges, ``period`` is the turn length of a closed curve, and
+    ``jump`` records ``(last, first, change)`` where an open comparator steps across a join.
     """
 
     ends: NDArray
@@ -111,17 +110,34 @@ class GivenCurve:
 
 @dataclass(frozen=True, eq=False)
 class Given:
-    """What ``against=`` read: the curve, or log relativities by level, of each (parameter, term).
+    """Comparator data extracted from ``against=``: curves, level maps and interactions.
 
-    A table's are under None. ``crossed`` has a model's interactions, each as a part by column,
-    curves or rows by level: the log relativity is the product of the two. None is a part of a
-    kind that takes no cap.
+    Table entries are keyed by ``None``; model entries are keyed by ``(parameter, term)``.
+    ``crossed`` stores each interaction as two factorised parts (``None`` for kinds that take
+    no cap). ``links`` maps each parameter to its link name (or ``None`` when omitted in a
+    saved cap, defaulting to the cap's link). ``table`` retains raw table values until
+    :meth:`on` converts them onto the cap's link scale.
     """
 
     label: str
     curves: Mapping[Hashable, GivenCurve]
     levels: Mapping[Hashable, Mapping[Hashable, float]]
     crossed: Mapping[Hashable, Mapping[Hashable, Any]]
+    links: Mapping[str, str] | None = None
+    table: pd.Series | None = None
+
+    def on(self, cap: ConstraintSpec, parameter: str) -> Given:
+        """Return comparator effects on ``cap``'s link, raising on incompatible model links."""
+        if self.table is not None:
+            return _read_table(self.table, cap)
+        link = (self.links or {}).get(parameter, cap.link)
+        own, theirs = cap._shown.number, replace(cap, link=link)._shown.number
+        if own != theirs:
+            raise ValueError(
+                f"{cap.describe()} bounds {own}, whereas the {parameter} of the model it is "
+                f"against shows {theirs}; pass a comparator model on the same link, or a table."
+            )
+        return self
 
 
 def given(against: Any) -> Given:
@@ -150,7 +166,8 @@ def given(against: Any) -> Given:
             ],
         )
     if isinstance(against, Mapping | pd.Series):
-        return _from_table(against if isinstance(against, pd.Series) else pd.Series(dict(against)))
+        table = against if isinstance(against, pd.Series) else pd.Series(dict(against))
+        return Given("table", {}, {}, {}, table=_checked_table(table))
     raise TypeError(
         "against= takes a fitted SuperGLM, a fitted SuperLSS, or a table: a dict or "
         f"a pandas Series from values, bands or levels to relativities; got {against!r}"
@@ -158,14 +175,15 @@ def given(against: Any) -> Given:
 
 
 def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
-    """The splines, the sets of levels and the interactions of the predictors on a log link."""
+    """Extract curves, level effects, interactions and link names from fitted predictors."""
     from superglm.features.categorical import Categorical
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.spline import _SplineBase
 
-    curves, levels, crossed = {}, {}, {}
+    curves, levels, crossed, links = {}, {}, {}, {}
     for parameter, beta, specs, interactions, groups, link in predictors:
-        for name, spec in {**specs, **interactions}.items() if _is_shifted_log_link(link) else ():
+        links[parameter] = link_name(link)
+        for name, spec in {**specs, **interactions}.items():
             own = np.concatenate([beta[g.sl] for g in groups if g.feature_name == name])
             if isinstance(spec, _SplineBase):
                 curve = _main_curve(name, spec, own, interactions, groups, beta)
@@ -178,7 +196,7 @@ def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
                     column: _by_original(specs[column], part) if isinstance(part, dict) else part
                     for column, part in parts
                 }
-    return Given(label, curves, levels, crossed)
+    return Given(label, curves, levels, crossed, links)
 
 
 def _crossing(ispec: Any) -> frozenset:
@@ -401,24 +419,34 @@ def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dic
     return dict(zip(first, shared)), dict(zip(second, np.eye(len(second))))
 
 
-def _from_table(table: pd.Series) -> Given:
-    """A table by numbers, straight between them on the log scale, by bands or by levels."""
+def _checked_table(table: pd.Series) -> pd.Series:
+    """Validate and sort an ``against=`` table keyed by numbers, adjacent intervals, or levels."""
     labels = pd.Index(table.index.tolist(), tupleize_cols=False)  # a pair of levels is one label
     table = pd.Series(table.to_numpy(dtype=np.float64), index=labels)
     bands = isinstance(table.index, pd.IntervalIndex)
     if bands or pd.api.types.is_numeric_dtype(table.index):
         table = table.sort_index()
-    index, usable = table.index, (table > 0) & (table < np.inf)
+    index, numbers = table.index, np.isfinite(table).all()
     meet = not bands or (
         index.is_non_overlapping_monotonic and np.array_equal(index.left[1:], index.right[:-1])
     )
-    if len(table) < 2 or not (meet and index.is_unique and usable.all()) or index.hasnans:
+    if len(table) < 2 or not (meet and index.is_unique and numbers) or index.hasnans:
         raise ValueError(
-            "against= needs a table of two or more values, levels, or bands that meet, each given "
-            "once with a relativity that is a finite number above 0"
+            "against= requires a table with two or more unique, non-missing values, levels, "
+            "or adjacent intervals that meet, each mapped to a finite number."
         )
-    logs, curves = np.log(table.to_numpy()), {}
-    if bands:
+    return table
+
+
+def _read_table(table: pd.Series, cap: ConstraintSpec) -> Given:
+    """Convert a validated table to linear-predictor effects on ``cap``'s link scale."""
+    if cap._shown.no_effect and not (table > 0).all():
+        raise ValueError(
+            f"{cap.describe()} bounds {cap._shown.number}, so its table needs numbers above 0; "
+            "replace non-positive entries or drop the cap."
+        )
+    logs, index, curves = cap._on_predictor(table.to_numpy()), table.index, {}
+    if isinstance(index, pd.IntervalIndex):
         left, right = as_numbers(index.left), as_numbers(index.right)
         at = left[1:]
         steps = GivenCurve.read(
@@ -502,22 +530,22 @@ def read_given(
     cap = next((rule for rule in rules_of(spec) if rule.against is not None), None)
     if cap is None:
         return
-    levels = spec._term_kind != "spline"
-    read = cap.against.levels if levels else cap.against.curves
+    levels, against = spec._term_kind != "spline", cap.against.on(cap, parameter)
+    read = against.levels if levels else against.curves
     spec._given = read.get((parameter, name), read.get(None))
     if spec._given is None:
-        found, by = ("relativities by level", "level") if levels else ("curve", "value or band")
+        found, by = ("numbers by level", "level") if levels else ("curve", "value or band")
         raise ValueError(
-            f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a model that has, "
-            f"on a log link, or a table of relativities by {by}"
+            f"{cap.describe()} has no {found} for this term on the {parameter}. Give against= a "
+            f"model that has, or a table by {by}"
         )
     if isinstance(spec._given, GivenCurve):
-        table = cap.against.label == "table"
+        table = against.label == "table"
         remedy = "the table's values in seconds" if table else "a refitted comparator model"
         refuse_counts(spec, name, spec._given.cuts, f"pass {remedy}")
     crossed = [
         (other, parts[name], part)
-        for (owner, _), parts in cap.against.crossed.items()
+        for (owner, _), parts in against.crossed.items()
         if owner == parameter and name in parts
         for other, part in parts.items()
         if other != name
@@ -578,11 +606,15 @@ def read_given_crossing(
     if cap is None:
         return
     specs = [spec for spec, _, _ in parents]
-    parts = cap.against.crossed.get((parameter, _crossing(ispec)), {})
+    try:
+        against = cap.against.on(cap, parameter)
+    except ValueError as exc:
+        raise ValueError(f"Interaction {name!r}: {exc}") from None
+    parts = against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
     factors = all(spec._term_kind == "categorical" for spec in specs)
-    if None in cap.against.levels and factors:  # A pair table uses this model's level names.
-        parts = list(_by_pair(cap.against.levels[None], *map(_levels, specs)))
+    if None in against.levels and factors:  # A pair table uses this model's level names.
+        parts = list(_by_pair(against.levels[None], *map(_levels, specs)))
     elif factors and all(isinstance(own, dict) for own in parts):
         parts = list(_pairs_by_level(specs, cast(Any, parts)))
     else:
@@ -593,8 +625,8 @@ def read_given_crossing(
     if not all(map(isinstance, parts, kinds)):
         raise ValueError(
             f"Interaction {name!r}: {cap.describe()} has nothing to follow on the {parameter}. "
-            "Give against= a model on a log link that crosses the same two terms, on the same "
-            "stretch, or, for two factors, a table by pairs of levels"
+            "Give against= a model that crosses the same two terms, on the same stretch, or, for "
+            "two factors, a table by pairs of levels"
         )
     ispec._given = []
     ends = getattr(ispec, "_stretch", (None, None))
@@ -640,7 +672,7 @@ def cap_shifts(spec: Any, levels: Sequence[Hashable]) -> NDArray:
     if against is None:
         return np.zeros((2, len(levels)))
     every = (*levels, spec._base_level)
-    given = given_at(spec, spec._given or {}, every, table=None in against.levels)
+    given = given_at(spec, spec._given or {}, every, table=against.label == "table")
     least, most = np.array(
         [(min(own), max(own)) if own else (np.nan,) * 2 for own in map(given.get, every)]
     ).T
@@ -689,14 +721,19 @@ def meetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> bool:
     stores the refusal message on ``spec._unmet`` so the initial fit can run unconstrained.
     """
     rules = rules_of(spec)
+
+    def moved(change: float, digits: int) -> str:
+        factor = next(iter(rules))._shown.no_effect
+        return f"{100 * np.expm1(change):.{digits}g}%" if factor else f"{change:.{digits}g}"
+
     anchored, refusal = any(rule.kind == "anchor" for rule in rules), None
     if (rules.against or anchored) and (miss := closest_miss(rows.whole, rows.b)):
         remedy = "move an anchor or change its value" if anchored else "widen the cap"
         if (jump := getattr(getattr(spec, "_given", None), "jump", None)) is not None:
             last, first, change = jump
             remedy = (
-                f"the comparator changes by {100 * np.expm1(change):.3g}% from "
-                f"{last:.12g} to {first:.12g}, across the join, where a curve with "
+                f"the comparator changes by {moved(change, 3)} from {last:.12g} "
+                f"to {first:.12g}, across the join, where a curve with "
                 f"period={spec.period:.12g} runs through and cannot stay within the limits on "
                 f"these knots; refit an open comparator model with period=, {remedy}"
             )
@@ -720,7 +757,7 @@ def meetable(name: Hashable, spec: Any, rows: LinearConstraintSet) -> bool:
             )
         refusal = (
             f"Feature {name!r}: nothing meets {rules.describe()}. The closest misses by "
-            f"{100 * np.expm1(miss):.2g}%; {remedy}, or drop a rule"
+            f"{moved(miss, 2)}; {remedy}, or drop a rule"
         )
     if to_find(spec):
         spec._unmet = refusal

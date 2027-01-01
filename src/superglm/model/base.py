@@ -39,7 +39,6 @@ from superglm.links import (
     Link,
     eta_domain_text,
     interior_eta,
-    is_multiplicative,
     outside_eta_domain,
     stabilize_eta,
 )
@@ -617,8 +616,7 @@ def _scored_eta(
     if separated_levels or beyond or driven:
         from superglm.model.separated_levels import warn_separated_predictions
 
-        caps = is_multiplicative(model._link)
-        warn_separated_predictions(separated_levels, beyond, driven, caps=caps)
+        warn_separated_predictions(separated_levels, beyond, driven, caps=True)
 
     total = eta.finish(consume=True)
     return total if offset is None else total + offset

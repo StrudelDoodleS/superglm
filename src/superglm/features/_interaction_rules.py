@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -41,13 +42,11 @@ from superglm.types import GroupSlice, LinearConstraintSet
 def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
     parents: tuple[Hashable, Hashable],
-    stretches: Mapping[Any, Any],
-    number: Hashable = None,
+    stretches: Sequence[Any] = (None, None),
 ) -> ConstraintRules:
     """The rules an interaction of ``parents`` stores, refusing the ones it cannot keep.
 
-    ``stretches`` gives the stretch of each curve parent, or ``None`` when whole.
-    ``number`` names a linear numeric parent (which takes no stretch) so it is checked first.
+    ``stretches`` gives the stretch of each parent, or ``None`` when whole.
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
@@ -62,18 +61,7 @@ def interaction_rules(
                 "them. To hold a rule along one input, on a term together with its "
                 "interactions, write it on that term with .with_interactions"
             )
-        for parent, stretch in stretches.items():
-            if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
-                only = "1.0" if rule.against is None else "what it is against"
-                stretched = (
-                    f"Put {parent!r} on a stretch, as in interaction(age.below(30), other, "
-                    "constraint=...), which makes the interaction 1.0 outside it, or move"
-                )
-                raise ValueError(
-                    f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
-                    f"1.0 along {parent!r}, so it could only be {only} everywhere. "
-                    f"{'Move' if parent == number else stretched} the bound away from 1.0"
-                )
+        for parent, stretch in zip(parents, stretches, strict=True):
             if stretch is not None and None not in stretch and rule.kind in DIFFERENCES_KINDS:
                 raise ValueError(
                     f"{rule.describe()} on {on}: the interaction is 1.0 at both ends of the "
@@ -127,8 +115,7 @@ class Side(NamedTuple):
     def limits(self, rule: ConstraintSpec) -> NDArray | None:
         """The least and the most a ``max_step`` lets each rise be; None where it limits none."""
         if self.levels:
-            up, down = cast(Any, rule.bounds)
-            return np.array([[np.log(1.0 - down)], [np.log(1.0 + up)]])
+            return np.array(replace(rule, per=None)._slope)[:, None]
         return None if rule.per is None or self.spans is None else np.outer(rule._slope, self.spans)
 
 
@@ -227,7 +214,7 @@ def attach_interaction_rows(
         if not rules:
             continue
         sides = ispec._rule_sides(group.level, specs)
-        _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
+        _refuse_unheld(group.feature_name, rules, ispec, specs, sides)
         rows = _table_rows(rules, sides, _solver_map(matrix))
         meetable(group.name, ispec, rows)
         if rows.n_constraints:
@@ -240,11 +227,18 @@ def attach_interaction_rows(
             )
 
 
-def _refuse_unordered(
-    name: Hashable, rules: ConstraintRules, parents: Sequence[Hashable], sides: Sequence[Side]
+def _refuse_unheld(
+    name: Hashable, rules: ConstraintRules, ispec: Any, specs: Mapping, sides: Sequence[Side]
 ) -> None:
-    """Refuse a rule that needs an order the interaction's inputs do not have."""
+    """Refuse interaction rules unsupported by parent kinds, or caps bounded at no effect.
+
+    A cap with a bound at the link's no-effect value (1 or 0) along an unstretched spline,
+    ordered or numeric parent leaves only a constant surface.
+    """
+    stretches = getattr(ispec, "_stretch", (None, None))
     for rule in rules:
+        at = rule._shown.no_effect
+        flat = rule.kind == "cap" and at in cast(tuple, rule.bounds)
         if rule.kind == "max_step" and all(side.limits(rule) is None for side in sides):
             raise ValueError(
                 f"Interaction {name!r}: {rule.describe()} limits the step between adjacent levels "
@@ -252,7 +246,16 @@ def _refuse_unordered(
                 "OrderedCategorical, give the distance along a spline that the limit is for, as "
                 "in max_step(0.1, per=1), or use cap"
             )
-        for parent, side in zip(parents, sides, strict=True):
+        for parent, side, stretch in zip(ispec.parent_names, sides, stretches, strict=True):
+            kind = specs[parent]._term_kind
+            if flat and stretch is None and kind != "categorical":
+                only = at if rule.against is None else "what it is against"
+                stretched = "" if kind == "numeric" else f", or put {parent!r} on a stretch"
+                raise ValueError(
+                    f"Interaction {name!r}: {rule.describe()} places a bound at {at}, and the "
+                    f"interaction averages {at} along {parent!r}, so it could only be {only} "
+                    f"everywhere. Move the bound away from {at}{stretched}."
+                )
             if rule.kind in DIFFERENCES_KINDS and side.rises is None:
                 raise ValueError(
                     f"Interaction {name!r}: {rule.describe()} needs an order on both inputs, and "
@@ -288,7 +291,7 @@ def _table_rows(
             shift: Any = 0.0
             if rule.against is not None:
                 shift = cast(NDArray, first.given) @ cast(NDArray, second.given).T
-            tables = [(first.values, second.values, rule._log_bounds[:, None, None] + shift)]
+            tables = [(first.values, second.values, rule._predictor_bounds[:, None, None] + shift)]
         else:
             along, across = first.limits(rule), second.limits(rule)
             tables = [] if along is None else [(first.rises, second.values, along[:, :, None])]

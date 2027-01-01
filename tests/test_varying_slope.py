@@ -1216,8 +1216,9 @@ def test_a_cap_on_the_pair_says_where_it_ends(data):
     pair = sg.interaction(value, inside, constraint=C.cap(0.95, 1.05))
     same = declared(value, inside, pair).fit_reml(X, y, sample_weight=w)
     assert np.array_equal(same.predict(X), m.predict(X))
-    with pytest.raises(ValueError, match="1.0"):
-        sg.interaction(value.below(20), YEAR, constraint=C.cap(1.0, 1.2))
+    flat = sg.interaction(value.below(20), YEAR, constraint=C.cap(1.0, 1.2))
+    with pytest.raises(ValueError, match="averages 1.0 along 'year'"):
+        declared(value, pair=flat).fit_reml(X, y, sample_weight=w)
 
 
 def test_a_cap_on_a_factor_holds_in_the_years_the_number_is_said_to_take(data):

@@ -386,9 +386,10 @@ class Categorical(RuledTerm):
         with one warning per call; the fit checks that the group exists and has a
         place in the fitted universe.
     constraint : ConstraintSpec | ConstraintRules, optional
-        A relativity cap, ``Constraint.fit.cap(lo, hi)``: every level's printed
-        relativity against the base lies in ``[lo, hi]`` (needs a log link).  A
-        shape rule needs ordered levels; use ``OrderedCategorical`` for one.
+        Fit-time cap ``Constraint.fit.cap(lo, hi)`` bounding each level's displayed effect
+        against the base level within ``[lo, hi]``: a multiplicative factor on a log link,
+        an odds ratio on a logit link, or an additive amount on any other link.  Shape rules
+        require ordered levels; use ``OrderedCategorical`` for them.
     missing : {"error", "level", "average"}, default="error"
         How to handle blank values (``NaN``, ``None``, pandas ``NA``, Polars
         ``null``) in this column. ``"error"`` refuses them at fit and predict
@@ -519,7 +520,7 @@ class Categorical(RuledTerm):
         cap = next(rule for rule in self._constraint_rules if rule.kind == "cap")
         shifts = cap_shifts(self, self._non_base)
         capped = np.flatnonzero(~np.isnan(shifts[0]))
-        floor, ceiling = cap._log_bounds[:, None] + shifts[:, capped]
+        floor, ceiling = cap._predictor_bounds[:, None] + shifts[:, capped]
         b, sign = np.concatenate([floor, -ceiling]), np.repeat([1.0, -1.0], len(capped))
         kept = np.flatnonzero(b > -np.inf)
         A = np.zeros((len(kept), len(self._non_base)))

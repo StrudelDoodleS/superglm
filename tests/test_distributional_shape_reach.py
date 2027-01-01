@@ -8,7 +8,6 @@ user reads it, on the predicted parameter along the term with the other inputs h
 from __future__ import annotations
 
 import pickle
-import re
 import warnings
 
 import numpy as np
@@ -520,58 +519,40 @@ def _location_data(n=1500):
 
 
 @pytest.mark.parametrize(
-    ("owner", "column", "limit"),
-    [
-        ("spline", "a", "cap"),
-        ("ordered", "band", "cap"),
-        ("ordered", "band", "step"),
-        ("factor", "r", "cap"),
-    ],
+    ("owner", "limit"),
+    [("spline", "cap"), ("ordered", "cap"), ("ordered", "step"), ("factor", "cap")],
 )
-def test_a_reaching_cap_on_a_link_that_adds_is_dropped_from_the_term_and_its_interactions(
-    owner, column, limit
-):
-    """Nothing of it stays: no rows, and the interaction on the margins it has without the word."""
-    df, y = _location_data()
-    limit = C.cap(0.8, 1.25) if limit == "cap" else C.max_step(0.15)
-    dropped = re.escape(
-        f"SuperLSS ignores {limit.with_interactions.describe()} on location:{column}: a cap or a "
-        "step limit bounds a relativity, which a term on this link adds to rather than "
-        "multiplies; it is held neither on the term nor on its interactions, which are fitted "
-        "as if it were not written"
-    )
-    with pytest.warns(ShapeConstraintIgnoredWarning, match=f"^{dropped}$"):
-        capped = _location(owner, limit.with_interactions, df, y)
-    free = _location(owner, None, df, y)
-    assert _state(capped).shape_fit is None
-    (location, _) = _state(capped).compiled_predictors
-    assert all(group.constraints is None for group in location.compiled.groups)
-    # a cr margin left on the basis it has without the word gives the fit without the rule
-    np.testing.assert_allclose(
-        _state(capped).retained_rows.fitted_eta,
-        _state(free).retained_rows.fitted_eta,
-        rtol=1e-10,
-        atol=0,
-    )
+def test_a_reaching_rule_on_a_link_that_adds_bounds_every_slice_by_an_amount(owner, limit):
+    """A reaching cap or step limit on an identity-link parameter bounds every interaction slice.
 
-
-def test_a_cap_dropped_on_a_link_that_adds_leaves_the_terms_other_rules_reaching():
+    Without non-log support, ``SuperLSS`` drops the rule from both the term and its interactions.
+    """
     df, y = _location_data()
-    rules = (C.increasing & C.cap(0.8, 1.25)).with_interactions
-    kept = (
-        r"SuperLSS ignores cap\(0\.8, 1\.25\)\.with_interactions on location:a: .* it is held "
-        r"neither on the term nor on its interactions, and the term's other rules still reach them$"
-    )
-    with pytest.warns(ShapeConstraintIgnoredWarning, match=kept):
-        model = _location("spline", rules, df, y)
-    (location, _) = _state(model).compiled_predictors
-    (ruled,) = [group for group in location.compiled.groups if group.constraints is not None]
-    assert ruled.name == "a" and [name for name, _ in ruled.constraints.linked] == ["a:b"]
-    frames = [pd.DataFrame({"a": GRID, "b": b, "r": "N", "band": "B2"}) for b in (0.0, 2.5, 5.0)]
-    surface = np.vstack([model.predict_parameters(f)["location"].to_numpy() for f in frames])
-    assert np.diff(surface, axis=1).min() >= -1e-9 * np.abs(surface).max()
-    # the cap would hold each slice within log(1.25) - log(0.8) of its mean
-    assert np.ptp(surface[0]) > 1.0
+    limit = C.cap(-0.1, 0.1) if limit == "cap" else C.max_step(0.05)
+    column, at = {
+        "spline": ("a", GRID),
+        "ordered": ("band", BANDS),
+        "factor": ("r", ["N", "S"]),
+    }[owner]
+    partner, values = ("a", [1.0, 5.0, 9.0]) if owner == "factor" else ("b", [0.5, 2.5, 4.5])
+    rest = {"a": 5.0, "b": 2.5, "r": "N", "band": "B2"}
+
+    def slices(model):
+        rows = (pd.DataFrame(rest | {column: at, partner: value}) for value in values)
+        return np.vstack([model.predict_parameters(each)["location"].to_numpy() for each in rows])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ShapeConstraintIgnoredWarning)
+        held = slices(_location(owner, limit.with_interactions, df, y))
+    free = slices(_location(owner, None, df, y))
+    if limit.kind == "max_step":
+        sizes, most = [np.abs(np.diff(each, axis=1)).max() for each in (free, held)], 0.05
+    elif owner == "spline":  # Each slice stays within 0.2 peak-to-peak under cap(-0.1, 0.1).
+        sizes, most = [np.ptp(each, axis=1).max() for each in (free, held)], 0.2
+    else:
+        base = list(at).index(rest[column])
+        sizes, most = [np.abs(each - each[:, [base]]).max() for each in (free, held)], 0.1
+    assert sizes[0] > 1.5 * most and 0.5 * most < sizes[1] <= most + 1e-8
 
 
 def test_a_reaching_rule_the_term_cannot_take_is_dropped_from_its_interactions_too():

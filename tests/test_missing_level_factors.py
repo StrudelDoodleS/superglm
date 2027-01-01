@@ -204,12 +204,13 @@ def blank_beside(fitted, X, parameter, levels):
 
 
 @pytest.mark.parametrize("bounds, counted", [((0.5, None), "ABC"), ((None, 2.0), "ABCD")])
-@pytest.mark.parametrize("parameter", ["dispersion", "mean"])
+@pytest.mark.parametrize("parameter", ["dispersion", "zero", "mean"])
 def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):
     """Only an upper cap bound keeps an upward-separating level in the blank-row average.
 
-    All-zero responses drive Tweedie dispersion upward and right-censored rows drive a Gamma
-    mean upward; without an upper bound, including that level biases the blank-row average.
+    All-zero responses drive Tweedie dispersion and a hurdle zero predictor upward, and
+    right-censored rows drive a Gamma mean upward; without an upper bound, including that
+    level biases the blank-row average.
     """
     X, _, _ = book()
     gone, rng = (X.region == "D").to_numpy(), np.random.default_rng(3)
@@ -218,10 +219,31 @@ def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter
     if parameter == "mean":
         lss, more = sg.SuperLSS(sg.GammaLS(), mean=[term]), {"censored": gone}
     else:
-        lss, more = sg.SuperLSS(sg.TweedieLSS(), dispersion=[term]), {}
+        family = sg.TweedieLSS() if parameter == "dispersion" else sg.Hurdle(sg.GammaLS())
+        lss, more = sg.SuperLSS(family, **{parameter: [term]}), {}
         y = np.where(gone | (rng.random(len(X)) < 0.4), 0.0, y)
     fitted = warned(lambda: lss.fit(X, y, **more))[0]
     blank, others = blank_beside(fitted, X, parameter, counted)
+    assert blank == pytest.approx(others, abs=1e-9)
+
+
+@pytest.mark.parametrize("bounds, counted", [((None, 0.6), "ABC"), ((-0.6, None), "ABCD")])
+def test_only_a_floor_holds_a_level_of_zeros_on_the_cloglog_link(bounds, counted):
+    """A lower cap bound keeps an all-zero level in the blank-row average on the cloglog link.
+
+    ``log(-log(P(0)))`` falls as zeros become more likely; reading it like the logit link keeps the
+    level under an upper bound that does not stop it, and drops it under the bound that does.
+    """
+    X, _, _ = book()
+    rng, family = np.random.default_rng(3), sg.Hurdle(sg.PoissonLS())
+    y = np.where(
+        (X.region == "D") | (rng.random(len(X)) < 0.4), 0.0, 1.0 + rng.poisson(1.0, len(X))
+    )
+    term = sg.cat("region", base="A", missing="average", constraint=sg.Constraint.fit.cap(*bounds))
+    fitted = warned(
+        lambda: sg.SuperLSS(family, family.mean(), family.zero(term, link="cloglog")).fit(X, y)
+    )[0]
+    blank, others = blank_beside(fitted, X, "zero", counted)
     assert blank == pytest.approx(others, abs=1e-9)
 
 

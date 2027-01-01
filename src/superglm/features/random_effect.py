@@ -189,7 +189,7 @@ class RandomEffect:
         """Return ``x`` converted to the label representation used by ``_levels``."""
         return label_values(x)
 
-    def _bounded_levels(self, gone: Collection) -> set:
+    def _bounded_levels(self, gone: Collection, way: str = "zero") -> set:
         """Return an empty set; random effects carry no relativity caps."""
         return set()
 

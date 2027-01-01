@@ -17,10 +17,14 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from superglm.inference._term_types import _MAX_LOG_REL
-from superglm.links import Link, _is_shifted_log_link
+from superglm.links import Link, PowerLink, _is_shifted_log_link, outside_eta_domain
 
 Kind = Literal["relativity", "inverse_theta", "additive"]
+
+# Overflow guard for exp(log_rel ± z * se).  exp(500) ≈ 1.4e217, safely
+# within float64 range; quasi-separated levels get large but finite CIs
+# instead of inf/nan.
+_MAX_LOG_REL = 500.0
 
 # The smallest positive value a relativity is converted from: the log of a value at
 # or below zero does not exist, so it is held here.
@@ -83,6 +87,13 @@ class DisplayTransform:
         """The shown value of a zero effect: 1 for a relativity, 0 for an added amount."""
         return 0.0 if self.kind == "additive" else 1.0
 
+    @property
+    def number(self) -> str:
+        """Describe the displayed quantity in prose (factor, odds ratio, or additive amount)."""
+        if self.kind == "additive":
+            return f"an amount added on the scale of the {self.link} link"
+        return "an odds ratio" if self.link == "logit" else "a factor"
+
 
 RELATIVITY = DisplayTransform("relativity", "log")
 INVERSE_THETA = DisplayTransform("inverse_theta", "log")
@@ -90,7 +101,13 @@ ADDITIVE = DisplayTransform("additive", "identity")
 
 
 def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10) -> bool:
-    """Whether ``link`` maps the probe points to ``expected`` within ``rtol``."""
+    """Whether ``link`` maps the probe points to ``expected`` within ``rtol``.
+
+    Returns ``False`` without calling ``link.inverse`` if any probe point falls outside the
+    link's declared ``eta`` domain.
+    """
+    if (outside := outside_eta_domain(link)) is not None and outside(_LINK_PROBE).any():
+        return False
     try:
         values = np.asarray(link.inverse(_LINK_PROBE), dtype=np.float64)
     except (AttributeError, TypeError, ValueError, ArithmeticError):
@@ -101,8 +118,8 @@ def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10
 
 
 def link_name(link: Link) -> str:
-    """The short name of ``link`` that labels read: ``log``, ``floored_log``, ``logit``,
-    ``identity``, else the class name without ``Link`` in snake case.
+    """Return the short display name of ``link`` (``log``, ``floored_log``, ``logit``,
+    ``identity``, or snake-case class stem with exponent for :class:`PowerLink`).
 
     A link is named by what its inverse does, never by its class, so a subclass that
     changes the mapping is not read as its parent.
@@ -119,7 +136,15 @@ def link_name(link: Link) -> str:
         if _inverse_is(link, _LINK_PROBE):
             return "identity"
     stem = type(link).__name__.removesuffix("Link") or type(link).__name__
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
+    power = f"({float(link.power)})" if isinstance(link, PowerLink) else ""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower() + power
+
+
+def transform_named(name: str) -> DisplayTransform:
+    """Return the :class:`DisplayTransform` for a link name returned by :func:`link_name`."""
+    if name in ("log", "identity"):
+        return RELATIVITY if name == "log" else ADDITIVE
+    return DisplayTransform("relativity" if name in ("floored_log", "logit") else "additive", name)
 
 
 def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransform:
@@ -129,9 +154,5 @@ def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransf
     ``reciprocal`` shows the relativity of the parameter's reciprocal, which a plain
     log link alone makes a factor: ``1 / theta`` is ``exp(-eta)``.
     """
-    name = link_name(link)
-    if name == "log":
-        return INVERSE_THETA if reciprocal else RELATIVITY
-    if name in ("floored_log", "logit"):
-        return DisplayTransform("relativity", name)
-    return ADDITIVE if name == "identity" else DisplayTransform("additive", name)
+    shown = transform_named(link_name(link))
+    return INVERSE_THETA if reciprocal and shown is RELATIVITY else shown
