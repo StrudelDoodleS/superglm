@@ -4140,3 +4140,30 @@ class TestEqualities:
                 assert set(again.active_set) == active
                 np.testing.assert_allclose(again.beta, result.beta, rtol=1e-9)
         assert max(bound) > 0
+
+
+def test_an_unsmoothed_binding_rule_beside_a_near_copy_fits_as_without_the_copy():
+    """NEON: The fit beside a copy 3e-9 apart converges and predicts as the fit without it does.
+
+    NEON: The rank rule drops the copy, and the gradient along the dropped direction is about
+    3e-9 of its length, not zero. Reference: the same fit on the table without the copy.
+    """
+    import pandas as pd
+
+    from superglm import Constraint, Numeric, Piecewise, SuperGLM
+
+    rng = np.random.default_rng(0)
+    x, z = rng.uniform(0.0, 5.0, 300), rng.normal(size=300)
+    X = pd.DataFrame({"x": x, "z": z, "copy": z + 3e-9 * rng.normal(size=300)})
+    y = -x + 3.0 * np.maximum(x - 2.0, 0.0) + 0.3 * z + 0.3 * rng.normal(size=300)
+
+    def fit(*numbers):
+        rule = Constraint.fit.increasing
+        curve = Piecewise([2.0], lower=0.0, upper=5.0, base=2.0, constraint=rule)
+        terms = {"x": curve} | {name: Numeric() for name in numbers}
+        return SuperGLM(family="gaussian", features=terms, spline_penalty=0.0).fit(X, y)
+
+    beside, alone = fit("z", "copy"), fit("z")
+    assert beside.result.converged
+    assert beside.result.effective_df == pytest.approx(alone.result.effective_df, abs=1e-6)
+    np.testing.assert_allclose(beside.predict(X), alone.predict(X), atol=1e-6)

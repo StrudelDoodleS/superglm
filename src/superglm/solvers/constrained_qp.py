@@ -28,6 +28,7 @@ from superglm._roundoff import TINY, UNIT_ROUNDOFF, gamma
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
     RankDecomposition,
+    _eigensolver_relative_bar,
     _symmetric_part,
     decompose_factor,
     decompose_gram,
@@ -1802,12 +1803,17 @@ def _solve_qp(
         # get their own floors; see _null_space_mass.
         structural_mass, spectral_mass = _null_space_mass(decomposition, g)
         spectral_floor = _consistency_floor(decomposition)
+        # NEON: for ``H = X'X`` and ``g = X'z``, a dropped direction ``v`` has
+        # ``|v'g| <= ||Xv|| ||z||`` (Cauchy-Schwarz) and ``||Xv||^2`` up to the rank cut, so the
+        # gradient there can be as large as the cut's square root.
+        cut = math.sqrt(_eigensolver_relative_bar(decomposition.width))
+        dropped_floor = max(spectral_floor, _NULL_BASIS_ACCURACY_SLACK * cut)
         structural_breach = structural_mass > _STRUCTURAL_CONSISTENCY_FLOOR
-        if structural_breach or spectral_mass > spectral_floor:
+        if structural_breach or spectral_mass > dropped_floor:
             kind, mass, floor = (
                 ("a structurally aliased column", structural_mass, _STRUCTURAL_CONSISTENCY_FLOOR)
                 if structural_breach
-                else ("a truncated spectral direction", spectral_mass, spectral_floor)
+                else ("a truncated spectral direction", spectral_mass, dropped_floor)
             )
             raise NullSpaceDescentError(
                 "solve_constrained_qp: H is rank-deficient (rank "
@@ -1824,6 +1830,9 @@ def _solve_qp(
                 "rather than a capability it has today. Regularize H (for "
                 "example add a ridge term) or drop the aliased columns."
             )
+        if spectral_mass > spectral_floor:
+            # NEON: drop that part of ``g`` with its direction: the rank-truncated problem.
+            g = H_sym @ beta_unc
 
     abs_A = None if _structure is None else _structure.abs_entries
     # No constraints, or none the unconstrained solve breaks: it is the answer.
