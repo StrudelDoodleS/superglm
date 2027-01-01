@@ -503,10 +503,12 @@ class _Build:
 
     @cached_property
     def stops(self) -> list[tuple[str, NDArray[np.bool_]]]:
-        """NEON: Return the rows that keep a level from running off, with the way it runs without them.
+        """Return ``(direction, mask)`` pairs of positive-weight rows that anchor a level.
 
-        The way is ``"zero"`` for down and ``"one"`` for up, as a level runs whose responses are all
-        0 or all 1. A zero-probability predictor also runs down where no response is 0.
+        ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
+        and ``"one"`` when it diverges upward. For ``"zero"`` and ``"extra_zero"`` predictors,
+        an extra ``"zero"`` entry marks positive-weight zero rows, whose absence drives the
+        predictor downward.
         """
         from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
 

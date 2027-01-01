@@ -178,8 +178,8 @@ def _qp_step(
     zero.
     """
     diagonal = np.maximum(np.abs(np.diag(curvature)), np.finfo(np.float64).tiny)
-    # NEON: A column without curvature (a level without events, far out) has no step of its own. Damped,
-    # it stays where it is or goes to the nearest point its rows allow; undamped, the QP puts it at zero.
+    # Zero-curvature columns (such as separated levels) are undetermined in an undamped QP and
+    # get pulled to zero; damping keeps them near ``anchor`` or at the nearest feasible bound.
     idle = np.diag(curvature) == 0.0
     diagonal[idle] = np.max(diagonal)
     shifts = [] if idle.any() else [0.0]
@@ -467,7 +467,8 @@ def refit_with_shape_rules(
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
-    # NEON: A rule can settle what the rows leave without an estimate, so their whole slope is read.
+    # Clear ``informed`` so the constrained refit reads full scores along directions that the
+    # data alone left unestimated, allowing binding shape rules to place them at their bounds.
     layout = replace(layout, informed=None)
     start, left, straight = beta0, None, False
     if base is not None and rows.lines:

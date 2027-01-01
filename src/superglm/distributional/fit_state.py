@@ -1281,7 +1281,7 @@ def _disclosures(
             diagnosis = None
         if isinstance(diagnosis, Exception) and str(diagnosis):
             messages.append(str(diagnosis))
-    # NEON: What the rule-free fit says of its errors, which are those shown.
+    # Wall disclosures from the unconstrained fit whose covariance supplies the reported errors.
     behind: list[str] = []
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:

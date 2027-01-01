@@ -996,27 +996,32 @@ def lss_dropped_direction_message(
 
 
 def lss_settled_by_rule_message(family_name: str, names: Sequence[str]) -> str:
-    """NEON: The disclosure where only a fit-time shape rule settles coefficients."""
+    """Return the disclosure when coefficients are identified only under active shape rules."""
     return (
-        f"NEON: SuperLSS {family_name} fit: the rows alone give no estimate for "
-        f"{_shown_names(names)} (for example, a level whose responses are all the same, or a "
-        "column that repeats another). The value reported is where the shape rules hold it, or "
-        "where the search stopped, and its standard error is blank."
+        f"SuperLSS {family_name} fit: the data alone give no estimate for "
+        f"{_shown_names(names)} (for example, collinear columns or a level with identical "
+        "responses). Each reported value sits where the fit-time shape rules hold it, or where "
+        "the search stopped, and its standard error is blank. Drop or combine collinear columns, "
+        "share the parameter across groups with no spread, or model them with re(...), and refit."
     )
 
 
 def lss_rule_free_message(said: str) -> str:
-    """NEON: What the fit without the shape rules ``said`` of its errors, which the ruled fit shows."""
-    return f"NEON: The standard errors are those of the fit without the shape rules. Of that fit: {said}"
+    """Prefix a disclosure ``said`` by the unconstrained fit supplying the standard errors."""
+    return (
+        "Reported standard errors come from the fit without the shape rules; "
+        f"for that unconstrained fit: {said}"
+    )
 
 
 def lss_unfinished_errors_message(family_name: str) -> str:
-    """NEON: The disclosure where the errors shown are those of a rule-free fit that did not converge."""
+    """Return the disclosure when the unconstrained fit behind published errors did not converge."""
     return (
-        f"NEON: SuperLSS {family_name} fit: the standard errors are those of the fit without the "
-        "shape rules, and that fit did not converge, so they may be wrong. Without the rules the "
-        "likelihood may have no maximum (for example, a level whose responses are all the same). "
-        "fit_reml() keeps such a level's spread from running away."
+        f"SuperLSS {family_name} fit: reported standard errors come from the fit without the "
+        "shape rules, and that unconstrained fit did not converge, so those standard errors may "
+        "be unreliable. Without the shape rules, the likelihood may have no finite maximum "
+        "(for example, a level with identical responses) or may need more steps. Refit with "
+        "fit_reml(), raise max_inner_iter, or simplify the affected terms."
     )
 
 

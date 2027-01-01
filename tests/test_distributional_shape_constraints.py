@@ -259,10 +259,12 @@ def test_a_binding_rule_reports_the_covariance_of_the_fit_without_it(kind):
 
 @pytest.mark.parametrize("fit", ["fit", "fit_reml"])
 def test_a_level_only_a_cap_settles_ends_at_its_bound_without_an_error(fit):
-    """NEON: Every amount of level E is 1, so only the cap ends its spread's run to zero. ``fit_reml()``
-    left E at the base level's spread and said it had not converged: its refit still read E's rows as
-    uninformative. ``fit()`` showed an error of 0 for E, as if it were certain: the errors are those of
-    the fit without the cap, and so must be the choice of which to withhold. The other levels keep theirs."""
+    """A cap settles a zero-spread scale level at its bound while leaving its SE blank.
+
+    Every response in level E equals 1, so only the cap bounds its spread under both ``fit``
+    and ``fit_reml``, while the other levels keep their unconstrained SEs; without this,
+    ``fit_reml`` leaves E unconverged at the base spread and ``fit`` reports a zero SE for E.
+    """
     rng = np.random.default_rng(5)
     g = rng.choice(list("ABCDE"), 2000)
     y = np.where(g == "E", 1.0, rng.gamma(4.0, np.where(g == "B", 3.0, 1.0) / 4.0))
@@ -282,8 +284,11 @@ def test_a_level_only_a_cap_settles_ends_at_its_bound_without_an_error(fit):
 
 
 def test_errors_of_a_rule_free_fit_that_did_not_converge_are_called_so():
-    """NEON: The errors shown are those of the fit without the rule. Where that one stopped short, a
-    level of equal amounts showed a z of -4.7 beside "converged: yes", and nothing was said."""
+    """An unconverged rule-free fit behind a binding shape rule emits a convergence warning.
+
+    Pins that stopping the rule-free fit short triggers the warning while a converged one does
+    not; without this, unreliable unconstrained SEs appear beside a converged status silently.
+    """
     X, y = _data("gamma")
     family = GammaLS()
     said = []
@@ -299,8 +304,11 @@ def test_errors_of_a_rule_free_fit_that_did_not_converge_are_called_so():
 
 
 def test_a_rule_beside_levels_without_events_converges_to_superglms_fit():
-    """NEON: A level without events ends with no curvature. The refit's quadratic program sent it back
-    to zero, the search walked it down again a step at a time, and the fit said it had not converged."""
+    """A shape rule beside all-zero levels converges quickly and matches ``SuperGLM``.
+
+    Pins convergence, iteration count, and predictions on non-zero levels when separated levels
+    have zero curvature; without damping, the QP resets them to zero and stalls convergence.
+    """
     from superglm import LambdaPolicy, PoissonLS, SuperGLM
 
     rng = np.random.default_rng(1)

@@ -1880,13 +1880,11 @@ def test_dropped_nonzero_direction_on_gram_eigh_fallback_is_disclosed(monkeypatc
 
 
 def test_a_slope_only_a_shape_rule_settles_is_named_and_has_no_error():
-    """NEON: Binding shape rules publish the rule-free covariance: a slope it drops must be named.
+    """A slope identified only under a binding shape rule is disclosed and has a blank SE.
 
-    With ``x`` and ``z`` identical categorical indicators and a binding cap on ``x``, the
-    constrained face has full rank and moves ``mean:z`` away from zero, while the published
-    rule-free covariance drops ``mean:z``. The disclosure must read the rank behind the
-    published covariance, name ``mean:z`` and say that the rule settles it. The term's error,
-    which was shown as 0, is blank.
+    With identical indicators ``x`` and ``z`` and a binding cap on ``x``, the constrained face
+    moves ``mean:z`` away from zero while the rule-free covariance drops it; without reading
+    the rule-free rank, ``mean:z`` reports a zero SE and escapes the disclosure.
     """
     from superglm import Constraint, GammaLS
     from superglm.diagnostics.convergence import ConvergenceWarning
@@ -1911,7 +1909,7 @@ def test_a_slope_only_a_shape_rule_settles_is_named_and_has_no_error():
     assert model.result_.converged
     assert model.result_.coefficients[idx_z] != 0.0
     assert np.isnan(model.term_inference("mean", "z").se).tolist() == [False, True]
-    settled = [m for m in model.result_.warnings if "rows alone give no estimate" in m]
+    settled = [m for m in model.result_.warnings if "data alone give no estimate" in m]
     assert len(settled) == 1
     assert "'mean:z'" in settled[0] and "intercept" not in settled[0]
     assert any(str(item.message) == settled[0] for item in caught)

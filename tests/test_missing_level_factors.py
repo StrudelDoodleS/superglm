@@ -207,9 +207,10 @@ def blank_beside(fitted, X, parameter, levels):
     "family, part", [(sg.Hurdle(sg.PoissonLS()), "zero"), (sg.ZIP(), "extra_zero")]
 )
 def test_a_level_without_zeros_is_left_out_of_a_blanks_zero_probability(family, part):
-    """NEON: Counts that are all above 0 drive a level's zero part down without end.
+    """A level with no zero responses is excluded from the blank-row average on zero predictors.
 
-    Counting that level lowers the hurdle's probability for a blank from 0.42 to 0.33.
+    All-positive counts drive the zero-probability predictor downward without bound; including
+    that level biases the blank-row prediction downward away from the remaining levels.
     """
     X, _, _ = book()
     rng = np.random.default_rng(3)
@@ -224,9 +225,10 @@ def test_a_level_without_zeros_is_left_out_of_a_blanks_zero_probability(family, 
 @pytest.mark.parametrize("bounds, counted", [((0.5, None), "ABC"), ((None, 2.0), "ABCD")])
 @pytest.mark.parametrize("parameter", ["dispersion", "mean"])
 def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):
-    """NEON: Zeros drive a Tweedie dispersion up, and rows censored from above drive a mean up.
+    """Only an upper cap bound keeps an upward-separating level in the blank-row average.
 
-    A floor does not stop such a level, so a blank's average leaves it out; a ceiling does.
+    All-zero responses drive Tweedie dispersion upward and right-censored rows drive a Gamma
+    mean upward; without an upper bound, including that level biases the blank-row average.
     """
     X, _, _ = book()
     gone, rng = (X.region == "D").to_numpy(), np.random.default_rng(3)

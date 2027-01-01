@@ -68,7 +68,8 @@ class JointInference:
     # Unpenalised data curvature and influence of the unconstrained fit before binding shape rules;
     # paired with ``covariance`` so term tests draw all three from one fit, or ``None`` when no rule binds.
     rule_free: tuple[Matrix, Matrix] | None = None
-    # NEON: What :func:`open_directions` gives for that fit: ``covariance`` holds zeros along them.
+    # Unidentifiable directions from :func:`open_directions` for that unconstrained fit, along
+    # which ``covariance`` has zero variance; ``None`` when no fit-time shape rule binds.
     rule_free_open: tuple[list[NDArray[np.float64]], NDArray[np.float64]] | None = None
 
     def __post_init__(self) -> None:
@@ -299,10 +300,11 @@ def _counting(
 def open_directions(
     layout: StackedLayout, result: DenseSolverResult
 ) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]:
-    """NEON: The directions ``layout`` lost and those ``result``'s own rank decision dropped, with scale.
+    """Return unidentifiable direction bases from ``layout`` and ``result``, with column scales.
 
-    Each set is orthonormal in columns scaled by the root diagonal of ``result``'s penalised
-    curvature (projected from any exact face), as its rank decision reads them.
+    Includes ``layout.lost`` and the null basis from ``result``'s terminal rank decision
+    (lifted from any exact face). Each basis is orthonormalised in coordinates scaled by the
+    square root of the positive diagonal of ``result``'s terminal penalised curvature.
     """
     face = result.coefficient_face
     rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")

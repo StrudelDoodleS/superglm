@@ -187,7 +187,8 @@ def with_aliases(
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
     fit = fitted.fit_state
-    # NEON: Where a rule binds, the covariance is that of the fit without it, and so is what it drops.
+    # Under binding shape rules, published covariance comes from the unconstrained fit, so
+    # unidentifiable directions must come from that fit as well.
     duals, scale = fit.inference.rule_free_open or open_directions(fitted.layout, fit.solver_result)
     found, limits = [], _at_a_limit(fitted) if robust else {}
     for predictor in predictors:

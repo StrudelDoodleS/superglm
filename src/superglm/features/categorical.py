@@ -538,10 +538,11 @@ class Categorical(RuledTerm):
         return bool(sides) and None not in sides and bool(self._capped_levels().all())
 
     def _bounded_levels(self, gone: Collection, way: str = "zero") -> set:
-        """NEON: Return the levels a cap stops running off beside ``gone``, which all run one ``way``.
+        """Return levels a fit-time cap stops from separating beside ``gone`` along ``way``.
 
-        ``"zero"`` is down: a floor stops a level unless the base also runs off, which a ceiling
-        prevents while any capped level remains. ``"one"`` is up, and the two sides change places.
+        ``way == "zero"`` is downward divergence: a lower bound holds capped non-base levels
+        unless the base level also separates, which an upper bound prevents while any capped
+        level stays outside ``gone``. ``way == "one"`` is upward divergence, swapping the sides.
         """
         if not gone or not self._constraint_rules:
             return set()
@@ -676,9 +677,9 @@ class Categorical(RuledTerm):
         The codes index ``_levels`` (base and pinned levels included) and are never
         negative: a row outside the universe is refused above.  A caller that scans the
         same rows (the separation scan) reads them instead of coding the column again.
-        ``stacklevel`` is the frame, counted from this method, that the build's warnings
-        NEON: are attributed to. ``stops`` gives the rows that keep a level from running off
-        (``_predictor_compiler._Build.stops``), used to weight the blank-row average via
+        ``stacklevel`` is the frame, counted from this method, to which build warnings are
+        attributed. ``stops`` supplies ``(direction, mask)`` pairs of anchoring rows
+        (``_predictor_compiler._Build.stops``) for weighting the blank-row average via
         ``missing.shares``.
         """
         import pandas as pd
