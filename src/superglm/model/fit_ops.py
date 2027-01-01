@@ -4389,8 +4389,8 @@ def _fit_reml_in_workspace(
     _refuse_aliased_level_constants(
         model, reml_penalties, lambdas, estimated_names, y, sample_weight, offset
     )
-    # NEON: the search keeps every estimated smoothing parameter inside its limits, so a zero start
-    # must not choose the solver of an unpenalised term.
+    # The solver choice treats zero as an unpenalised term. Keep estimated starts positive.
+    # The search applies its own lower limit to whatever start it is given.
     least = np.finfo(np.float64).tiny
     lambdas.update({name: max(lambdas[name], least) for name in estimated_names})
 

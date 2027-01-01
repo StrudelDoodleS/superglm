@@ -463,7 +463,11 @@ def test_discrete_structured_random_effect_with_smooth_companion_matches_dense(
     ],
 )
 def test_an_estimated_random_effect_may_start_at_zero(discrete, solver, start):
-    """NEON: Check that an estimated random effect starting at zero matches the default fit."""
+    """Check that an estimated random effect starting at zero matches the default fit.
+
+    Covers binned fits under ``direct_solve="auto"`` and unbinned fits under
+    ``direct_solve="structured"``.
+    """
     rng = np.random.default_rng(42)
     x, g = rng.random(1_000), rng.integers(40, size=1_000)
     y = np.sin(8 * x) + rng.normal(size=40)[g] + rng.normal(size=1_000)
@@ -481,9 +485,9 @@ def test_an_estimated_random_effect_may_start_at_zero(discrete, solver, start):
 
 @pytest.mark.pins_behaviour
 def test_a_zero_start_is_the_least_smoothing_the_search_allows():
-    """NEON: Pin that a start at zero gives the fit a start at the search's own lower limit gives.
+    """Pin that a zero start uses the search's own lower limit rather than a fixed floor.
 
-    Few events put that limit at 1.25e-7. A start at 1e-6 ends at a higher criterion here.
+    On this low-rate count fit that limit is 1.25e-7, below the unit-scale floor of 1e-6.
     """
     rng = np.random.default_rng(35)
     x, _ = rng.random((2, 1_200))

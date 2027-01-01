@@ -367,10 +367,10 @@ def test_what_leaves_a_refit_its_second_search(beside, starts, wavy):
     ids=["35 levels", "80 levels", "a rule beside 80 levels", "a rule with a change point"],
 )
 def test_a_refit_with_one_search_is_read_where_it_ends(levels, rule):
-    """NEON: Match a single-search refit beside a random effect solved in compact form.
+    """Match a single-search refit wherever ``fit_reml()`` omits its second smoothing search.
 
-    Also covers a fit-time shape rule on another curve, which the smoothing search sets aside,
-    and a rule whose change point leaves the refit one search.
+    Covers a compact random effect, a fit-time shape rule set aside during that search, and a
+    fit-time rule with a change point to find.
     """
     x = (np.arange(2_000) + 0.5) / 2_000
     y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)

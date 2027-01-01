@@ -1355,9 +1355,9 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     @cache
     def twice(added: float) -> bool:
         # fit_ncv searches from both sides. fit_reml runs a second search up to the coefficient
-        # limit unless a random effect or factor smooth is solved in compact form, or a fit-time
-        # rule has a change point to find. Other REML fits keep the flexible-end start. A
-        # ``lambda2_init`` mapping leaves either method with one search from its named starts.
+        # limit unless a random effect or factor smooth uses compact form, or the model has a
+        # fit-time rule and a change point to find. Other REML fits keep the flexible-end start.
+        # A ``lambda2_init`` mapping leaves either method with one search from its named starts.
         if given or rule != "reml":
             return not given
         width = model._dm.p + round(added)
