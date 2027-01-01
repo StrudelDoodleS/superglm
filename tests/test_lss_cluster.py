@@ -115,11 +115,12 @@ def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
 
 @pytest.mark.parametrize("law", [sg.GammaLS(), sg.GaussianLS()], ids=["gamma", "gaussian"])
 def test_columns_that_never_change_leave_the_errors_alone(law):
-    """NEON: Guard the errors beside constant columns, whose own coefficients stay 0.
+    """Pin that constant columns with ``cluster=`` leave standard errors as in a fit without them.
 
-    What rounding leaves of such a column about its mean was taken as information: the intercept's
-    error came out at 1e14, and that of the predictions was noise. Rounding is exact for some
-    values, so there are twelve.
+    The constant columns themselves get zero standard error; without zeroing rounding-only centred
+    columns in ``StackedRows.gram``, the intercept standard error reaches 1e14 to 1e15 and
+    link-prediction standard errors become rounding noise. Twelve values are tested because the
+    curvature-weighted mean rounds back to the constant for some.
     """
     frame, y = _book(rows=20)
     y, first = (np.exp(y) if isinstance(law, sg.GammaLS) else y), law.parameters[0].name
