@@ -927,10 +927,9 @@ class _SmoothingSearch:
         held = self._held_here() if self.layout.held_scales else None
         # Without a likelihood peak the refit would drift; anchor it with the criterion's curvature.
         peakless = lacks_a_peak(self.family, self.layout, ended)
-        if peakless:
-            held = self._exact_held() or held
+        exact = self._exact_held() if peakless else None
         rows = self.y, self.likelihood_plan
-        left = slopes_left(self.family, self.layout, ended, *rows, held)
+        left = slopes_left(self.family, self.layout, ended, *rows, held, exact)
         if held is not None and not peakless and (left.lost is not None or left.held_bend is None):
             # A gradient pass carries only profile curvature for non-scale held columns; form one
             # Hessian pass before leaving a direction unestimated or dropping the bend anchor.

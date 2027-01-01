@@ -1243,24 +1243,30 @@ def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case
     assert found == pytest.approx(2.0 * cv, rel=0.02)
 
 
-def test_two_tweedie_powers_at_their_limit_leave_each_group_its_own_errors():
-    """Pin each group's dispersion standard error at the power limit to its single-group fit.
+@pytest.mark.parametrize("case", ["two at the limit", "one at the limit beside two others"])
+def test_a_tweedie_power_at_its_limit_leaves_another_group_its_own_errors(case):
+    """NEON: Pin a group's errors beside a power at its limit to those of a fit of its own rows.
 
-    Without keeping the profile curvature on the refit, ``fit_reml()`` raises
-    ``CurvaturePolicyError`` or falls back to nearest-semidefinite curvature, understating both.
+    Where the last refit took the criterion's curvature for every group because one of them has no
+    peak, the sign of a rounding error chose between ``CurvaturePolicyError``, an error 10 to 15%
+    too small in the other groups, and the right one.
     """
-    rng, n = np.random.default_rng(808), 300
-    amounts = np.ceil(rng.gamma(4.0, np.exp(1.0 + rng.random(n)) / 4.0))
-    y = np.r_[amounts, rng.gamma(2.0 * np.maximum(rng.poisson(2.5, n), 1))]
-    frame, censored = pd.DataFrame({"group": np.repeat(["A", "B"], n)}), y >= 12.0
+    n, groups = 300, []
+    for seed in (808,) if case == "two at the limit" else (807, 802):
+        rng = np.random.default_rng(seed)
+        whole = np.ceil(rng.gamma(4.0, np.exp(1.0 + rng.random(n)) / 4.0))
+        groups += [whole, rng.gamma(2.0 * np.maximum(rng.poisson(2.5, n), 1))]
+    y = np.concatenate(groups if len(groups) == 2 else (groups[0], groups[1], groups[3]))
+    frame = pd.DataFrame({"group": np.repeat(list("ABC"), n)[: len(y)]})
 
     def errors(rows, terms):
         of, own = {name: terms for name in ("mean", "dispersion", "power")}, frame[rows]
         model = sg.SuperLSS(sg.TweedieLSS(), **of).fit_reml(
-            own, np.minimum(y[rows], 12.0), censored=censored[rows]
+            own, np.minimum(y[rows], 12.0), censored=y[rows] >= 12.0
         )
-        return model.predict_link(own.drop_duplicates(), se_fit=True)[1]["dispersion"].to_numpy()
+        shown = model.predict_link(own.drop_duplicates(), se_fit=True)[1]
+        return shown[["mean", "dispersion"]].to_numpy()
 
-    alone = np.r_[errors(slice(0, n), []), errors(slice(n, None), [])]
-    together = errors(slice(None), [sg.cat("group", base="A")])
+    alone = errors(slice(n, 2 * n), [])[0]
+    together = errors(slice(None), [sg.cat("group", base="A")])[1]
     np.testing.assert_allclose(together, alone, rtol=0.01)

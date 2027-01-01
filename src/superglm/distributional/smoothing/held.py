@@ -357,6 +357,7 @@ def slopes_left(
     response: NDArray[np.float64],
     plan: Any,
     held: HeldStep | None = None,
+    exact: HeldStep | None = None,
 ) -> StackedLayout:
     """Return ``layout`` updated with terminal ``held_slopes``, ``held_bend``, ``lost`` and ``informed``.
 
@@ -374,21 +375,33 @@ def slopes_left(
         # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
         # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
         # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
-        if held is not None:
-            kept = held.curvature
+        if held is not None or exact is not None:
             own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
-            least = np.linalg.eigvalsh(moves.T @ kept @ moves)[0]
-            if least < 0.0 and lacks_a_peak(family, layout, fit):
-                # Without a peak in a bounded parameter, negative curvature makes the refit
-                # indefinite; keep the profile curvature with negative eigenvalues made positive.
-                curved, along = np.linalg.eigh(moves.T @ own @ moves)
-                back = np.linalg.solve(moves.T, along)
-                kept = (back * np.abs(curved)) @ back.T
-            if least > -_NO_INFORMATION:
+            kept = own if held is None else held.curvature
+            if exact is not None:
+                kept = _with_a_peak(moves, kept, exact.curvature)
+            if np.linalg.eigvalsh(moves.T @ kept @ moves)[0] > -_NO_INFORMATION:
                 bend = kept - own, fit.coefficients[at]
         slopes = fit.terminal_score[at] if fit.held is None else fit.held[0]
         layout = replace(layout, held_slopes=tuple(slopes.tolist()), held_bend=bend)
     return informed(family, layout, fit, response, plan)
+
+
+def _with_a_peak(
+    moves: NDArray[np.float64], curvature: NDArray[np.float64], criterion: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """NEON: Return ``curvature`` with the ``criterion``'s in the directions where it has no peak.
+
+    Every other direction keeps its own, so a level at its limit leaves the errors of the others as
+    they are without it. At a limit neither curves, and rounding gives the sign, which is dropped.
+    """
+    values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
+    flat = values < _NO_INFORMATION
+    its = moves @ axes[:, flat]
+    values[flat], turn = np.linalg.eigh(its.T @ criterion @ its)
+    axes[:, flat] = axes[:, flat] @ turn
+    axes = np.linalg.solve(moves.T, axes)
+    return (axes * np.where(values > -_NO_INFORMATION, np.abs(values), values)) @ axes.T
 
 
 def left_by(layout: StackedLayout, smoothing: Any) -> StackedLayout:
