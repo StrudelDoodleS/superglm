@@ -320,13 +320,16 @@ def test_a_level_known_to_the_other_piece_of_a_splice_is_scored(tmp_path):
     y = rng.gamma(2.5, 1.0, len(X))
     y[(X["region"] == "south") & (y > 4.0)] = 2.0
     tail = sg.GeneralizedParetoLSS()
-    region = tail.scale(sg.re("region", unseen="error"))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = sg.Splice(sg.GammaLS(), region, threshold=4.0, tail=tail).fit_reml(X, y)
-    rows = X.iloc[:3]
-    assert np.isfinite(model.tail_.predict_parameters(rows)["scale"]).all()
-    _agree(model.tail_, rows, tmp_path)
+    for region in (sg.re("region", unseen="error"), sg.cat("region")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = sg.Splice(sg.GammaLS(), tail.scale(region), threshold=4.0, tail=tail).fit_reml(
+                X, y
+            )
+        rows = X.iloc[:3]
+        assert np.isfinite(model.tail_.predict_parameters(rows)["scale"]).all()
+        assert model.tail_.to_c().count('/* "south" */') == 1  # NEON: listed once
+        _agree(model.tail_, rows, tmp_path)
 
 
 @needs_cc

@@ -375,7 +375,7 @@ def _labels(spec: Any) -> list:
     levels = spec._ordered_levels if spec._term_kind == "ordered" else spec._levels
     if (grouping := getattr(spec, "_grouping", None)) is not None:
         return grouping._members_of(levels)
-    return [*levels, *getattr(spec, "_levels_elsewhere", ())]
+    return list(dict.fromkeys([*levels, *getattr(spec, "_levels_elsewhere", ())]))
 
 
 def _level_part(model: Any, term: dict[str, Any], names: Names) -> Part:
