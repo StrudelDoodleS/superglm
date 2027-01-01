@@ -23,20 +23,17 @@ was quiet:
     sorting the rows so that neighbours share keys  no faster
     huge pages for the work space                   no faster
 
-Whole fits of 100,000 rows with 11 probes (1 January 2027; the first two rows one core beside other
-work, the last two the machine to themselves). The named terms are every column's own effects with
-one ridge, 328 coefficients, or those and factors of 100 to 1,000 levels, 2,828. Before, each turn
-settled the smoothing and inverted the named block to do so, and the design was a SciPy sparse one:
+Whole fits of 100,000 rows with 11 probes (1 January 2027, the machine to itself). The named terms
+are every column's own effects with one ridge, 328 coefficients, or those and one factor of 2,500
+levels:
 
                                      328 coefficients           2,828 coefficients
-    before, one core                 6.1 s, 59 factorisations   119 s, 58 factorisations
-    now, one core                    2.4 s, 7 factorisations    5.6 s, 8 factorisations
-    now, one core, machine quiet     2.3 s                      not timed
-    now, eight threads, quiet        1.0 s                      not timed
+    one thread                       2.39 s, 6 factorisations   5.65 s, 8 factorisations
+    eight threads                    1.14 s                     4.65 s
 
-Both take 16 and 15 kernel calls before and now. On eight threads a loop of pure arithmetic ran at
-full speed on this machine, but one that only reads memory did 1.5 times the work of one thread.
-The first fit's kernel calls took 1.0 s on one thread and 0.4 s on eight.
+Each takes 16 kernel calls, which the first fit spends 1.04 s on with one thread and 0.46 s with
+eight. On eight threads a loop of pure arithmetic ran at full speed on this machine, but one that
+only reads memory did 1.5 times the work of one thread.
 
 Tried for the whole fit and dropped:
 
