@@ -20,7 +20,8 @@ class PairColumns:
 
     A code of -1 is a level not seen when the columns were coded: the row adds nothing to that
     column's pairs. ``shares`` and ``commonest`` are indexed by level, column after column
-    from ``offsets``; ``scale`` is upper triangular, and 0 leaves a pair out.
+    from ``offsets``; ``scale`` is upper triangular, and 0 leaves a pair out. ``counted`` flags the
+    rows of positive weight.
     """
 
     codes: NDArray[np.int32]
@@ -29,6 +30,7 @@ class PairColumns:
     shares: NDArray[np.float64]
     commonest: NDArray[np.int64]
     scale: NDArray[np.float64]
+    counted: NDArray[np.bool_]
 
 
 def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
@@ -38,7 +40,8 @@ def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
     ``scale`` multiplies each pair's variance (its upper triangle is read; 1 when ``None``).
     Two columns equal up to the names of their levels make a pair that is wholly a one-column
     effect, and a column with a single level makes pairs that are zero; both are left out.
-    Rows of zero weight take no part in the shares or in either test.
+    Rows of zero weight take no part in the shares, in either test or in the choice of what a
+    product reads together.
     """
     levels = _checked_levels(levels)
     codes = checked_codes(codes, levels)
@@ -63,7 +66,7 @@ def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
     scale = _checked_scale(scale, width)
     scale[constant] = scale[:, constant] = 0.0
     _leave_out_copies(codes if counted.all() else codes[counted], levels, scale)
-    columns = PairColumns(codes, levels, offsets, shares, commonest, scale)
+    columns = PairColumns(codes, levels, offsets, shares, commonest, scale, counted)
     for array in vars(columns).values():
         array.flags.writeable = False
     return columns

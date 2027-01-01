@@ -38,15 +38,23 @@ class PairKernel:
         self.columns, self._threads, self.threads = columns, Threads(int(threads)), int(threads)
         self.n = len(columns.codes)
         self.cells = int(columns.levels @ (columns.scale > 0) @ columns.levels)
-        self.entries = _pairs_of_uncommon_levels(columns)
+        self.entries = _pairs_of_uncommon_levels(columns, columns.codes)
         self._unseen = (columns.codes < 0).any(0)
         self._bundles = choose_bundles(columns.codes, columns)
         levels = level_table(columns, self._bundles, self._unseen)
         order = levels.columns
         self._pairs = (columns.scale + columns.scale.T)[np.ix_(order, order)]
-        self._layout = Layout(row_keys(columns.codes, levels), levels, self._pairs)
+        self._layout = Layout(row_keys(columns.codes, levels, columns.counted), levels, self._pairs)
         self._blocks = RowBlocks(self._layout.keys, self.n, self._threads)
         self.visited = len(self._layout.keys.partners)
+
+    def work(self, counted: NDArray) -> tuple[int, int]:
+        """``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
+        if counted.all():
+            return self.entries, self.visited
+        entries = _pairs_of_uncommon_levels(self.columns, self.columns.codes[counted])
+        keys = self._layout.keys
+        return entries, int(keys.partner_count[counted[keys.rows]].sum(dtype=np.int64))
 
     def product(self, rows: NDArray) -> NDArray:
         """``Z Z' rows``, for ``rows`` of shape ``(n, vectors)`` or ``(n,)``."""
@@ -158,9 +166,9 @@ class PairKernel:
             return out
 
 
-def _pairs_of_uncommon_levels(columns: PairColumns) -> int:
-    """Pairs of uncommon levels a row has, over the pairs kept, summed over rows."""
-    uncommon = columns.codes != columns.commonest
+def _pairs_of_uncommon_levels(columns: PairColumns, codes: NDArray) -> int:
+    """Pairs of uncommon levels a row of ``codes`` has, over the pairs kept, summed over rows."""
+    uncommon = codes != columns.commonest
     held = uncommon.sum(1, dtype=np.int64)
     left_out = np.argwhere(np.triu(columns.scale == 0, 1))
     pairs = int(held @ (held - 1)) // 2

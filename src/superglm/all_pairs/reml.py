@@ -206,7 +206,9 @@ def fit_pairs(
         if kernel.cells and (max_rounds or shrinkage is None or np.isfinite(shrinkage)):
             shrinkage = None if shrinkage is None or not np.isfinite(shrinkage) else shrinkage
             settings = {"tolerance": tolerance, "max_rounds": max_rounds}
-            if route == "direct" or (route == "auto" and direct_is_cheaper(kernel, named.size)):
+            if route == "auto":
+                route = "direct" if direct_is_cheaper(kernel, named.size, used) else "krylov"
+            if route == "direct":
                 with threads.dense(coordinates(kernel.columns)):
                     fit = solve_direct(data, kernel, lambdas, shrinkage, **settings)
             else:

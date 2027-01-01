@@ -82,11 +82,14 @@ class RowKeys:
         return pieces
 
 
-def row_keys(codes, table: LevelTable) -> RowKeys:
-    """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles."""
+def row_keys(codes, table: LevelTable, counted=slice(None)) -> RowKeys:
+    """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles.
+
+    The rows ``counted`` alone decide which combinations of levels become keys.
+    """
     joint = np.empty((len(codes), len(table.bundles) - 1), np.int32, order="F")
-    held = [_joint_codes(codes, table, b, joint[:, b]) for b in range(joint.shape[1])]
-    fewest = _fewest_rows(held, len(codes))
+    held = [_joint_codes(codes, table, b, joint[:, b], counted) for b in range(joint.shape[1])]
+    fewest = _fewest_rows(held)
     parts = [_bundle_keys(*held[b], fewest, table, b) for b in range(len(held))]
     keys = _starts([len(part.reach) for part in parts])
     joints = _starts([len(part.joint_sizes) for part in parts])
@@ -148,11 +151,11 @@ def renumbered(keys: RowKeys, old: LevelTable, new: LevelTable) -> RowKeys:
     )
 
 
-def _joint_codes(codes, table: LevelTable, b: int, joint) -> tuple[NDArray, NDArray]:
+def _joint_codes(codes, table: LevelTable, b: int, joint, counted) -> tuple[NDArray, NDArray]:
     """Number the combinations of bundle ``b``'s uncommon levels into ``joint``, one a row.
 
     Returns each combination's levels, a row of working numbers with -1 where the column is at
-    its commonest level, and how many rows have it.
+    its commonest level, and how many of the rows ``counted`` have it.
     """
     span = range(table.bundles[b], table.bundles[b + 1])
     levels = np.empty((len(codes), len(span)), np.int32, order="F")
@@ -163,7 +166,7 @@ def _joint_codes(codes, table: LevelTable, b: int, joint) -> tuple[NDArray, NDAr
         count = _join(joint, levels[:, i], table.first[c] - 1, size, count)
     example = np.empty(count, np.int64)
     example[joint[::-1]] = np.arange(len(joint))[::-1]
-    return levels[example], np.bincount(joint, minlength=count)
+    return levels[example], np.bincount(joint[counted], minlength=count)
 
 
 def _join(joint, levels, below: int, size: int, count: int) -> int:
@@ -187,8 +190,10 @@ def _join_by_lookup(joint, levels, below, size, number):
     return count
 
 
-def _fewest_rows(held, n: int) -> int:
+def _fewest_rows(held) -> int:
     """The number of rows from which a combination of levels earns a key: the cheapest predicted."""
+    held = [(members[counts > 0], counts[counts > 0]) for members, counts in held]
+    n = int(held[0][1].sum()) if held else 0
     sizes = [(members >= 0).sum(1) for members, _ in held]
     single = sum(members.max(0, initial=-1).size and len(np.unique(members)) for members, _ in held)
     best, choice = np.inf, n + 1
@@ -307,10 +312,12 @@ def choose_bundles(codes, columns: PairColumns) -> list[list[int]]:
     used = used[np.argsort(columns.levels[used], kind="stable")]
     if len(used) == 0:
         return []
-    step = max(len(codes) // SAMPLE_ROWS, 1)
-    sample = np.empty((-(-len(codes) // step), len(used)), np.int32, order="F")
+    counted = np.flatnonzero(columns.counted)
+    step = max(len(counted) // SAMPLE_ROWS, 1)
+    rows = counted[::step]
+    sample = np.empty((len(rows), len(used)), np.int32, order="F")
     for i, c in enumerate(used):
-        column = codes[::step, c]
+        column = codes[rows, c]
         sample[:, i] = np.where(column == columns.commonest[c], 0, column + 2)
     owner = _merge(sample, columns.levels[used] + 2, float(step), LOOKUP_SIZE)
     bundles = [used[owner == b].tolist() for b in np.unique(owner)]

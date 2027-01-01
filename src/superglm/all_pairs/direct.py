@@ -36,7 +36,7 @@ _EIGEN = 1.5e-10  # a coordinate cubed, for the eigenvectors
 _SOLVE = 2e-8  # a coordinate times the named coefficients squared, for the smoothing steps
 _ADD = 5e-9  # one addition to the pairs' Gram matrix
 _VECTORS = 200  # kernel products in one iterative fit: 80 to 600, more the stronger the pairs
-_ROW, _ENTRY = 6e-8, 1.5e-10  # a row and a partner entry, for each vector
+_ROW, _ENTRY = 6e-8, 1.5e-10  # a row and a partner entry it reads, for each vector
 _START = 0.08  # the iterative route's work that does not grow with the rows
 #: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
 _MOST_COORDINATES = 4000
@@ -48,25 +48,30 @@ def coordinates(columns) -> int:
     return int(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
 
 
-def direct_is_cheaper(kernel, named: int) -> bool:
-    """Whether the exact route is predicted to take less time beside ``named`` coefficients."""
+def direct_is_cheaper(kernel, named: int, counted: NDArray) -> bool:
+    """Whether the exact route is predicted to take less time beside ``named`` coefficients.
+
+    Only the rows that ``counted`` flags go into it: rows of no weight must not change the route,
+    as the routes' answers differ by the random probes.
+    """
     size = coordinates(kernel.columns)
     if size > _MOST_COORDINATES:
         return False
-    share = kernel.entries / kernel.n  # uncommon pairs a row, beside its constant and main marks
+    rows, (entries, visited) = int(np.count_nonzero(counted)), kernel.work(counted)
+    share = entries / rows  # uncommon pairs a row, beside its constant and main marks
     marks = 1.0 + np.sqrt(2.0 * share) + share
-    exact = _EIGEN * size**3 + _SOLVE * size * named**2 + _ADD * kernel.n * marks**2 / 2.0
-    return exact <= _START + _VECTORS * (_ROW * kernel.n + _ENTRY * kernel.entries)
+    exact = _EIGEN * size**3 + _SOLVE * size * named**2 + _ADD * rows * marks**2 / 2.0
+    return exact <= _START + _VECTORS * (_ROW * rows + _ENTRY * visited)
 
 
 @njit(cache=True, nogil=True)
-def _add_rows(codes, slots, slot_starts, mains, cells, widths, weights, values, gram, cross):
+def _add_rows(codes, used, slots, slot_starts, mains, cells, widths, weights, values, gram, cross):
     """Add every row's ``weight * f f'`` (upper triangle) and ``f values'`` to ``gram`` and ``cross``.
 
-    ``f`` marks the constant, the row's uncommon levels and the cells of its uncommon pairs.
-    ``gram`` is skipped when it is empty.
+    ``f`` marks the constant, the row's uncommon levels and the cells of its uncommon pairs, for
+    the columns ``used``. ``gram`` is skipped when it is empty.
     """
-    n, columns = codes.shape
+    n, columns = len(codes), len(used)
     at = np.empty(columns, np.int64)
     slot = np.empty(columns, np.int64)
     marks = np.empty(1 + columns + columns * (columns - 1) // 2, np.int64)
@@ -75,7 +80,7 @@ def _add_rows(codes, slots, slot_starts, mains, cells, widths, weights, values, 
             continue
         found = 0
         for c in range(columns):
-            s = slots[slot_starts[c] + codes[i, c] + 1]
+            s = slots[slot_starts[c] + codes[i, used[c]] + 1]
             if s >= 0:
                 at[found], slot[found] = c, s
                 found += 1
@@ -104,23 +109,26 @@ def _add_rows(codes, slots, slot_starts, mains, cells, widths, weights, values, 
 class PairContrasts:
     """Orthonormal coordinates for every pair's centred cells.
 
-    ``tables[c]`` holds a column's coordinates by level, with a last row of zeros that code -1
+    ``used`` are the columns of some pair; every other list goes by their places in it, ``pairs``
+    too. ``tables[c]`` holds a column's coordinates by level, with a last row of zeros that code -1
     (an unseen level) reaches.
     """
 
     def __init__(self, columns):
-        self.columns = columns
-        codes, levels = np.asarray(columns.codes), np.asarray(columns.levels)
-        self.pairs = [(a, b) for a, b in np.argwhere(np.asarray(columns.scale) > 0.0) if a < b]
+        self.codes, scale = np.asarray(columns.codes), np.asarray(columns.scale)
+        self.used = np.flatnonzero((scale > 0.0).any(axis=0) | (scale > 0.0).any(axis=1))
+        levels = np.asarray(columns.levels)[self.used]
+        self._scale = np.triu(scale[np.ix_(self.used, self.used)], 1)
+        self.pairs = [(int(a), int(b)) for a, b in np.argwhere(self._scale > 0.0)]
         self.tables, self.moved, slots = [], [], []
-        for c, count in enumerate(levels):
+        for c, count in zip(self.used, levels, strict=True):
             common = int(columns.commonest[c])
             shares = columns.shares[columns.offsets[c] : columns.offsets[c + 1]]
             rest = np.delete(np.arange(count), common)
             centred = np.vstack([np.eye(count) - shares, np.zeros(count)])[:, rest]
             root = np.linalg.cholesky(np.eye(len(rest)) + 1.0)
             table = centred @ root
-            moved = np.append(rest, count) if np.any(codes[:, c] < 0) else rest
+            moved = np.append(rest, count) if np.any(self.codes[:, c] < 0) else rest
             self.tables.append(table)
             self.moved.append((table[common], table[moved] - table[common]))
             slot = np.full(count + 1, -1)  # entry 0 is code -1
@@ -147,7 +155,7 @@ class PairContrasts:
         """Count the rows; returns the raw cross-products with ``weights * values``."""
         cross = np.zeros((self.raw, values.shape[1]))
         _add_rows(
-            self.columns.codes, self._slots, self._slot_starts, self.mains, self.cells,
+            self.codes, self.used, self._slots, self._slot_starts, self.mains, self.cells,
             self.widths, weights, weights[:, None] * values, gram, cross,
         )  # fmt: skip
         return cross
@@ -164,20 +172,19 @@ class PairContrasts:
             plain = step_a.T @ main_a + base_a[:, None] * raw[0]
             block = np.einsum("ibm,bj->ijm", over_b, step_b, optimize=True)
             block += plain[:, None] * base_b[:, None]
-            block *= np.sqrt(self.columns.scale[a, b])
+            block *= np.sqrt(self._scale[a, b])
             stop = start + block.shape[0] * block.shape[1]
             out[start:stop] = block.reshape(stop - start, raw.shape[1])
         return out
 
     def fitted(self, coordinates: NDArray) -> NDArray:
         """``Z u`` on the training rows, for ``u`` in the orthonormal coordinates."""
-        codes = self.columns.codes
-        out = np.zeros(len(codes))
+        out = np.zeros(len(self.codes))
         for (a, b), start in zip(self.pairs, self.starts, strict=False):
             shape = self._size(a), self._size(b)
             inner = coordinates[start : start + shape[0] * shape[1]].reshape(shape)
-            table = np.sqrt(self.columns.scale[a, b]) * self.tables[a] @ inner @ self.tables[b].T
-            out += table[codes[:, a], codes[:, b]]
+            table = np.sqrt(self._scale[a, b]) * self.tables[a] @ inner @ self.tables[b].T
+            out += table[self.codes[:, self.used[a]], self.codes[:, self.used[b]]]
         return out
 
 
@@ -233,7 +240,7 @@ class DirectProfile:
         # C = Z'WZ - Z'WX A^-1 X'WZ. When the named terms span the pairs, only rounding is left.
         whole = float(direct.values.sum())
         left = whole - float(np.sum(self.fixed.half(direct.named) ** 2))
-        flat = left <= max(len(direct.contrasts.columns.codes), 1) * np.finfo(float).eps * whole
+        flat = left <= max(len(direct.contrasts.codes), 1) * np.finfo(float).eps * whole
         self.largest = 0.0 if flat else float(direct.values.max(initial=0.0))
 
     def _solve(self, shrinkage: float) -> _Solve:
