@@ -351,8 +351,8 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
     """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
 
     Both ``group_edf`` and ``slope_edf`` read only the free design, omitting any REML level-hold
-    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, or
-    a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
+    counts. Returns ``None`` when the design matrix was released or a block-solved fit exceeds
+    ``_WIDEST_EXPANDED`` columns.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
     if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
@@ -363,8 +363,6 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
         edf, total, rounding = record.feature_edf, record.slope_edf, record.edf_rounding
     else:
         _, groups, *_, influence, _ = _legacy_active_state(model, solver, W)
-        if influence is None:
-            return None
         edf, _, total, rounding = influence(sharp=True)
     return {group.name: float(np.sum(edf[group.sl])) for group in groups}, total, rounding
 
