@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import tracemalloc
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,6 +19,7 @@ from scipy import optimize, special
 
 import superglm as sg
 from superglm.distributional import model as model_module
+from superglm.distributional.layout import StackedLayout
 from superglm.distributional.posterior import link_standard_errors
 from superglm.distributional.smoothing import derivatives, held, loop, newton
 from superglm.distributional.smoothing.held import HeldPace, HeldStep, slopes_left
@@ -959,6 +961,7 @@ def test_a_slope_saved_as_nan_reads_as_zero():
     layout = SimpleNamespace(
         held=(1,), held_slopes=(np.nan,), held_bend=None, informed=None, n_coefficients=2
     )
+    layout.tilt_slopes = partial(StackedLayout.tilt_slopes, layout)
     known = {"score_data": np.ones(2), "score_penalized": np.ones(2), "penalty": np.zeros((2, 2))}
     geometry = SimpleNamespace(data_curvature=np.eye(2), formation=None, **known)
     found = _holding(SimpleNamespace(layout=layout), geometry, np.zeros(2))
