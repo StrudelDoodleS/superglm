@@ -278,12 +278,6 @@ def test_default_prediction_cdf_quantile_and_information_in_every_form():
     assert np.allclose(real_line.cdf(t, theta_location), p, rtol=0, atol=1e-12)
 
 
-_SMALL_LAWS = (
-    tp.real_line_variance,
-    lambda scale, skew: tp.log_normal_variance(np.ones(1), scale, skew),
-)
-
-
 @pytest.mark.parametrize("parametrisation", ["line", "location", "mean"])
 def test_variance_is_that_of_the_law(parametrisation):
     """NEON: Against the first two moments by quadrature over the density. Without a stated variance,
@@ -299,8 +293,9 @@ def test_variance_is_that_of_the_law(parametrisation):
         theta = np.array([[first if parametrisation == "mean" else mu, sigma, eps]])
         assert family.variance(theta)[0] == pytest.approx(second - first**2, rel=1e-9)
     for scale in 1e-8, 0.99e-4, 1.01e-4:  # exp(T) is then T but for a relative O(scale).
-        line, small = (law(np.array([scale]), np.array([0.2])) for law in _SMALL_LAWS)
-        assert small[0] == pytest.approx(line[0], rel=10 * scale + 1e-7)
+        small = tp.log_normal_variance(np.ones(1), np.array([scale]), np.array([0.2]))
+        near = scale**2 * tp.standard_variance(0.2)
+        assert small[0] / near == pytest.approx(1.0, rel=10 * scale + 1e-7)
 
 
 @pytest.mark.parametrize("family", [TwoPieceNormalLSS(), TwoPieceLogNormalLSS()])
