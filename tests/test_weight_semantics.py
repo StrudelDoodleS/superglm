@@ -1244,8 +1244,12 @@ class TestTheBinomialPriorFormIsNotNormalised:
             ).fit(frame, y, sample_weight=rng.integers(1, 4, len(frame)).astype(float))
         assert [c for c in caught if issubclass(c.category, PriorWeightLatticeWarning)] == []
 
+    @pytest.mark.pins_behaviour
     def test_the_residual_stays_contract_invariant_so_the_pit_stays_uniform(self):
         """The residual cannot invert a likelihood that is not normalised.
+
+        NEON: Pins that a fractional prior weight keeps the residual of one trial. A
+        whole weight is a number of trials and reads its own law (``test_binomial_trials.py``).
 
         A randomized quantile residual is a probability-integral transform, so
         it is only valid if the masses it splits sum to one. The prior form's
@@ -1704,8 +1708,12 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         deleted = fitted(frame.loc[carried].reset_index(drop=True), y[carried], weights[carried])
         assert with_zeros == pytest.approx(deleted, rel=1e-12)
 
+    @pytest.mark.pins_behaviour
     def test_the_warning_counts_only_the_carried_rows(self):
-        """When it does fire, zero rows must not inflate the figure."""
+        """When it does fire, zero rows must not inflate the figure.
+
+        NEON: Pins that count at a fractional weight; a whole one no longer warns.
+        """
         import warnings as warnings_module
 
         from superglm import PriorWeightLatticeWarning

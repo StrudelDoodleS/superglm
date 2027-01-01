@@ -130,7 +130,7 @@ def test_checks_pass_the_binomial_law_and_see_twice_its_variance(extra, fits):
     rng = np.random.default_rng(80)
     X, _, trials = _table(seed=8, n=1200)
     p = 0.3 + 0.1 * np.sin(0.6 * X["x"].to_numpy())
-    if extra:  # a beta-binomial of variance 2 n p (1 - p)
+    if extra:  # NEON: a beta-binomial of variance 2 n p (1 - p)
         size = np.maximum(trials - 2.0, 1e-3)
         p = rng.beta(p * size, (1.0 - p) * size)
     share = rng.binomial(trials.astype(int), p) / trials
@@ -226,7 +226,7 @@ def test_a_share_past_the_solvers_clip_keeps_its_binomial_constant():
     yes = np.array([1.0, 3.0, 8.0])
     model = sg.SuperGLM(family="binomial", features={}).fit(X, yes / trials, sample_weight=trials)
     found = model.metrics(X.copy(), yes / trials, sample_weight=trials)
-    at = float(np.mean(yes))  # a binomial this rare is Poisson to ten digits
+    at = float(np.mean(yes))  # NEON: a binomial this rare is Poisson to ten digits
     want = float(np.sum(stats.poisson.logpmf(yes, at)))
     assert found.log_likelihood == pytest.approx(want, rel=1e-6)
     exact = 2.0 * float(np.sum(yes * np.log(yes / at) - yes + at))
