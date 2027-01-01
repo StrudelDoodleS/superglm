@@ -480,8 +480,7 @@ _SECOND_START = 10.0
 class _FailedStartError(Exception):
     """NEON: A coefficient fit made before the first accepted round did not converge.
 
-    Its arguments are the search's ``SearchWork`` and whether the start fit itself failed, which
-    leaves the search nowhere to go.
+    Its arguments are the coefficient fits of the search that was left.
     """
 
 
@@ -513,10 +512,10 @@ def fit_distributional_efs(
 
     NEON: The fallback start can also leave so little smoothing that a scale or shape runs off on
     rows a level fits by itself, where coefficient fits fail (Wood, Pya and Säfken 2016, sec.
-    3.1, outer step 1, asks for starts away from a term's largest degrees of freedom). Where its
-    start or first round has such a failed fit, the first search starts again from
-    ``_SECOND_START``, and is run from the fallback only if that one does not converge. A start
-    fit that failed ends the first search, so there a converged second one is the answer.
+    3.1, outer step 1, asks for starts away from a term's largest degrees of freedom). Where a fit
+    of its first round fails, or its start fit and there is no second search, the first search
+    starts again from ``_SECOND_START``; only if that one does not converge is it run from the
+    fallback to its end.
     """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
@@ -527,16 +526,22 @@ def fit_distributional_efs(
 
     only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
 
-    def searched(
-        bounded_as_complete: bool, config: DistributionalEFSConfig = outer_config, leave=False
-    ) -> DistributionalEFSResult:
+    two = has_second_start(family, layout, likelihood_plan, lambdas, outer_config)
+    # NEON: The start is the family's own fallback strength, not one scaled by its information.
+    weak = (
+        not (lambdas or outer_config.initial_lambda is not None or not _estimated(layout))
+        and getattr(family, "starting_lambda", 0.1) < _SECOND_START
+        and expected_information_provider(family, likelihood_plan) is None
+    )
+
+    def searched(bounded_as_complete: bool, start=None, leave=False) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
             layout,
             y,
             likelihood_plan,
             inner_config,
-            config,
+            outer_config if start is None else replace(outer_config, initial_lambda=start),
             chunk_size,
             phase_recorder,
         )
@@ -545,36 +550,26 @@ def fit_distributional_efs(
             started = only_scales and search.start_from_the_likelihood(lambdas, initial)
         if not started:
             search.fit_start(lambdas, initial, bounded_as_complete)
+        if leave and not (two or search.state.fit.converged):
+            raise _FailedStartError(*search.coefficient_fits)
         return search.run()
 
-    # NEON: The start is the family's own fallback strength, not one scaled by its information.
-    fallback = (
-        not (lambdas or outer_config.initial_lambda is not None)
-        and getattr(family, "starting_lambda", 0.1) < _SECOND_START
-        and expected_information_provider(family, likelihood_plan) is None
-    )
-    first, second, ended = None, None, False
     left: list[SearchWork] = []
     try:
-        first = searched(False, leave=fallback and bool(_estimated(layout)))
+        first = searched(False, leave=weak)
     except _FailedStartError as failed:
-        work, ended = failed.args
-        left.append(work)
-    if has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
-        second = searched(True)
-    if first is None and not (ended and second and second.converged):
-        first = searched(False, replace(outer_config, initial_lambda=_SECOND_START))
+        left.append(SearchWork(0, len(failed.args), sum(fit.iterations for fit in failed.args)))
+        first = searched(False, _SECOND_START)
         if not first.converged:
             left.append(SearchWork.of(first))
             first = searched(False)
-    if first is None or (
-        second
-        and second.converged
-        and not (first.converged and second.objective >= first.objective - _SAME_OBJECTIVE)
-    ):
-        first, second = second, first
-    assert first is not None  # NEON: A search was left only for another.
-    left += [SearchWork.of(second)] if second else []
+    if two:
+        second = searched(True)
+        if second.converged and not (
+            first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
+        ):
+            first, second = second, first
+        left.append(SearchWork.of(second))
     return replace(first, set_aside=SearchWork(*map(sum, zip(*left)))) if left else first
 
 
@@ -703,12 +698,6 @@ class _SmoothingSearch:
         self.settled = False
         self.leaves_failed_start = False
 
-    def _judge_start(self, converged: bool, ended: bool = False) -> None:
-        """NEON: Leave a start whose coefficient fit failed before a round was accepted, if asked to."""
-        if self.leaves_failed_start and not converged and not self.history:
-            inner = sum(fit.iterations for fit in self.coefficient_fits)
-            raise _FailedStartError(SearchWork(0, len(self.coefficient_fits), inner), ended)
-
     def start_from_the_likelihood(
         self, lambdas: Mapping[str, float] | None, initial: NDArray | None
     ) -> bool:
@@ -779,9 +768,8 @@ class _SmoothingSearch:
             initial_penalty = self.layout.penalty_matrix(current_lambdas, self.reuse_session.levels)
         self.initial_lambdas = dict(current_lambdas)
         self.coefficient_fits, self.entry = [], None
-        self.history: list[DistributionalEFSIteration] = []
         initial_fit = self._first_fit(initial_penalty, initial, free)
-        self._judge_start(initial_fit.converged, ended=True)
+        self.history: list[DistributionalEFSIteration] = []
         terminal_fit_index = len(self.coefficient_fits) - 1
         current_fit = initial_fit
         current_face: PenaltyFace | None = None
@@ -2338,8 +2326,9 @@ class _SmoothingSearch:
         round_.fit_indices.append(fit_index)
         round_.tolerances.append(tolerance)
         round_.any_converged_trial = round_.any_converged_trial or stationary
-        self._judge_start(stationary)
         if not stationary:
+            if self.leaves_failed_start and not self.history:
+                raise _FailedStartError(*self.coefficient_fits)
             return None
         objective = self._objective_of(fit, lambdas)
         if objective is None:

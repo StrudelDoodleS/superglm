@@ -1065,10 +1065,10 @@ def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
     assert [handed(steps + 4, 4), handed(steps + 4, steps)] == [False, True]
 
 
-@pytest.mark.parametrize("stronger", ["converges", "fails"])
-def test_a_start_with_a_failed_fit_is_left_for_a_stronger_one(monkeypatch, stronger):
-    """NEON: A first trial fit that does not converge sends the search to ``_SECOND_START``; where
-    that search fails too, the family's own start is searched to its end.
+@pytest.mark.parametrize("fails", ["first trial", "start fit", "first trial and stronger search"])
+def test_a_start_with_a_failed_fit_is_left_for_a_stronger_one(monkeypatch, fails):
+    """NEON: A start fit or first trial fit that does not converge sends the search to
+    ``_SECOND_START``; where that search fails too, the family's own start is searched to its end.
     """
     frame, y = _thin_levels()
     fit = lambda **start: (  # noqa: E731
@@ -1076,25 +1076,32 @@ def test_a_start_with_a_failed_fit_is_left_for_a_stronger_one(monkeypatch, stron
         .fit_reml(frame, y, **start)
         ._require_fitted()
     )
-    start = {"initial_lambda": 10.0} if stronger == "converges" else {}
-    expected = fit(**start)
+    both = fails.endswith("search")
+    expected = fit(**({} if both else {"initial_lambda": 10.0}))
     search, failed = loop._SmoothingSearch, []
-    trial, run = search._trial_fit, search.run
+    trial, first, run = search._trial_fit, search._first_fit, search.run
 
-    def fails_once(self, lambdas, shift):
+    def trial_fails_once(self, lambdas, shift):
         found, tolerance, stationary = trial(self, lambdas, shift)
         failed.append(stationary)
         return found, tolerance, stationary and len(failed) > 1
+
+    def start_fails_once(self, *start):
+        failed.append(True)
+        return dataclasses.replace(first(self, *start), converged=len(failed) > 1)
 
     def ends(self):
         result = run(self)
         again = self.outer_config.initial_lambda == 10.0
         return dataclasses.replace(result, converged=result.converged and not again)
 
-    monkeypatch.setattr(search, "_trial_fit", fails_once)
-    if stronger == "fails":
+    if fails == "start fit":
+        monkeypatch.setattr(search, "_first_fit", start_fails_once)
+    else:
+        monkeypatch.setattr(search, "_trial_fit", trial_fails_once)
+    if both:
         monkeypatch.setattr(search, "run", ends)
     model = fit()
     assert failed[0]
-    assert model.smoothing.set_aside.coefficient_fits >= 2
+    assert model.smoothing.set_aside.coefficient_fits >= 1
     np.testing.assert_array_equal(model.result.coefficients, expected.result.coefficients)
