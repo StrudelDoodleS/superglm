@@ -18,6 +18,7 @@ splittable pseudorandom number generators*, OOPSLA 2014).
 from __future__ import annotations
 
 import numpy as np
+import numpy.random
 from numba import njit
 
 from superglm.all_pairs.block_ops import (

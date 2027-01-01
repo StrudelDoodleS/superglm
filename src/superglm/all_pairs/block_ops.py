@@ -15,6 +15,7 @@ same on every processor.
 from __future__ import annotations
 
 import numpy as np
+import numpy.random
 from llvmlite import ir
 from numba import types
 from numba.extending import intrinsic, register_jitable

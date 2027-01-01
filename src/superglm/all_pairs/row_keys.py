@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import numpy as np
+import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 

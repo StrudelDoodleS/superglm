@@ -8,6 +8,7 @@ vectors at a time (``block_ops``).
 from __future__ import annotations
 
 import numpy as np
+import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 
