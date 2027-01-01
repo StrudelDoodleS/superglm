@@ -222,7 +222,25 @@ model.plot("value:year", X=df, sample_weight=exposure)
 
 `engine="matplotlib"` is the chart/export path. `engine="plotly"` is the multi-term main-effect explorer path and requires at least two main effects (or `terms=None`).
 
-Options: `ci` (`"pointwise"`, `"simultaneous"`, `"both"`, `None`, `False`), `show_knots`, `show_density`, `title`, `subtitle`, `engine`.
+Options: `ci` (`"pointwise"`, `"simultaneous"`, `"both"`, `None`, `False`), `scale`, `show_knots`, `show_density`, `title`, `subtitle`, `engine`.
+
+NEON: **A factor or an amount added.** `plot()` draws what a term does on the model's link, and the axis says which:
+
+| Link | Drawn | Axis | No effect |
+|---|---|---|---|
+| log, floored log | the factor `exp(effect)` | `Relativity` | 1 |
+| logit | the odds ratio `exp(effect)` | `Relativity` | 1 |
+| identity | the amount added to the mean | `Added amount` | 0 |
+| any other, such as probit or square root | the amount added to the linear predictor | `Added amount (probit link)` | 0 |
+
+NEON: In a Gaussian model where level B is 2.0 above the base, the plot shows B at 2.0. `scale=` overrides the default on every link: `scale="response"` draws `exp(effect)`, and `scale="link"` draws the effect itself.
+
+```python
+# NEON: a Gaussian model of log(y): an effect is a factor on y
+model.plot("x", scale="response")
+```
+
+NEON: `relativities()` and `term_inference()` keep the same columns on every link. Where a term adds, read `log_relativity`, which is the amount, and not `relativity`, which is `exp` of it.
 
 For terms that opt in to blank values, both `matplotlib` and `plotly` (in `SuperGLM` and `SuperLSS`) draw a numeric term's blank level past the upper end of the axis behind a dotted divider, and draw a factor's or ordered term's `(missing)` with its other levels. The vertical axis expands to include the marker and its interval while the curve keeps at least half the height (or expands freely beside a flat curve), clipping wider intervals and placing out-of-range values at the axis edge with their value in the legend. On a `Numeric` slope, `SuperGLM` reports the blank's whole factor in the legend (`against a value of 0`), while `SuperLSS` draws both the line and the blank marker against the column's median; where another term holds the level, the legend names it. Model-comparison plots include `(missing)` on factors and ordered terms and draw numeric curves over non-blank values alone (see [Rate policies with a blank value](rate-blank-values.md)).
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
@@ -53,6 +53,7 @@ from superglm.plotting.group_display import (
     project_grouped_term_for_display,
 )
 from superglm.plotting.offset_panel import LockedPanel
+from superglm.plotting.shown import FACTOR, Shown, shown_term
 
 _LINE_COLOR = _PLOTLY_LINE_COLOR
 _PW_FILL = _PLOTLY_PW_FILL
@@ -172,6 +173,7 @@ def plot_main_effects_plotly(
     title: str | None = None,
     subtitle: str | None = None,
     style: dict[str, Any] | None = None,
+    shown: Shown = FACTOR,
 ):
     """Build a Plotly main-effect explorer with a term dropdown and scale toggle.
 
@@ -213,6 +215,10 @@ def plot_main_effects_plotly(
         Plotly trace-style overrides such as ``line_color``, ``bar_color``,
         ``density_fill_color``, ``density_edge_color``, ``error_bar_color``,
         ``text_color``, and ``text_outline_color``.
+    shown : Shown
+        NEON: Which numbers the first view draws and what they are called; the factor
+        by default. Where it draws the amount added, that is the only view, and the
+        figure has no scale toggle.
 
     Returns
     -------
@@ -286,12 +292,15 @@ def plot_main_effects_plotly(
                 style_cfg=style_cfg,
                 categorical_display=categorical_display,
                 grouped_level_display=grouped_level_display,
+                shown=shown,
             )
         )
+    if not shown.multiplies:  # NEON: the amounts are bounded, so the axis fits itself to them
+        x_configs = [replace(cfg, resp_y_range=None) for cfg in x_configs]
 
-    # Reference line — 1.0 (response) or 0.0 (link), moved by toggle
+    # NEON: Reference line — no effect on the first view, or 0.0 (link), moved by toggle
     fig.add_hline(
-        y=1.0,
+        y=shown.no_effect,
         line_dash="dash",
         line_color="rgba(100,100,100,0.6)",
         line_width=1.0,
@@ -409,7 +418,7 @@ def plot_main_effects_plotly(
         link_restyle["error_y.arrayminus"] = link_err_minus
 
     response_relayout: dict[str, Any] = {
-        "yaxis.title.text": "Relativity",
+        "yaxis.title.text": shown.name,
         # Do NOT set yaxis.autorange here — the per-term dropdown controls
         # the y-range explicitly to avoid error bars distorting the scale.
     }
@@ -426,8 +435,8 @@ def plot_main_effects_plotly(
         link_relayout["yaxis.type"] = "linear"
     # Move reference hline between scales
     if fig.layout.shapes:
-        response_relayout["shapes[0].y0"] = 1.0
-        response_relayout["shapes[0].y1"] = 1.0
+        response_relayout["shapes[0].y0"] = shown.no_effect
+        response_relayout["shapes[0].y1"] = shown.no_effect
         link_relayout["shapes[0].y0"] = 0.0
         link_relayout["shapes[0].y1"] = 0.0
 
@@ -436,7 +445,8 @@ def plot_main_effects_plotly(
     if subtitle is not None:
         helper_subtitle = subtitle
     elif len(terms) > 1:
-        helper_subtitle = "Use the dropdown to switch terms and the buttons to toggle scale."
+        helper_subtitle = "Use the dropdown to switch terms"
+        helper_subtitle += " and the buttons to toggle scale." if shown.multiplies else "."
     else:
         helper_subtitle = "Use the buttons above to toggle between response and link scale."
 
@@ -473,7 +483,7 @@ def plot_main_effects_plotly(
         )
 
     _apply_axis_config(fig, x_configs[initial_term], needs_lower_panel)
-    fig.update_yaxes(title_text="Relativity", row=1, col=1)
+    fig.update_yaxes(title_text=shown.name, row=1, col=1)
     if any_log:
         fig.update_yaxes(type=x_configs[initial_term].resp_y_type, row=1, col=1)
     if x_configs[initial_term].resp_y_range is not None:
@@ -546,8 +556,9 @@ def plot_main_effects_plotly(
                 needs_lower_panel=needs_lower_panel,
                 title=_compose_title(base_title, helper_subtitle, term_name=ti.name),
             )
-            relayout["yaxis.title.text"] = "Relativity"
-            relayout["updatemenus[0].active"] = 0
+            relayout["yaxis.title.text"] = shown.name
+            if shown.multiplies:
+                relayout["updatemenus[0].active"] = 0
             if any_log:
                 resp_y_type = x_configs[term_idx].resp_y_type
                 relayout["yaxis.type"] = resp_y_type
@@ -556,8 +567,8 @@ def plot_main_effects_plotly(
                     "yaxis.type": resp_y_type,
                 }
             if fig.layout.shapes:
-                relayout["shapes[0].y0"] = 1.0
-                relayout["shapes[0].y1"] = 1.0
+                relayout["shapes[0].y0"] = shown.no_effect
+                relayout["shapes[0].y1"] = shown.no_effect
             buttons.append(
                 dict(
                     label=ti.name,
@@ -582,7 +593,6 @@ def plot_main_effects_plotly(
             )
         )
 
-    fig.update_layout(updatemenus=updatemenus)
     annotations = [
         dict(
             text="Scale",
@@ -610,7 +620,9 @@ def plot_main_effects_plotly(
                 font=dict(size=11, color=_PLOTLY_TEXT),
             )
         )
-    fig.update_layout(annotations=annotations)
+    if not shown.multiplies:  # NEON: one view, so no scale toggle and no title for it
+        updatemenus, annotations = updatemenus[1:], annotations[1:]
+    fig.update_layout(updatemenus=updatemenus, annotations=annotations)
 
     # ── Apply initial scale if link ───────────────────────────
     if scale == "link":
@@ -659,6 +671,7 @@ def _add_term_traces(
     style_cfg: dict[str, Any],
     categorical_display: str,
     grouped_level_display: str,
+    shown: Shown,
 ) -> _XAxisConfig:
     """Append all traces for one term (response Y) and collect link variants."""
 
@@ -680,6 +693,7 @@ def _add_term_traces(
         # linear interpolation of the knot limits, and the density strip
         # needs a dense grid rather than the knot vector.
         ti = piecewise_display_term(ti)
+    ti = shown_term(ti, shown)
 
     if ti.kind in ("spline", "polynomial", "piecewise"):
         _add_continuous_term_traces(
@@ -691,6 +705,7 @@ def _add_term_traces(
             interval=interval,
             ci_style=ci_style,
             style_cfg=style_cfg,
+            shown=shown,
         )
         if show_knots or show_bases:
             _add_spline_diagnostic_traces(
@@ -702,6 +717,7 @@ def _add_term_traces(
                 link_variants,
                 show_knots=show_knots,
                 show_bases=show_bases,
+                shown=shown,
             )
         if needs_lower_panel:
             _add_continuous_density_trace(
@@ -715,12 +731,17 @@ def _add_term_traces(
                 density_visible=density_visible,
                 style_cfg=style_cfg,
             )
-        resp_vals = np.asarray(ti.relativity)
-        pad = (resp_vals.max() - resp_vals.min()) * 0.15
-        resp_y_range = [max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad]
+        resp_y_range = _first_view_range(np.asarray(ti.relativity), shown)
         if ti.missing is not None:
             resp_y_range = _add_blank_trace(
-                fig, ti, term_idx, entries, link_variants, resp_y_range, style_cfg=style_cfg
+                fig,
+                ti,
+                term_idx,
+                entries,
+                link_variants,
+                resp_y_range,
+                style_cfg=style_cfg,
+                shown=shown,
             )
         _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
         return _XAxisConfig(
@@ -733,7 +754,9 @@ def _add_term_traces(
         )
 
     if ti.kind == "numeric":
-        _add_numeric_term_trace(fig, ti, term_idx, entries, link_variants, style_cfg=style_cfg)
+        _add_numeric_term_trace(
+            fig, ti, term_idx, entries, link_variants, style_cfg=style_cfg, shown=shown
+        )
         if needs_lower_panel:
             _add_numeric_density_trace(
                 fig,
@@ -746,30 +769,27 @@ def _add_term_traces(
                 density_visible=density_visible,
                 style_cfg=style_cfg,
             )
-        resp_vals = np.asarray(ti.relativity)
         if ti.missing is not None:  # Whole factor against 0: show in legend, not per-unit axis.
             value = ti.missing.relativity
             name = blank_name(ti.name, ti.missing, value, "against a value of 0")
             _add_legend_entry(fig, name, term_idx, entries, link_variants)
-        pad = (resp_vals.max() - resp_vals.min()) * 0.15 or 0.1
         return _XAxisConfig(
             top_x_title="Effect",
             top_x_type="category",
             bottom_x_title=ti.name,
             bottom_y_title=density_y_title,
             bottom_x_type="linear",
-            resp_y_range=[max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad],
+            resp_y_range=_first_view_range(np.asarray(ti.relativity), shown, flat=0.1),
         )
 
     display = project_grouped_term_for_display(model, ti, grouped_level_display)
-    ti = display.term
+    ti = shown_term(display.term, shown)
 
     # Compute y-axis range from relativity values (markers/curve, not CIs)
     resp_vals = np.asarray(ti.relativity)
     if ti.smooth_curve is not None:
         resp_vals = np.concatenate([resp_vals, np.asarray(ti.smooth_curve.relativity)])
-    pad = (resp_vals.max() - resp_vals.min()) * 0.15
-    resp_y_range = [max(0, float(resp_vals.min()) - pad), float(resp_vals.max()) + pad]
+    resp_y_range = _first_view_range(resp_vals, shown)
 
     # categorical — density bars added BEFORE term traces for z-order (behind)
     _add_categorical_density_trace(
@@ -793,6 +813,7 @@ def _add_term_traces(
         link_variants,
         style_cfg=style_cfg,
         categorical_display=categorical_display,
+        shown=shown,
     )
     if ti.missing is not None and ti.missing.held_by is not None:
         # Categorical blanks plot with the other levels; add a legend entry naming the holder.
@@ -809,6 +830,7 @@ def _add_term_traces(
             link_variants,
             show_knots=show_knots,
             show_bases=False,  # basis contributions not shown for categoricals
+            shown=shown,
         )
     _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
     if ti.smooth_curve is not None and ti.smooth_curve.level_x is not None:
@@ -844,6 +866,14 @@ def _add_term_traces(
     )
 
 
+def _first_view_range(values: NDArray, shown: Shown, flat: float = 0.0) -> list[float]:
+    """NEON: The first view's y-axis: ``values`` with a 15% margin (``flat`` where they are all
+    one), which for a factor stops at 0."""
+    low, high = float(values.min()), float(values.max())
+    pad = (high - low) * 0.15 or flat
+    return [max(0, low - pad) if shown.multiplies else low - pad, high + pad]
+
+
 def _add_legend_entry(
     fig, name: str, term_idx: int, entries: list[_TraceEntry], link_variants: list[_LinkVariant]
 ) -> None:
@@ -864,6 +894,7 @@ def _add_blank_trace(
     y_range: list[float],
     *,
     style_cfg: dict[str, Any],
+    shown: Shown,
 ) -> list[float]:
     """Add a numeric term's blank-row trace on both scales and return the extended response y-range.
 
@@ -886,7 +917,7 @@ def _add_blank_trace(
         return mark, _LinkVariant([mark.at], hovertemplate=text, **whiskers)
 
     ends = level.ci_lower, level.ci_upper
-    mark, response = on("Relativity", ti.relativity, level.relativity, *ends)
+    mark, response = on(shown.name, ti.relativity, level.relativity, *ends)
     ends = link_interval(level, ti.alpha)
     _, variant = on("η", np.concatenate(drawn).astype(float), level.log_relativity, *ends)
     fig.add_trace(
@@ -913,7 +944,8 @@ def _add_blank_trace(
     )
     entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
     link_variants.append(variant)
-    return [max(0.0, min(y_range[0], mark.axis[0])), max(y_range[1], mark.axis[1])]
+    low, high = min(y_range[0], mark.axis[0]), max(y_range[1], mark.axis[1])
+    return [max(0.0, low) if shown.multiplies else low, high]
 
 
 def _add_change_point_traces(
@@ -1046,6 +1078,7 @@ def _add_continuous_term_traces(
     interval,
     ci_style: str = "band",
     style_cfg: dict[str, Any],
+    shown: Shown,
 ):
     """Add fitted effect + CI bands.  Traces use response Y; link variants stored."""
     import plotly.graph_objects as go
@@ -1195,10 +1228,10 @@ def _add_continuous_term_traces(
             x=x,
             y=y_resp,
             mode="lines",
-            name="Relativity",
+            name=shown.name,
             line=dict(color=style_cfg["line_color"], width=style_cfg["line_width"]),
             legendgroup=f"{ti.name}:line",
-            hovertemplate=f"{ti.name}: %{{x:.3f}}<br>Relativity: %{{y:.4f}}<extra></extra>",
+            hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
         ),
         row=1,
         col=1,
@@ -1223,6 +1256,7 @@ def _add_numeric_term_trace(
     link_variants: list[_LinkVariant],
     *,
     style_cfg: dict[str, Any],
+    shown: Shown,
 ):
     """Add a single-bar numeric slope summary with both-scale error bars."""
     import plotly.graph_objects as go
@@ -1259,13 +1293,13 @@ def _add_numeric_term_trace(
         go.Bar(
             x=["per unit"],
             y=[resp_val],
-            name="Relativity",
+            name=shown.name,
             marker_color=style_cfg["bar_color"],
             error_y=resp_error_y,
             legendgroup=f"{ti.name}:line",
             hovertemplate=_numeric_hovertemplate(
                 ti.name,
-                "Relativity",
+                shown.name,
                 ci_low=ci_lo_resp if ti.ci_lower is not None and ti.ci_upper is not None else None,
                 ci_high=ci_hi_resp if ti.ci_lower is not None and ti.ci_upper is not None else None,
                 alpha=ti.alpha,
@@ -1303,6 +1337,7 @@ def _add_categorical_term_trace(
     *,
     style_cfg: dict[str, Any],
     categorical_display: str,
+    shown: Shown,
 ):
     """Add categorical or ordered-categorical effect traces.
 
@@ -1341,8 +1376,8 @@ def _add_categorical_term_trace(
         # Cap at 5x the max relativity or 1/5 the min, whichever is wider.
         y_max = float(resp_y.max())
         y_min = float(resp_y.min())
-        ci_cap_hi = max(y_max * 5.0, 10.0)
-        ci_cap_lo = min(y_min / 5.0, 0.01)
+        ci_cap_hi = max(y_max * 5.0, 10.0) if shown.multiplies else np.inf
+        ci_cap_lo = min(y_min / 5.0, 0.01) if shown.multiplies else -np.inf
         shown_hi = np.minimum(ci_hi_resp, ci_cap_hi)
         shown_lo = np.maximum(ci_lo_resp, ci_cap_lo)
         resp_err_up = shown_hi - resp_y
@@ -1368,10 +1403,12 @@ def _add_categorical_term_trace(
             link_err_down = (link_y - np.log(shown_lo)).tolist()
         if curve is not None and ti.missing is not None:
             # Clip the trailing blank level's error bar so the smooth curve keeps half the height.
-            axis = value_range(np.log(np.append(resp_y, curve.relativity)))
+            axis = value_range(np.append(link_y, curve.log_relativity))
             ends = link_interval(ti.missing, ti.alpha)
             mark = mark_blank(ti.name, ti.missing, axis, link_y[-1], *ends)
             (link_err_down[-1],), (link_err_up[-1],) = mark.arms
+            if not shown.multiplies:  # NEON: the amounts are the only view, so clip them too
+                resp_err_down[-1], resp_err_up[-1] = link_err_down[-1], link_err_up[-1]
 
     if is_ordered:
         # OrderedCategorical: markers with error bars + smooth curve overlay.
@@ -1392,7 +1429,7 @@ def _add_categorical_term_trace(
         if ci_lo_resp is not None and ci_hi_resp is not None:
             customdata = np.column_stack([resp_y, ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover_marker = (
-                f"{ti.name}: %{{hovertext}}<br>Relativity: %{{y:.4f}}"
+                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:.4f}}"
                 f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[1]:.4f}}, %{{customdata[2]:.4f}}]"
                 "<extra></extra>"
             )
@@ -1404,13 +1441,13 @@ def _add_categorical_term_trace(
         else:
             customdata = np.column_stack([resp_y])
             resp_hover_marker = (
-                f"{ti.name}: %{{hovertext}}<br>Relativity: %{{y:.4f}}<extra></extra>"
+                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:.4f}}<extra></extra>"
             )
             link_hover = f"{ti.name}: %{{hovertext}}<br>η: %{{y:.4f}}<extra></extra>"
 
         # Marker traces with error bars — ordered levels, then free levels
         marker_specs = (
-            ("Relativity", ~is_special, "circle", style_cfg["line_color"]),
+            (shown.name, ~is_special, "circle", style_cfg["line_color"]),
             ("Free levels", is_special, "diamond", style_cfg["special_color"]),
         )
         for trace_name, mask, symbol, marker_color in marker_specs:
@@ -1462,7 +1499,7 @@ def _add_categorical_term_trace(
 
         # Smooth curve overlay
         resp_curve_y = np.asarray(curve.relativity)
-        link_curve_y = np.log(resp_curve_y)
+        link_curve_y = np.asarray(curve.log_relativity)
         fig.add_trace(
             go.Scatter(
                 x=curve.x,
@@ -1471,7 +1508,7 @@ def _add_categorical_term_trace(
                 name="Smooth curve",
                 line=dict(color=style_cfg["line_color"], width=style_cfg["curve_line_width"]),
                 legendgroup=f"{ti.name}:curve",
-                hovertemplate=f"{ti.name}: %{{x:.3f}}<br>Relativity: %{{y:.4f}}<extra></extra>",
+                hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
             ),
             row=1,
             col=1,
@@ -1483,13 +1520,13 @@ def _add_categorical_term_trace(
         if ci_lo_resp is not None and ci_hi_resp is not None:
             customdata = np.column_stack([ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover = (
-                f"{ti.name}: %{{x}}<br>Relativity: %{{y:.4f}}"
+                f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:.4f}}"
                 f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[0]:.4f}}, %{{customdata[1]:.4f}}]"
                 "<extra></extra>"
             )
         else:
             customdata = None
-            resp_hover = f"{ti.name}: %{{x}}<br>Relativity: %{{y:.4f}}<extra></extra>"
+            resp_hover = f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:.4f}}<extra></extra>"
         link_hover = (
             f"{ti.name}: %{{x}}<br>η: %{{y:.4f}}"
             + (
@@ -1504,7 +1541,7 @@ def _add_categorical_term_trace(
                 x=list(ti.levels),
                 y=resp_y,
                 mode="lines+markers",
-                name="Relativity",
+                name=shown.name,
                 marker=dict(
                     size=9,
                     color=style_cfg["line_color"],
@@ -1719,6 +1756,7 @@ def _add_spline_diagnostic_traces(
     *,
     show_knots: bool,
     show_bases: bool,
+    shown: Shown,
 ):
     """Add knot markers and coefficient-weighted basis contributions.
 
@@ -1767,7 +1805,7 @@ def _add_spline_diagnostic_traces(
                     line=dict(color=_KNOT_COLOR, width=1.5),
                 ),
                 hovertemplate=(
-                    f"{ti.name}: %{{x:.2f}}<br>Relativity: %{{y:.4f}}<extra>knot</extra>"
+                    f"{ti.name}: %{{x:.2f}}<br>{shown.name}: %{{y:.4f}}<extra>knot</extra>"
                 ),
             ),
             row=1,
@@ -1825,7 +1863,7 @@ def _add_spline_diagnostic_traces(
             _TraceEntry(
                 term_idx=term_idx,
                 default_visibility=True if show_bases else "legendonly",
-                is_basis=True,
+                is_basis=shown.multiplies,  # NEON: hidden beside a factor, which is no amount
             )
         )
         link_variants.append(_LinkVariant())

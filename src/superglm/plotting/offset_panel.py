@@ -138,9 +138,7 @@ def _offset_line(offset: NDArray, weights: NDArray | None, n_points: int, **fiel
     )
 
 
-def _offset_panel(model, n_points: int) -> LockedPanel | None:
-    from superglm.links import is_multiplicative
-
+def _offset_panel(model, n_points: int, multiplies: bool) -> LockedPanel | None:
     offset, note = _user_offset(model)
     if offset is None:
         return None
@@ -149,7 +147,7 @@ def _offset_panel(model, n_points: int) -> LockedPanel | None:
         getattr(model, "_fit_weights", None),
         n_points,
         note=note,
-        multiplies=is_multiplicative(model._link),
+        multiplies=multiplies,
     )
 
 
@@ -245,21 +243,22 @@ def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> Locke
     )
 
 
-def locked_panels(model, n_points: int = 200) -> list[LockedPanel]:
+def locked_panels(model, n_points: int = 200, *, factors: bool = True) -> list[LockedPanel]:
     """The model's locked panels in drawing order: held terms, then the offset last.
 
-    Each reads as a factor under a link that multiplies, and as the amount it adds otherwise.
+    NEON: Each reads as a factor under a link that multiplies, and as the amount it adds
+    otherwise, or on every link where the figure draws no factors (``factors=False``).
     """
     from superglm.links import is_multiplicative
 
     tag = _editor_tag(model)
-    multiplies = is_multiplicative(model._link)
+    multiplies = factors and is_multiplicative(model._link)
     held = (
         [_held_panel(entry, n_points, multiplies) for entry in tag.get("held", [])]
         if tag is not None and tag.get("format") == EDITOR_OFFSET_V2
         else []
     )
-    offset = _offset_panel(model, n_points)
+    offset = _offset_panel(model, n_points, multiplies)
     return held if offset is None else [*held, offset]
 
 

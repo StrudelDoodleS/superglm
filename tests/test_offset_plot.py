@@ -265,8 +265,10 @@ def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(sca
     names = [trace.name for trace in figure.data]
     trace = figure.data[names.index("g: held at the edit, not estimated")]
     np.testing.assert_array_equal(trace.y, by_level)
-    relayouts = {button.label: button.args[1] for button in figure.layout.updatemenus[1].buttons}
+    (menu,) = figure.layout.updatemenus
+    relayouts = {button.label: button.args[1] for button in menu.buttons}
     assert all(relayout.get("yaxis.type", "linear") == "linear" for relayout in relayouts.values())
+    assert {relayout["yaxis.title.text"] for relayout in relayouts.values()} == {"Added amount"}
 
 
 def test_a_refit_offsets_clone_without_a_user_offset_draws_only_held_terms():

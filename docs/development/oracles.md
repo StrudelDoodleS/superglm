@@ -298,6 +298,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | Interval of a mean, difference of two quotes | mgcv, sandwich | 1e-6 | `test_outside_pins.py` | PR |
 | Actual against expected, and its limits | R | 1e-6 | `test_outside_pins.py` | PR |
 | Relativities and their confidence bands | statsmodels | Each term's effect and standard error, Poisson | `test_plot_api.py` | PR |
+| | none | NEON: Amounts added in plots, and `scale=`: compared only with our own `term_inference`, in `test_plot_added_amounts.py` | | |
 | Rating tables and the workbook | mgcv, glmmTMB, R | 300 policies rated from the file by its notes: Poisson (main effects, interactions, random effect) 5e-4; gamma, negative binomial and log-normal 1e-5; banded sheet within its stated prediction change | `test_outside_answers.py`; `outside_answers_mgcv.R`, `outside_answers_glmmtmb.R`, `outside_answers_r.R` | PR |
 | | none | Surfaces and factor smooths in the workbook: compared only with our own `predict` | | |
 | The C header (`to_c`) | none | Compiled with the host C/C++ compiler and compared only against our own `predict()` (within `1e-12`, or within the header's stated maximum gap under `within=`) in `test_c_header.py` | | |

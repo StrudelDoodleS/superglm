@@ -514,7 +514,8 @@ def test_a_grouped_ordered_term_is_drawn_with_each_groups_own_count():
     assert np.unique(np.round(table.interval_df, 6)).size > 1
     drawn = [trace.customdata for trace in model.plot(engine="plotly").data]
     upper = np.concatenate([rows for rows in drawn if rows is not None])[:, 2].astype(float)
-    np.testing.assert_allclose(upper, table.ci_upper[[0, 2, 3, 4, 5]], rtol=1e-6)
+    expected = np.log(table.ci_upper[[0, 2, 3, 4, 5]])
+    np.testing.assert_allclose(upper, expected, rtol=1e-6, atol=1e-12)
 
 
 def test_a_mean_centred_ordered_term_counts_the_sites_of_the_levels_it_averages():
@@ -745,7 +746,7 @@ def test_the_bands_of_interaction_plots_use_students_t():
     curve = model.factor_smooth(name, grid=50).curves.query("level == 'a'")
     figure = model.plot(name, engine="plotly", n_points=50)
     band = next(trace for trace in figure.data if trace.fill == "toself")
-    np.testing.assert_allclose(np.log(band.y[:50]), curve["upper"], rtol=1e-9)
+    np.testing.assert_allclose(band.y[:50], curve["upper"], rtol=1e-9)
     drawn = model.plot_data(name, n_points=50)["effect"].query("who == 'a'")
     np.testing.assert_allclose(drawn["se_log_relativity"], curve["posterior_se"], rtol=1e-9)
 

@@ -48,17 +48,17 @@ def _resolved_selector(model, terms):
     return [resolve_label(term, labels) for term in terms]
 
 
-def _locked_selection(model, terms, n_points):
+def _locked_selection(model, terms, n_points, factors=True):
     """Split ``terms`` into the model's own terms and its locked panels, which come last.
 
     Left unset, every locked panel is drawn: the terms a "Refit offsets" clone
     holds, then the offset. A locked panel can also be named, unless a model
     term has the same name (a smooth of the offset is named like the offset),
-    in which case the name selects that term.
+    in which case the name selects that term. NEON: ``factors=False`` draws none as a factor.
     """
     from superglm.plotting.offset_panel import locked_panels
 
-    panels = locked_panels(model, n_points)
+    panels = locked_panels(model, n_points, factors=factors)
     if not panels:
         return terms, []
     if terms is TERMS_UNSET or (
@@ -110,7 +110,7 @@ def plot(
     show_density=True,
     show_knots=False,
     show_bases=False,
-    scale="response",
+    scale=None,
     ci_style="band",
     categorical_display="auto",
     grouped_level_display="auto",
@@ -128,6 +128,7 @@ def plot(
 ):
     """Plot model terms."""
     from superglm.plotting import plot_interaction, plot_relativities, plot_term
+    from superglm.plotting.shown import FACTOR, shown_as
 
     if model._result is None:
         raise RuntimeError("Model must be fitted before calling plot().")
@@ -138,12 +139,15 @@ def plot(
         )
 
     valid_scales = {"response", "link"}
-    if scale not in valid_scales:
+    if scale is not None and scale not in valid_scales:
         raise ValueError(f"scale={scale!r} is not valid, expected one of {sorted(valid_scales)}")
 
     interval = resolve_ci(ci)
     terms = _resolved_selector(model, terms)
-    terms, locked = _locked_selection(model, terms, n_points)
+    shown = first = shown_as(model._link, scale)
+    if engine == "plotly" and shown_as(model._link, None).multiplies:
+        first = FACTOR  # NEON: the explorer holds both scales, and ``scale`` says which opens
+    terms, locked = _locked_selection(model, terms, n_points, factors=first.multiplies)
 
     if terms is TERMS_UNSET or (
         terms is None and None not in model._specs and None not in model._interaction_specs
@@ -228,6 +232,7 @@ def plot(
             X=frame,
             sample_weight=sample_weight,
             alpha=alpha,
+            scale=scale,
             **kwargs,
         )
 
@@ -276,10 +281,11 @@ def plot(
             ci_style=ci_style,
             categorical_display=categorical_display,
             grouped_level_display=grouped_level_display,
-            scale=scale,
+            scale="response" if first == shown else "link",
             title=title,
             subtitle=subtitle,
             style=plotly_style,
+            shown=first,
         )
 
     if mode == "single_main":
@@ -296,6 +302,7 @@ def plot(
             title=title,
             subtitle=subtitle,
             grouped_level_display=grouped_level_display,
+            shown=shown,
         )
 
     frame = _plotted_rows(model, X)
@@ -311,6 +318,7 @@ def plot(
         figsize=figsize,
         model=model,
         grouped_level_display=grouped_level_display,
+        shown=shown,
         **kwargs,
     )
 

@@ -592,7 +592,14 @@ class TestPlotlyMainEffects:
             features={name: Numeric() for name in frame},
         ).fit(frame, y)
 
-        fig = model.plot(engine="plotly")
+        amounts = [trace for trace in model.plot(engine="plotly").data if trace.name]
+        assert {t.legendgroup: "CI:" in t.hovertemplate for t in amounts} == {
+            "x:line": False,
+            "twin:line": False,
+            "curve:line": True,
+        }
+        assert {trace.name for trace in amounts} == {"Added amount"}
+        fig = model.plot(engine="plotly", scale="response")
         link_hovers = fig.layout.updatemenus[0].buttons[1].args[0]["hovertemplate"]
         intervals = {}
         for i, trace in enumerate(fig.data):

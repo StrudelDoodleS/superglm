@@ -1536,7 +1536,9 @@ def test_a_piecewise_display_shows_a_value_the_fit_determines_between_two_open_k
     figure = model.plot("x", X=X, ci="pointwise")
     try:
         drawn = [np.asarray(line.get_ydata(), dtype=float) for line in figure.axes[0].lines]
-        assert any(np.array_equal(line, shown.ci_lower, equal_nan=True) for line in drawn)
+        lower = np.log(shown.ci_lower)
+        drawn = [line for line in drawn if line.shape == lower.shape]
+        assert any(np.allclose(line, lower, rtol=1e-12, equal_nan=True) for line in drawn)
     finally:
         plt.close(figure)
 
@@ -3412,7 +3414,7 @@ def test_grouped_display_curve_keeps_the_stated_c0_corner() -> None:
 
 @pytest.mark.pins_behaviour
 def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
-    """Pins the fitted corner on the canvas: straight on the log scale on each side of it.
+    """NEON: Pins the fitted corner on the canvas: the amount added is straight on each side of it.
 
     ``_collapsed_smooth_curve`` keeps whatever curve the term inference hands
     it, so a rounded curve upstream is a rounded curve on the canvas.
@@ -3435,8 +3437,9 @@ def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
 
     ax = model.plot("band", X=X, ci=None).axes[0]
     x, drawn = max((line.get_data() for line in ax.lines), key=lambda xy: len(xy[0]))
-    np.testing.assert_allclose(drawn[np.searchsorted(x, curve.x)], curve.relativity, rtol=1e-14)
-    slopes = np.diff(np.log(drawn)) / np.diff(x)
+    corners = drawn[np.searchsorted(x, curve.x)]
+    np.testing.assert_allclose(corners, curve.log_relativity, rtol=1e-14)
+    slopes = np.diff(drawn) / np.diff(x)
     fitted = np.diff(curve.log_relativity) / np.diff(curve.x)
     np.testing.assert_allclose(slopes, np.where(x[:-1] < 4.0, *fitted), rtol=1e-6)
 

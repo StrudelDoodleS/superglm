@@ -29,6 +29,7 @@ from superglm.plotting.common import (
     _style_matplotlib_axis,
 )
 from superglm.plotting.number_slope import draw_slope_mpl, draw_slope_plotly, slope_panel
+from superglm.plotting.shown import Shown, shown_as, shown_interaction, shown_term
 
 _CAT_BAR_COLOR = _PLOTLY_CAT_BAR_COLOR
 _LINE_COLOR = _PLOTLY_LINE_COLOR
@@ -66,6 +67,7 @@ def plot_interaction(
     X: FrameLike | None = None,
     sample_weight: NDArray | None = None,
     alpha: float = 0.05,
+    scale: str | None = None,
 ):
     """Plot an interaction surface/effect.
 
@@ -117,6 +119,8 @@ def plot_interaction(
     alpha : float
         Significance level for a varying slope's pointwise confidence band
         (confidence level is ``1 - alpha``).
+    scale : {None, "response", "link"}
+        NEON: Which numbers are drawn, as in :meth:`SuperGLM.plot`.
 
     Returns
     -------
@@ -156,11 +160,13 @@ def plot_interaction(
                 tuple(getattr(model._specs.get(p), "period", None) for p in (p0, p1)),
             )
 
+    shown = shown_as(model._link, scale)
     if isinstance(ispec, SplineNumeric):
         weight = None if sample_weight is None else density_weight
-        raw = {"slope": slope_panel(model, name, n_points, with_ci, alpha, frame, weight)}
+        raw = {"slope": slope_panel(model, name, n_points, with_ci, alpha, frame, weight, shown)}
     else:
         raw = _reconstruct_interaction(model, name, n_points=n_points, alpha=alpha)
+        raw = shown_interaction(raw, shown)
 
     if engine == "matplotlib":
         return _dispatch_mpl(
@@ -322,13 +328,15 @@ def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.0
     x = np.empty(0, dtype=np.float64)
     for level, rows in curves.groupby("level", sort=False):
         x = rows[ispec.variable].to_numpy(dtype=np.float64)
-        effect = rows["effect"].to_numpy(dtype=np.float64)
+        effect, low, high = rows[["effect", "lower", "upper"]].to_numpy(dtype=np.float64).T
         per_level[level] = {
             "log_relativity": effect,
             "relativity": np.exp(effect),
             "se_log_relativity": rows["posterior_se"].to_numpy(dtype=np.float64),
-            "ci_lower": np.exp(rows["lower"].to_numpy(dtype=np.float64)),
-            "ci_upper": np.exp(rows["upper"].to_numpy(dtype=np.float64)),
+            "ci_lower": np.exp(low),
+            "ci_upper": np.exp(high),
+            "log_ci_lower": low,
+            "log_ci_upper": high,
         }
         if "own_range" in rows:
             per_level[level]["own_range"] = rows["own_range"].to_numpy(dtype=bool)
@@ -336,13 +344,15 @@ def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.0
 
 
 def _line_axis(raw) -> tuple[float, float] | None:
-    """Return a y-axis range spanning the curves and 1.0 with a 5% margin, ignoring bands.
+    """NEON: Return a y-axis range spanning the curves and the line of no effect with a 5% margin,
+    ignoring bands.
 
     Returns ``None`` when ``own_range`` is absent so confidence bands set the axis as usual.
     """
     if not all("own_range" in curve for curve in raw["per_level"].values()):
         return None
-    lines = np.concatenate([[1.0], *(curve["relativity"] for curve in raw["per_level"].values())])
+    curves = [curve["relativity"] for curve in raw["per_level"].values()]
+    lines = np.concatenate([[raw["shown"].no_effect], *curves])
     margin = 0.05 * (np.ptp(lines) or 1.0)
     return float(lines.min() - margin), float(lines.max() + margin)
 
@@ -355,6 +365,7 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
     import matplotlib.pyplot as plt
     from matplotlib.colors import ListedColormap
 
+    shown = raw["shown"]
     if figsize is None:
         figsize = (8, 5)
     fig, ax = plt.subplots(figsize=figsize)
@@ -364,11 +375,11 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
     levels = raw["levels"]
     base = raw.get("base_level", "")
 
-    # Base level: flat at 1.0 (no interaction effect)
+    # NEON: Base level: flat at no effect
     if base:
         ax.plot(
             x,
-            np.ones_like(x),
+            np.full_like(x, shown.no_effect),
             color=cmap(0),
             linewidth=_LINE_WIDTH,
             linestyle="--",
@@ -388,10 +399,10 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
             band = level_data["ci_lower"], level_data["ci_upper"]
             ax.fill_between(x, *band, where=own, alpha=0.15, color=color)
 
-    ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=0.8)
+    ax.axhline(shown.no_effect, linestyle="--", color=_REF_COLOR, linewidth=0.8)
     ax.set_ylim(_line_axis(raw))
     ax.set_xlabel(parent_names[0])
-    ax.set_ylabel("Relativity")
+    ax.set_ylabel(shown.name)
     _style_matplotlib_axis(ax, title=name)
     ax.legend(frameon=False, fontsize=9)
     fig.set_facecolor("white")
@@ -403,16 +414,16 @@ def _plot_categorical_heatmap_mpl(raw, name, parent_names, figsize, colormap):
     """Annotated heatmap for categorical x categorical interaction (incl. base)."""
     import matplotlib.pyplot as plt
 
-    pairs = raw["pairs"]
+    shown, pairs = raw["shown"], raw["pairs"]
     log_rels = interaction_cells(raw, "log_relativities")
     rels = interaction_cells(raw)
 
-    # Full level lists including base (base pairs have relativity=1.0)
+    # NEON: Full level lists including base (a base pair has no effect)
     levels1 = raw.get("levels1") or list(dict.fromkeys(p[0] for p in pairs))
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 
     grid = np.zeros((len(levels1), len(levels2)))
-    text_grid = np.full_like(grid, "1.00", dtype=object)
+    text_grid = np.full_like(grid, f"{shown.no_effect:.2f}", dtype=object)
     for key, log_rel in log_rels.items():
         i = levels1.index(key[0])
         j = levels2.index(key[1])
@@ -446,7 +457,7 @@ def _plot_categorical_heatmap_mpl(raw, name, parent_names, figsize, colormap):
         for j in range(len(levels2)):
             ax.text(j, i, text_grid[i, j], ha="center", va="center", fontsize=9)
 
-    fig.colorbar(im, ax=ax, label="Log-Relativity")
+    fig.colorbar(im, ax=ax, label="Log-Relativity" if shown.multiplies else shown.name)
     fig.tight_layout()
     return fig
 
@@ -455,11 +466,11 @@ def _plot_numeric_categorical_bars_mpl(raw, name, parent_names, figsize):
     """Vertical bar chart: one bar per categorical level (incl. base)."""
     import matplotlib.pyplot as plt
 
-    base = raw.get("base_level", "")
+    shown, base = raw["shown"], raw.get("base_level", "")
     non_base = raw["levels"]
     levels = [base] + list(non_base) if base else list(non_base)
     rels = (
-        [1.0] + [raw["relativities_per_unit"][lv] for lv in non_base]
+        [shown.no_effect] + [raw["relativities_per_unit"][lv] for lv in non_base]
         if base
         else [raw["relativities_per_unit"][lv] for lv in non_base]
     )
@@ -472,8 +483,8 @@ def _plot_numeric_categorical_bars_mpl(raw, name, parent_names, figsize):
     fig, ax = plt.subplots(figsize=figsize)
 
     ax.bar(levels, rels, color=colors)
-    ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=0.8)
-    ax.set_ylabel(f"Relativity per unit {parent_names[0]}")
+    ax.axhline(shown.no_effect, linestyle="--", color=_REF_COLOR, linewidth=0.8)
+    ax.set_ylabel(f"{shown.name} per unit {parent_names[0]}")
     _style_matplotlib_axis(ax, title=name)
     fig.set_facecolor("white")
     fig.tight_layout()
@@ -488,11 +499,11 @@ def _plot_numeric_interaction_bar_mpl(raw, name, parent_names, figsize):
         figsize = (3, 4)
     fig, ax = plt.subplots(figsize=figsize)
 
-    rel = raw["relativity_per_unit_unit"]
+    shown, rel = raw["shown"], raw["relativity_per_unit_unit"]
     label = f"{parent_names[0]} x {parent_names[1]}"
     ax.bar([label], [rel], color=_LINE_COLOR)
-    ax.axhline(1.0, linestyle="--", color=_REF_COLOR, linewidth=0.8)
-    ax.set_ylabel("Relativity per unit x unit")
+    ax.axhline(shown.no_effect, linestyle="--", color=_REF_COLOR, linewidth=0.8)
+    ax.set_ylabel(f"{shown.name} per unit x unit")
     _style_matplotlib_axis(ax, title=name)
     fig.set_facecolor("white")
     fig.tight_layout()
@@ -515,7 +526,7 @@ def _plot_surface_mpl(raw, name, parent_names, figsize, colormap, show_contours,
     cf = ax.contourf(X1, X2, Z, levels=20, cmap=colormap or "viridis")
     if show_contours:
         ax.contour(X1, X2, Z, levels=20, colors="grey", linewidths=0.3, alpha=0.5)
-    fig.colorbar(cf, ax=ax, label="Relativity")
+    fig.colorbar(cf, ax=ax, label=raw["shown"].name)
 
     if density_data is not None:
         d1, d2, w, periods = density_data
@@ -548,7 +559,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
     import plotly.graph_objects as go
 
     fig = go.Figure()
-    x = raw["x"]
+    shown, x = raw["shown"], raw["x"]
     levels = raw["levels"]
     base = raw.get("base_level", "")
 
@@ -556,18 +567,18 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
     n_total = len(levels) + (1 if base else 0)
     colors = _plotly_colors(n_total, colormap)
 
-    # Base level: flat at 1.0
+    # NEON: Base level: flat at no effect
     if base:
         fig.add_trace(
             go.Scatter(
                 x=x,
-                y=np.ones_like(x),
+                y=np.full_like(x, shown.no_effect),
                 mode="lines",
                 name=f"{base} (base)",
                 line=dict(color=colors[0], dash="dash", width=2.2),
                 hovertemplate=(
                     f"{parent_names[1]}: {base}<br>{parent_names[0]}: %{{x:.3f}}"
-                    "<br>Relativity: 1.0000<extra></extra>"
+                    f"<br>{shown.name}: {shown.no_effect:.4f}<extra></extra>"
                 ),
             )
         )
@@ -578,7 +589,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
         own = level_data.get("own_range", np.ones(len(x), dtype=bool))
         hover = (
             f"{parent_names[1]}: {level}<br>{parent_names[0]}: %{{x:.3f}}"
-            "<br>Relativity: %{y:.4f}<extra></extra>"
+            f"<br>{shown.name}: %{{y:.4f}}<extra></extra>"
         )
         fig.add_trace(
             go.Scatter(
@@ -619,11 +630,11 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
                 )
             )
 
-    fig.add_hline(y=1.0, line_dash="dot", line_color="grey", opacity=0.4)
+    fig.add_hline(y=shown.no_effect, line_dash="dot", line_color="grey", opacity=0.4)
     fig.update_layout(
         title=dict(text=name, x=0.0, xanchor="left"),
         xaxis_title=parent_names[0],
-        yaxis_title="Relativity",
+        yaxis_title=shown.name,
         yaxis_range=_line_axis(raw),
     )
     _apply_plotly_theme(fig, height=520, hovermode="x unified")
@@ -634,16 +645,16 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
     """Interactive heatmap with hover annotations (incl. base)."""
     import plotly.graph_objects as go
 
-    pairs = raw["pairs"]
+    shown, pairs = raw["shown"], raw["pairs"]
     log_rels = interaction_cells(raw, "log_relativities")
     rels = interaction_cells(raw)
 
-    # Full level lists including base (base pairs have relativity=1.0)
+    # NEON: Full level lists including base (a base pair has no effect)
     levels1 = raw.get("levels1") or list(dict.fromkeys(p[0] for p in pairs))
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 
     z = np.zeros((len(levels1), len(levels2)))
-    text = np.full_like(z, "1.000", dtype=object)
+    text = np.full_like(z, f"{shown.no_effect:.3f}", dtype=object)
     for key, log_rel in log_rels.items():
         i = levels1.index(key[0])
         j = levels2.index(key[1])
@@ -664,10 +675,10 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
             hovertemplate=(
                 f"{parent_names[0]}: %{{y}}<br>"
                 f"{parent_names[1]}: %{{x}}<br>"
-                "Log-relativity: %{z:.4f}<br>"
-                "Relativity: %{text}<extra></extra>"
+                + ("Log-relativity: %{z:.4f}<br>" if shown.multiplies else "")
+                + f"{shown.name}: %{{text}}<extra></extra>"
             ),
-            colorbar=dict(title="Log-Relativity"),
+            colorbar=dict(title="Log-Relativity" if shown.multiplies else shown.name),
         )
     )
     fig.update_layout(
@@ -683,11 +694,11 @@ def _plot_numeric_categorical_bars_plotly(raw, name, parent_names):
     """Interactive vertical bar chart (incl. base)."""
     import plotly.graph_objects as go
 
-    base = raw.get("base_level", "")
+    shown, base = raw["shown"], raw.get("base_level", "")
     non_base = raw["levels"]
     levels = [base] + list(non_base) if base else list(non_base)
     rels = (
-        [1.0] + [raw["relativities_per_unit"][lv] for lv in non_base]
+        [shown.no_effect] + [raw["relativities_per_unit"][lv] for lv in non_base]
         if base
         else [raw["relativities_per_unit"][lv] for lv in non_base]
     )
@@ -702,13 +713,13 @@ def _plot_numeric_categorical_bars_plotly(raw, name, parent_names):
             marker=dict(color=colors, line=dict(color="rgba(24, 33, 43, 0.22)", width=1)),
             text=[f"{r:.3f}" for r in rels],
             textposition="outside",
-            hovertemplate="%{x}<br>Relativity: %{y:.4f}<extra></extra>",
+            hovertemplate=f"%{{x}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
         )
     )
-    fig.add_hline(y=1.0, line_dash="dash", line_color="grey")
+    fig.add_hline(y=shown.no_effect, line_dash="dash", line_color="grey")
     fig.update_layout(
         title=dict(text=name, x=0.0, xanchor="left"),
-        yaxis_title=f"Relativity per unit {parent_names[0]}",
+        yaxis_title=f"{shown.name} per unit {parent_names[0]}",
     )
     _apply_plotly_theme(fig, height=460, hovermode="closest")
     return fig
@@ -718,7 +729,7 @@ def _plot_numeric_interaction_bar_plotly(raw, name, parent_names):
     """Interactive single vertical bar for numeric x numeric."""
     import plotly.graph_objects as go
 
-    rel = raw["relativity_per_unit_unit"]
+    shown, rel = raw["shown"], raw["relativity_per_unit_unit"]
     label = f"{parent_names[0]} x {parent_names[1]}"
 
     fig = go.Figure(
@@ -728,13 +739,13 @@ def _plot_numeric_interaction_bar_plotly(raw, name, parent_names):
             marker=dict(color=_LINE_COLOR, line=dict(color="rgba(24, 33, 43, 0.22)", width=1)),
             text=[f"{rel:.3f}"],
             textposition="outside",
-            hovertemplate=f"{label}<br>Relativity: %{{y:.4f}}<extra></extra>",
+            hovertemplate=f"{label}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
         )
     )
-    fig.add_hline(y=1.0, line_dash="dash", line_color="grey")
+    fig.add_hline(y=shown.no_effect, line_dash="dash", line_color="grey")
     fig.update_layout(
         title=dict(text=name, x=0.0, xanchor="left"),
-        yaxis_title="Relativity per unit x unit",
+        yaxis_title=f"{shown.name} per unit x unit",
     )
     _apply_plotly_theme(fig, height=430, hovermode="closest")
     return fig
@@ -755,7 +766,7 @@ def _plot_surface_plotly(
     """3D interactive surface plot."""
     import plotly.graph_objects as go
 
-    surface_opacity = float(np.clip(surface_opacity, 0.05, 1.0))
+    shown, surface_opacity = raw["shown"], float(np.clip(surface_opacity, 0.05, 1.0))
     x1 = np.asarray(raw["x1"], dtype=np.float64)
     x2 = np.asarray(raw["x2"], dtype=np.float64)
     Z = np.asarray(raw["relativity"], dtype=np.float64)
@@ -782,17 +793,17 @@ def _plot_surface_plotly(
             y=x2,
             z=Z,
             colorscale=colormap or _PLOTLY_SURFACE_SCALE,
-            colorbar=dict(title="Relativity", x=1.0, len=0.76, y=0.58),
+            colorbar=dict(title=shown.name, x=1.0, len=0.76, y=0.58),
             contours_z=contours_z,
             showscale=True,
             opacity=surface_opacity,
             lighting=dict(ambient=0.68, diffuse=0.72, roughness=0.34, specular=0.18, fresnel=0.06),
             lightposition=dict(x=120, y=90, z=140),
-            name="Relativity",
+            name=shown.name,
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                "Relativity: %{z:.4f}<extra></extra>"
+                f"{shown.name}: %{{z:.4f}}<extra></extra>"
             ),
         )
     )
@@ -828,7 +839,7 @@ def _plot_surface_plotly(
 
     if show_main_effect_walls:
         wall_traces = _surface_main_effect_wall_traces(
-            model, parent_names, x1, x2, z_density, n_points
+            model, parent_names, x1, x2, z_density, n_points, shown
         )
         for trace in wall_traces:
             fig.add_trace(trace)
@@ -848,7 +859,7 @@ def _plot_surface_plotly(
         fig,
         x_title=parent_names[0],
         y_title=parent_names[1],
-        z_title="Relativity",
+        z_title=shown.name,
         x_range=(float(x1.min()), float(x1.max() + x_pad)),
         y_range=(float(x2.min() - y_pad), float(x2.max())),
         z_range=(float(z_floor), float(Z.max() + 0.08 * z_span)),
@@ -862,7 +873,7 @@ def _plot_surface_contour_plotly(raw, name, parent_names, colormap):
 
     x1 = np.asarray(raw["x1"], dtype=np.float64)
     x2 = np.asarray(raw["x2"], dtype=np.float64)
-    z = np.asarray(raw["relativity"], dtype=np.float64)
+    shown, z = raw["shown"], np.asarray(raw["relativity"], dtype=np.float64)
 
     fig = go.Figure()
     fig.add_trace(
@@ -874,11 +885,11 @@ def _plot_surface_contour_plotly(raw, name, parent_names, colormap):
             ncontours=18,
             contours=dict(coloring="heatmap", showlines=True),
             line=dict(color="rgba(22, 20, 17, 0.56)", width=1),
-            colorbar=dict(title="Relativity"),
+            colorbar=dict(title=shown.name),
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                "Relativity: %{z:.4f}<extra></extra>"
+                f"{shown.name}: %{{z:.4f}}<extra></extra>"
             ),
         )
     )
@@ -906,7 +917,7 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
 
     x1 = np.asarray(raw["x1"], dtype=np.float64)
     x2 = np.asarray(raw["x2"], dtype=np.float64)
-    z = np.asarray(raw["relativity"], dtype=np.float64)
+    shown, z = raw["shown"], np.asarray(raw["relativity"], dtype=np.float64)
     d1, d2, w, periods = density_data
     density = _kde_2d(d1, d2, w, x1, x2, periods=periods)
     mass_field = _highest_density_mass_field(density)
@@ -936,11 +947,11 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
             ncontours=18,
             contours=dict(coloring="heatmap", showlines=True),
             line=dict(color="rgba(22, 20, 17, 0.56)", width=1),
-            colorbar=dict(title="Relativity", x=0.44, len=0.72, y=0.5),
+            colorbar=dict(title=shown.name, x=0.44, len=0.72, y=0.5),
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                "Relativity: %{z:.4f}<extra></extra>"
+                f"{shown.name}: %{{z:.4f}}<extra></extra>"
             ),
         ),
         row=1,
@@ -1066,7 +1077,7 @@ def _darken_rgb(color: str, amount: float) -> str:
     return f"rgb({darkened[0]}, {darkened[1]}, {darkened[2]})"
 
 
-def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_points):
+def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_points, shown: Shown):
     """Build projected parent main-effect traces for numeric surface plots."""
     import plotly.graph_objects as go
 
@@ -1077,7 +1088,7 @@ def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_poi
     for axis, parent in enumerate(parent_names):
         if parent not in model._specs:
             continue
-        ti = model.term_inference(parent, with_se=False, n_points=n_points)
+        ti = shown_term(model.term_inference(parent, with_se=False, n_points=n_points), shown)
         if ti.kind not in ("spline", "polynomial", "numeric"):
             continue
 
@@ -1095,7 +1106,7 @@ def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_poi
                     showlegend=False,
                     line=dict(color="#1E67D8", width=6),
                     hovertemplate=(
-                        f"{parent}: %{{x:.3f}}<br>Main-effect relativity: %{{z:.4f}}<extra></extra>"
+                        f"{parent}: %{{x:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:.4f}}<extra></extra>"
                     ),
                 )
             )
@@ -1110,7 +1121,7 @@ def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_poi
                     showlegend=False,
                     line=dict(color="#D61F2C", width=6),
                     hovertemplate=(
-                        f"{parent}: %{{y:.3f}}<br>Main-effect relativity: %{{z:.4f}}<extra></extra>"
+                        f"{parent}: %{{y:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:.4f}}<extra></extra>"
                     ),
                 )
             )
