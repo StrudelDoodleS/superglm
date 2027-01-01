@@ -28,29 +28,26 @@ from numpy.typing import NDArray
 from superglm.all_pairs.profile import Point, at_lowest, best_shrinkage, nearby_shrinkage
 from superglm.all_pairs.regression import Data
 
-# Measured on three made-up tables (60 and 120 columns, 20,000 to 100,000 rows) with a smoothing value
-# a column, where a fit takes 7 to 10 factorisations at these values. None changed the kernel calls.
-#: A step divides by at least this share of ``energy / scale``, and no log parameter moves by more
-#: than ``_LONGEST`` but on the way back from infinity. Floors of 0.01 and 0.001 took up to 4
-#: factorisations more, and a longest move of 2 up to 4 more.
+# Tuned on synthetic 60- and 120-column tables (20k-100k rows, one smoothing value per column),
+# settling in 7-10 factorisations with unchanged kernel calls.
+#: Minimum scaled curvature share of ``energy / scale`` and maximum log-smoothing move (except
+#: returning from infinity); looser floors or shorter moves added up to 4 factorisations.
 _CURVATURE_FLOOR, _LONGEST = 0.1, 4.0
-#: A penalty that leaves less than this share of its coefficients is as good as at infinity. It
-#: comes back in one step, and only when that should gain this much in twice the log likelihood: 0.01
-#: took up to 3 factorisations more.
+#: Penalised edf share treated as effectively at infinity, and minimum 2 * log-likelihood gain to
+#: step back from it in one jump (0.01 added up to 3 factorisations).
 _FAR, _SMALL_GAIN = 0.01, 0.1
-_LEARNT = 0.01  # a log parameter that moved by less says nothing of its curvature
-#: NEON: a penalty whose energy over the scale is less than this share of its effective coefficients
-#: has next to no effect: the steps that take the coefficients off move no fitted value, and the
-#: average information makes them short. It takes the longest step until it holds fewer than ``_FAR``,
-#: or, at a share of rounding, goes to the top of its range at once. Doing that from 1e-4 on ended up
-#: to 34 worse in twice the log likelihood.
+_LEARNT = 0.01  # minimum log-smoothing step needed to update the secant curvature correction
+#: Thresholds on ``(energy / scale) / edf`` for a penalty with negligible effect. Below
+#: ``_NO_EFFECT`` (while ``edf > _FAR``) it advances by ``_LONGEST`` rather than tiny AI steps;
+#: below ``_ROUNDING`` it jumps straight to the top of its smoothing range (jumping from 1e-4
+#: cost up to 34 in twice the log restricted likelihood).
 _NO_EFFECT, _ROUNDING = 1e-4, float(np.finfo(np.float64).eps)
-#: NEON: for all the calls of one ``Climb`` together; ``PairsFit.converged`` says when they ran out.
+#: Step budget shared across all ``top`` calls of one ``Climb``; ``PairsFit.converged`` is False if spent.
 MOST_STEPS = 100
 
 
 class Climb:
-    """Smoothing steps inside ``problem``, which remember the curvature they have met."""
+    """Outer smoothing steps inside ``problem``, carrying secant curvature memory across turns."""
 
     def __init__(self, problem):
         self.problem, self._data = problem, problem.data
@@ -60,14 +57,14 @@ class Climb:
     def top(
         self, lambdas: NDArray, tolerance: float, *, lacking: float = 0.0, most: int = MOST_STEPS
     ) -> tuple[Point, bool]:
-        """The maximum reached from ``lambdas`` in up to ``most`` steps, and whether they settled.
+        """Maximise the restricted likelihood from ``lambdas`` in up to ``most`` steps.
 
-        They have settled when the next step would move the fitted values by less than
-        ``tolerance`` times their typical statistical error, or than ``lacking`` (a weighted root
-        sum of squares), no other shrinkage is better there, and (NEON:) no penalty with next to no
-        effect still holds coefficients. A fit that leaves no noise to estimate, its
-        shrinkage at the lower end of its range or its loss mere rounding, has not. Steps in between
-        follow one maximum of the shrinkage; the first and the last compare them all.
+        Returns ``(point, settled)``. A fit has settled when the predicted next move changes
+        fitted values by at most ``max(tolerance * typical_error * sqrt(rows), lacking)``, no
+        other shrinkage improves the criterion there, and no negligible-effect penalty still holds
+        ``edf > _FAR`` below its upper search bound. Returns ``settled=False`` when the loss hits
+        the rounding floor or shrinkage stops at its lower search bound. Intermediate steps track
+        the current shrinkage maximum; the first and final checks compare all maxima.
         """
         data, problem = self._data, self.problem
         low, high = np.full(len(lambdas), -np.inf), np.full(len(lambdas), np.inf)
@@ -75,7 +72,7 @@ class Climb:
         point, compared, stop = profile.at(best_shrinkage(profile)), True, max(self._left - most, 0)
         while True:
             if point.scale * point.freedom <= 1.001 * profile.least:
-                return point, False  # NEON: steps would only follow the loss's rounding
+                return point, False  # loss is at the rounding floor; further steps chase noise
             move, idle = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
@@ -96,9 +93,9 @@ class Climb:
 
 
 def _step(data: Data, point: Point, stiffer: NDArray) -> tuple[NDArray, NDArray]:
-    """The move of every log parameter, with ``stiffer`` added to the average information's diagonal.
+    """Return log-parameter moves (with ``stiffer`` added to AI diagonal) and idle-penalty mask.
 
-    NEON: also which named penalties hold effective coefficients but have next to no effect.
+    A named penalty is marked idle when ``energy / scale < _NO_EFFECT * edf`` and ``edf > _FAR``.
     """
     ratio, edf = point.energy / point.scale, point.edf
     on, root, values, vectors = point.curvature(stiffer)
@@ -146,13 +143,13 @@ def _inside(at: NDArray, move: NDArray, low: NDArray, high: NDArray):
 
 
 def _change(point: Point, move: NDArray) -> float:
-    """A bound on the weighted root sum of squared changes of the fitted values after ``move``.
+    """Upper bound on weighted root sum of squared fitted-value changes after ``move``.
 
-    With ``S_j`` standing for ``lambda_j S_j`` and ``g_j`` for ``exp(move_j) - 1``, the
-    coefficients move by ``H'^-1 F g``, ``H'`` the penalised Hessian after the step. ``H'`` is at
-    least ``X'WX`` and ``exp(min move) H``, so the squared change is at most
-    ``g' F'H^-1 F g exp(-min move)``. As ``t / (t + s)^2 <= 1 / (4 s)`` it is also at most
-    ``sum_j g_j^2 exp(-move_j) b'S_j b / 4``, which stays finite on the way to infinity.
+    With ``S_j`` denoting ``lambda_j S_j`` and ``g_j = exp(move_j) - 1``, coefficients shift by
+    ``H'^-1 F g`` where ``H' >= X' W X`` and ``H' >= exp(min move) H``, bounding the squared
+    change by ``g' F' H^-1 F g exp(-min move)``. Since ``t / (t + s)^2 <= 1 / (4 s)``, it is also
+    bounded by ``sum_j sinh(move_j / 2)^2 b' S_j b``, tighter on large upward moves and immune to
+    cross-term inflation when another penalty steps down.
     """
     grown = np.expm1(move)
     near = max(float(grown @ point.coupling @ grown), 0.0) * np.exp(-min(move.min(), 0.0))

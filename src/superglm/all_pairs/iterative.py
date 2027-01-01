@@ -1,10 +1,8 @@
-"""The iterative route: a growing space, every parameter re-chosen inside it, and a true residual.
+"""Iterative route: a growing pair space with in-space REML updates and a double-precision check.
 
-``solve_space`` is one iterative solve. The space is in ``krylov``, the REML profile inside it in
-``projected`` and the smoothing steps in ``climb``. Nearly all of its time is in the rows: the kernel's
-products and the passes over the stored vectors. A start at the answer's own smoothing and shrinkage
-saved no kernel call on three made-up wide tables, so rounds on a sample of the rows, which give no
-more than a start, would save nothing.
+:func:`solve_space` orchestrates :class:`krylov.PairSpace`, :class:`projected.Stored` and
+:class:`climb.Climb`, alternating parameter updates inside the space with block extensions built
+from residuals, followed by a double-precision residual check and optional CG polish.
 """
 
 from __future__ import annotations
@@ -21,46 +19,32 @@ from superglm.all_pairs.profile import Point
 from superglm.all_pairs.projected import ProjectedProfile, Stored
 from superglm.all_pairs.regression import FINER, Data, PairsFit, TrueFit, result, true_fit
 
-# Set on five made-up tables (12, 30 and 60 columns, 20,000 to 60,000 rows, one smoothing value a
-# column) against a tight solve with the same probes. At these values the fit lies within 0.6% of its
-# statistical error of the tight one.
-#: A direction is not needed in the next block when it holds less than this share of what the targets
-#: are allowed together. It stays in the residual and returns if it matters later. Against 0.1 it
-#: saves up to 20% of the products; 3 saves more and doubles the largest error.
+# Thresholds tuned on synthetic 12- to 60-column tables (20k-60k rows) against tight same-probe solves.
+#: Minimum combined-shortfall share for a residual direction to force growth; smaller directions
+#: stay in the residual and return if needed later (cuts products ~20% vs 0.1 without raising error).
 _LEFT_OUT = 1.0
-#: One that holds less than this is left out even of a call with room for it, as each stored vector
-#: is read again in every later turn. On three made-up wide tables it saved 8 to 13% of the vectors at
-#: the same kernel calls and shrinkage. 0.1 saved 25% and moved the shrinkage by 0.1%, and 1 saved 40%
-#: and moved it by up to 2%.
+#: Residual floor below which directions are omitted even from spare block slots, avoiding extra
+#: per-turn passes over stored vectors (~10% fewer vectors at unchanged shrinkage).
 _MET = 0.01
-#: Blocks of the space held before it is compressed to half: 3 kB a row with 15 probes. The tables
-#: above took 3 to 8 blocks, wide ones of 100,000 rows 15; pairs that explain nearly everything more.
+#: Maximum stored blocks before compressing the space in half (~3 kB/row with 15 probes).
 _BLOCKS = 24
-#: A smoothing step is worth its factorisation when it moves the fit by this share of what the space
-#: is still short of. On those tables 1 saved a factorisation at most and left a log smoothing value
-#: 0.2 short; 0.03 took up to 5 more.
+#: Minimum step-change share of remaining space error to justify a smoothing factorisation.
 _WORTH_A_STEP = 0.1
-# Limits that only a fit in trouble meets; ``PairsFit.converged`` then says so.
-#: NEON: the space is asked for no finer a fit than this share of its statistical error; ``polish``
-#: does the rest. Single precision has little more to give, and blocks filled with the response's
-#: last digits starve the probes: at a tolerance of 1e-7 they gave 297 effective coefficients for 254.
+#: Finest target tolerance asked of the float32 space; finer tolerances are finished by ``polish``
+#: so single-precision response digits do not crowd out probe directions in the kernel blocks.
 _FINEST = 1e-5
-_MOST_BLOCKS = 200  # blocks in one solve
-_RESTARTS, _MOST_CORRECTIONS = 3, 50  # of the final conjugate gradients
+_MOST_BLOCKS = 200  # block-growth cap per solve
+_RESTARTS, _MOST_CORRECTIONS = 3, 50  # CG restarts and steps in ``polish``
 _EPS = float(np.finfo(np.float64).eps)
 
 
 def _shrinkage_error(point: Point) -> float:
-    """The standard error of log shrinkage that the random probes leave.
-
-    The probes disturb every score; the information carries that to all parameters together. Over
-    1,100 fits of random books the error against the exact route had an rms of 1.1 of these.
-    """
+    """Return the delta-method standard error of ``log(shrinkage)`` from the probes' score spread."""
     if not np.isfinite(point.shrinkage) or not point.energy[-1] > 0.0:
-        return np.nan  # NEON: the scores then say nothing of the shrinkage
+        return np.nan  # no pairs fitted or zero pair energy: scores carry no shrinkage information
     on, root, values, vectors = point.curvature()
     if values[0] <= len(values) * _EPS * values[-1]:
-        return np.nan  # NEON: another parameter does the same as the shrinkage
+        return np.nan  # singular curvature: shrinkage is confounded with another parameter
     row = vectors @ (vectors[-1] / root[-1] / values) / root
     shares = point.probe_scores[:, on] @ row
     return float(np.std(shares, ddof=1) / np.sqrt(len(shares)))
@@ -180,10 +164,10 @@ class _Search:
             scale = scale[:, 1:] - own @ (own.T @ squares @ scale[:, 1:])
         values, vectors = np.linalg.eigh(scale.T @ squares @ scale)
         if not (check or values[-1] > 0.0):
-            return None  # NEON: nothing is left to add
+            return None  # no non-zero residual direction remains
         clear = max(int(np.sum(values > max(SPACE_FLOOR * values[-1], _MET))), 1 - first)
         needed = 2 * first + max(int(np.sum(values > _LEFT_OUT)), 1)
-        room = BLOCK * -(-needed // BLOCK) - 2 * first  # NEON: part-full costs as much
+        room = BLOCK * -(-needed // BLOCK) - 2 * first  # pad to full 16-vector kernel blocks
         kept = slice(len(values) - min(room, clear), None)
         block = scale @ (vectors[:, kept] / np.sqrt(values[kept]))
         core = None
@@ -199,8 +183,7 @@ class _Search:
         image = max(float(space.inner[space.starts[-1], space.starts[-1]]), 0.0)
 
         def size(residual):
-            # The residual sent to the kernel came from single precision. What it lacks of the true
-            # one is measured by the trace of M, which is more than M's norm.
+            # Bound ||Z' W^(1/2) (residual - rest[:, 0])|| using the probe estimate of tr(M) >= ||M||_2.
             lacks = np.linalg.norm(residual - rest[:, 0])
             return sizes[0] * np.sqrt(image) + np.sqrt(self.trace) * lacks
 

@@ -21,21 +21,20 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import brentq
 
-#: The search covers this multiple of the largest eigenvalue of ``C`` in shrinkage. Below it the
-#: pairs are not shrunk to eight digits. Above it ``log|I + C / lam|`` is linear in ``1 / lam`` to
-#: one part in a thousand, so its sign of slope no longer changes.
+#: Shrinkage search bounds as multiples of the largest eigenvalue of ``C``. Below the lower bound
+#: pairs are unshrunk to eight digits; above the upper bound ``log|I + C / lam|`` is linear in
+#: ``1 / lam`` to 1e-3 so the slope sign no longer turns.
 _LOWEST, _HIGHEST = 1e-8, 1e3
-#: Grid step in log shrinkage. The criterion is a sum of logistic curves in log shrinkage, whose
-#: slope takes a full unit to turn, so half a unit separates its local extremes.
+#: Log-shrinkage grid step; logistic slopes take ~1 unit to turn, so 0.5 separates local extremes.
 _STEP = 0.5
 
 
 @dataclass(frozen=True)
 class Point:
-    """The penalised fit at one set of smoothing values and one shrinkage.
+    """Penalised fit at one set of named-term smoothing values and one pair shrinkage.
 
-    Arrays over the smoothing parameters hold the named penalties first and the pairs last.
-    ``pairs`` is in the profile's own coordinates.
+    Arrays over all penalty parameters list the named terms' smoothing values first and the pairs'
+    shrinkage last. ``pairs`` is stored in the profile's own coordinates.
     """
 
     lambdas: NDArray
@@ -47,7 +46,7 @@ class Point:
     edf: NDArray  # effective coefficients of each penalised part
     energy: NDArray  # b' lambda_j S_j b, and lam |u|^2
     coupling: NDArray  # F' H^-1 F, F the penalties' gradients and H the penalised Hessian
-    probe_scores: NDArray  # (probes, parameters) each probe's share of ``edf``; no rows if exact
+    probe_scores: NDArray  # (probes, parameters) probe share of ``edf``; empty on direct route
 
     @property
     def score(self) -> NDArray:
@@ -76,8 +75,8 @@ class Point:
 class Profile(Protocol):
     """The criterion as a function of the shrinkage, at fixed smoothing."""
 
-    largest: float  # the largest eigenvalue of C, or a bound on it; zero if the pairs add nothing
-    least: float  # NEON: a penalised loss below it is rounding, and counts as this much
+    largest: float  # largest eigenvalue of C (or an upper bound); zero if pairs add nothing
+    least: float  # rounding floor below which a penalised residual sum of squares is clamped
 
     def criterion(self, shrinkages: NDArray) -> NDArray: ...
 

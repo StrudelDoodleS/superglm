@@ -1,19 +1,17 @@
-"""Compiled passes over the pair tables of one bundle: fill, centre and read back.
+"""Compiled per-bundle passes over pair tables: fill, centre and read back.
 
-A product runs them in order for one bundle at a time: :func:`sum_rows` once for the margins,
-then :func:`fill_tables` (rows into tables), :func:`centre_tables` (to what each table adds to a
-row) and :func:`read_tables` (tables onto rows). :func:`sign_tables` takes the place of
-the first three for random coefficients. ``keys`` and ``levels`` are the ``RowKeys`` and the
-``LevelTable`` they go by; ``tables`` starts at block ``levels.tables[bundle]``; and ``work`` has a
-block for each level and then for each joint key, as ``keys.partners`` names them.
+A product runs :func:`sum_rows` and :func:`sum_levels` once for the margins, then per bundle runs
+:func:`fill_tables`, :func:`centre_tables` and :func:`read_tables` (with :func:`add_values`
+combining buffered values on multiple threads). :func:`sign_tables` replaces the first three passes
+for random Rademacher coefficients. ``tables`` starts at block ``levels.tables[bundle]``; ``work``
+holds one block per working level followed by one per joint key, matching ``keys.partners``.
 
-Tables hold uncommon levels only. A row's fitted value is a constant, plus a margin for each of
-its uncommon levels, plus an entry for each pair of them; the commonest level of either column
-has entry and margin zero.
+Tables store uncommon levels only. Each row's value is a constant plus one margin per uncommon
+level plus one entry per pair of uncommon levels; the commonest level has zero margin and entry.
 
-Method: with ``T`` a pair's table of row sums, ``p`` and ``q`` the two columns' shares and ``1`` a
-vector of ones, the pair's coefficients are ``U = (I - p1') T (I - 1q')`` and the values it adds
-to rows are ``F = (I - 1p') U (I - q1')``. Signs: SplitMix64 (Steele, Lea and Flood, *Fast
+Method: for a pair's raw row-sum table ``T`` and column level shares ``p``, ``q``, the centred
+coefficients are ``U = (I - p1') T (I - 1q')`` and the row contributions are
+``F = (I - 1p') U (I - q1')``. Probe signs use SplitMix64 (Steele, Lea and Flood, *Fast
 splittable pseudorandom number generators*, OOPSLA 2014).
 """
 
@@ -37,10 +35,9 @@ from superglm.all_pairs.block_ops import (
     scatter,
 )
 
-# Rows ahead of the current one to fetch: 16 took a tenth less time than 8, and 32 no less than 16.
+# Prefetch lookahead in rows: 16 beat 8 by ~10%, while 32 gave no further gain.
 _AHEAD = 16
-# Arrays read in the innermost loops are taken out of their tuples first, as Numba counts a
-# reference at each use of one in a tuple.
+# Unpack tuple fields before tight loops: Numba refcounts every tuple field read.
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX_1, _MIX_2 = np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
@@ -65,7 +62,7 @@ def sum_levels(key_sums, keys, sums):
 
 @njit(cache=True, nogil=True)
 def fill_tables(blocks, key_sums, keys, levels, bundle, tables, work):
-    """NEON: sum the row blocks into the tables of one bundle's levels with those of their later pairs."""
+    """Sum row blocks into ``tables`` for every kept pair of ``bundle`` against later columns."""
     clear(tables, 0, len(tables))
     top, base = len(levels.lead), levels.tables[bundle]
     rows, partners, count = keys.rows, keys.partners, keys.partner_count
@@ -116,10 +113,10 @@ def _exchange(keys, levels, j, base, tables, work, fill):
 
 @njit(cache=True, nogil=True)
 def read_tables(out, onto_rows, margins, first, last, keys, levels, bundle, tables, work):
-    """What one bundle's tables and margins give each row of its keys ``first`` to ``last``.
+    """Accumulate one bundle's margins and pair tables for keys ``first`` to ``last``.
 
-    Added to ``out`` by row if ``onto_rows``; else written to it in the order the keys list their
-    rows, for :func:`add_values`.
+    Adds directly onto rows of ``out`` when ``onto_rows`` is true; otherwise writes values in
+    key-row order for :func:`add_values`.
     """
     top, base, before = len(levels.lead), levels.tables[bundle], keys.row_start[first]
     own, zero = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
@@ -161,11 +158,7 @@ def add_values(out, values, keys, first, last, block):
 
 
 class _Place(NamedTuple):
-    """A pair's table: ``rows`` levels from ``low`` by ``cells`` from ``right``, from block ``start`` on.
-
-    Its rows are ``apart`` blocks apart. ``row`` and ``column`` are those of the levels not seen,
-    below zero for none.
-    """
+    """Location of one pair's table in its bundle (``rows`` by ``cells``, stride ``apart``); negative ``row``/``column`` means no unseen slot."""
 
     low: int
     rows: int
@@ -191,11 +184,10 @@ def _place(levels, a, c, bundle):
 
 @njit(cache=True, nogil=True)
 def centre_tables(levels, sums, total, bundle, tables, margins, constant, pair):
-    """Turn one bundle's tables from sums of rows into what each entry adds to a row.
+    """Convert raw pair-table row sums for ``bundle`` into centred row contributions.
 
-    ``sums`` holds every level's row sum and ``total`` that of all rows. What the bundle's pairs
-    add through one level alone goes to ``margins``, and what they add to every row to ``constant``.
-    ``pair`` is work space for one pair's table with its commonest levels, and one block more.
+    Updates ``tables``, ``margins`` and ``constant`` using level totals ``sums`` and overall
+    ``total``. ``pair`` is scratch space of ``levels.largest + 1`` blocks.
     """
     ones = np.ones_like(levels.share)
     for a in range(levels.bundles[bundle], levels.bundles[bundle + 1]):
@@ -282,10 +274,10 @@ def _split_values(at, scale, p, q, ones, pair, tables, margins, constant):
 
 @njit(cache=True, nogil=True)
 def sign_tables(levels, commonest, seed, probe, bundle, tables, margins, constant, pair):
-    """:func:`centre_tables` for coefficients of +1 or -1 in place of sums of rows.
+    """Build centred pair tables from Rademacher (+1/-1) cell signs for probes ``probe : probe + 16``.
 
-    The signs of probes ``probe`` to ``probe + 15`` are bits of a hash of the seed, the pair's two
-    column numbers and the cell's two level codes, whatever the order the columns are read in.
+    ``probe`` must be a multiple of 16. Each sign is a SplitMix64 hash bit of ``seed``, the pair's
+    original column numbers and the cell's level codes, independent of column working order.
     """
     root, ones = _mix(np.uint64(seed) + _GOLDEN), np.ones_like(levels.share)
     word, bits = _GOLDEN * np.uint64(probe // 64 + 1), np.uint64(probe % 64)

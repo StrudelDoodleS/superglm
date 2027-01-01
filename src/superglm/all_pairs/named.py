@@ -1,18 +1,16 @@
-"""The named terms beside the pairs: their products, their penalties and the solve they need.
+"""Named terms beside the pairs: design protocol, quadratic smoothing penalties and Cholesky solves.
 
-``NamedDesign`` is all the package asks of a design matrix ``X``. ``Smoothing`` holds the penalties
-``S = sum_j lambda_j S_j`` with what does not change while the weights do not: ``X'WX``, the
-penalties' ranks and the unpenalised directions. ``Smoothing.at`` factors ``A = X'WX + S`` for one
-set of smoothing values.
+*Named terms* are the explicit model columns ``X`` fitted beside the pairs, with their own
+*smoothing values* ``lambdas``. :class:`NamedDesign` defines the three products the solver asks of
+``X``. :class:`Smoothing` holds the quadratic smoothing penalties ``S = sum_j lambda_j S_j`` along
+with ``X' W X``, penalty ranks and unpenalised directions; :meth:`Smoothing.at` factors
+``A = X' W X + S`` for one set of smoothing values.
 
-Method: NEON: two penalties on the same columns are diagonalised together once (Newcomb 1961, *Quart.
-Appl. Math.* 19, 144-146), so that ``S`` is a sum of two diagonal matrices at every pair of
-smoothing values, however far apart. Three or more have no such basis and are factored each time.
-
-Directions of the coefficients that no penalty touches and that change no fitted value
-(aliased columns, such as an intercept beside a full set of indicators) make ``A`` singular. They
-get a ridge of their own: ``X'W`` and every ``S_j`` vanish on them, so the ridge changes no fitted
-value and no number that REML reads.
+Method: two overlapping penalties are simultaneously diagonalised once (Newcomb 1961, *Quart.
+Appl. Math.* 19, 144-146), keeping ``S`` diagonal at arbitrarily extreme smoothing ratios; three
+or more overlapping penalties are factored at each evaluation. Unpenalised aliased directions
+(where ``X' W`` and every ``S_j`` vanish) receive an internal ridge that leaves all fitted values
+and REML quantities unchanged.
 """
 
 from __future__ import annotations
@@ -29,42 +27,42 @@ from scipy.linalg import cholesky, get_blas_funcs, get_lapack_funcs
 _EPS = float(np.finfo(np.float64).eps)
 (dtrsm,) = get_blas_funcs(("trsm",), dtype=np.float64)
 (dtrtri,) = get_lapack_funcs(("trtri",), dtype=np.float64)
-#: Smoothing values stay within this factor of ``tr(X'WX) / tr(S_j)`` over the penalty's block.
-#: At the top a unit-spread penalty leaves 1e-8 of an effective coefficient per direction, and
-#: ``A`` still carries eight digits of ``X'WX`` on the directions the penalty leaves alone.
+#: Search box factor around ``tr(X' W X) / tr(S_j)`` per penalty block: keeps 8 digits of ``X' W X``
+#: on null-space directions while leaving at most 1e-8 effective coefficients per penalised direction.
 SMOOTHING_RANGE = 1e8
 
 
 class NamedDesign(Protocol):
-    """NEON: the named terms' design matrix ``X``, reached only through three products.
+    """Design matrix ``X`` of the named terms, accessed solely through three products.
 
-    Facts: ``designs`` has one for columns' level effects, one for dense columns and a stack of them.
-    NEON: the solver sees the columns through ``X'WX`` only, whose rounding hides what two unpenalised
-    columns differ by when it is less than about 1e-7 of their size. Decide their rank on the rows
-    first, and leave out what depends on the others.
+    ``designs`` supplies :class:`LevelEffects`, :class:`DenseColumns` and :class:`StackedDesign`.
+    Because the solver sees ``X`` through ``X' W X`` alone, float64 rounding hides collinearity
+    below roughly ``1e-7`` in column norm; callers should resolve near-collinear unpenalised
+    columns on the rows first.
     """
 
     size: int
 
     def gram(self, weights: NDArray) -> NDArray:
-        """NEON: ``X' W X``, (size, size)."""
+        """Return weighted Gram matrix ``X' W X`` of shape ``(size, size)``."""
         ...
 
     def multiply(self, coefficients: NDArray) -> NDArray:
-        """NEON: ``X B``, (size, k) to (rows, k)."""
+        """Return design product ``X B``, mapping ``(size, k)`` to ``(rows, k)``."""
         ...
 
     def gather(self, rows: NDArray) -> NDArray:
-        """NEON: ``X' R``, (rows, k) to (size, k)."""
+        """Return transposed product ``X' R``, mapping ``(rows, k)`` to ``(size, k)``."""
         ...
 
 
 @dataclass(frozen=True)
 class Penalty:
-    """NEON: one quadratic penalty ``lambda b[where]' matrix b[where]`` and the matrix's rank.
+    """One positive-semidefinite quadratic smoothing penalty ``lambda b[where]' matrix b[where]``.
 
-    Facts: positive semidefinite; two penalties may share columns (a tensor product's margins); a
-    vector ``matrix`` is the diagonal of a diagonal one, and ``np.ones(k)`` a ridge.
+    ``where`` is a contiguous slice of named-term columns and ``rank`` is the structural rank of
+    ``matrix``. Multiple penalties may overlap on ``where`` (for example tensor-product margins).
+    A 1D ``matrix`` denotes a diagonal penalty (``np.ones(k)`` for a ridge).
     """
 
     where: slice
@@ -99,10 +97,9 @@ class SmoothingPoint:
         return self.traces_against(self.factor)
 
     def traces_against(self, factor: NDArray) -> NDArray:
-        """``tr(M^-1 lambda_j S_j)`` for each penalty, ``M`` with the lower Cholesky ``factor``.
+        """Return ``tr(M^-1 lambda_j S_j)`` per penalty for lower Cholesky ``factor`` of ``M``.
 
-        They need only the blocks of ``M^-1 = L^-T L^-1`` on the diagonal, which are products of
-        the columns of ``L^-1``: a third of the work of solving against the identity.
+        Forms only the diagonal blocks of ``M^-1 = L^-T L^-1`` from ``L^-1``.
         """
         inverse, _ = dtrtri(factor, lower=1)
         out = np.empty(len(self.parts))
@@ -149,7 +146,7 @@ class _Group:
         start = min(penalty.where.start for penalty in penalties)
         self.span = slice(start, max(penalty.where.stop for penalty in penalties))
         width, alone = self.span.stop - start, penalties[0]
-        if len(penalties) == 1 and alone.matrix.ndim == 1:  # a ridge needs no eigensolve
+        if len(penalties) == 1 and alone.matrix.ndim == 1:  # diagonal penalty needs no eigensolve
             self.rank = alone.rank
             self.null = _units(width, np.argsort(alone.matrix, kind="stable")[: width - self.rank])
             return
@@ -166,8 +163,8 @@ class _Group:
         self.rank = alone.rank if len(penalties) == 1 else seen
         self.null, inside = np.split(vectors, [width - self.rank], axis=1)
         if len(penalties) == 2:
-            # NEON: in the coordinates ``turn`` the balanced sum is the identity, of which the first
-            # penalty holds a share in each direction. The ranks say how many shares are exactly 0 and 1.
+            # In ``turn`` coordinates the balanced sum is I, so penalty 0's eigenvalues give its
+            # per-direction shares and the declared ranks fix exact 0 and 1 shares.
             turn = inside / np.sqrt(values[width - self.rank :])
             share = np.clip(np.linalg.eigvalsh(turn.T @ blocks[0] @ turn), 0.0, 1.0)
             share[: max(self.rank - alone.rank, 0)], share[penalties[1].rank :] = 0.0, 1.0
@@ -233,7 +230,7 @@ class Smoothing:
         seen = root > 0.0
         root[~seen] = 1.0
         values, vectors = np.linalg.eigh(inner / root / root[:, None])
-        # numpy.linalg.matrix_rank's default rule, on the Gram scaled to a unit diagonal.
+        # Equilibrated Gram rank cutoff scaled by row count and machine epsilon.
         zero = values <= max(rows, len(values)) * _EPS * max(values.max(initial=0.0), 1.0)
         turned = null @ (vectors / root[:, None])
         free = turned[:, ~zero] / np.sqrt(values[~zero])
@@ -288,7 +285,7 @@ def _plainest(penalty: Penalty) -> Penalty:
 
 
 def _overlapping(penalties: Sequence[Penalty]) -> list[list[tuple[int, Penalty]]]:
-    """The penalties in groups that share no column."""
+    """Partition penalties into groups whose column spans do not overlap."""
     groups: list[list[tuple[int, Penalty]]] = []
     end = -1
     for j, penalty in sorted(enumerate(penalties), key=lambda item: item[1].where.start):

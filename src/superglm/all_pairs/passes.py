@@ -25,13 +25,11 @@ from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
 from superglm.all_pairs.level_table import LevelTable
 from superglm.all_pairs.row_keys import RowKeys
 
-# What several threads hold at once, in blocks: tables, enough bundles of them to keep every thread
-# busy, and values read but not yet added to rows. A bundle or a key that needs more is taken alone.
-# With 100,000 rows, 530 uncommon levels and 8 threads a product took 70 ms at these values, 89 and
-# 127 with a quarter and an eighth of the values, and about the same with fewer tables.
+# Multi-thread buffer caps (in 16-double blocks): tables held concurrently and read-back values
+# buffered before row accumulation. Oversized bundles or keys run alone.
 TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 18
-_LINE = 64  # bytes in a cache line
-#: Rows in one thread's piece of a pass. The rounding of a sum follows it, so it is not a setting.
+_LINE = 64  # cache-line bytes
+#: Row-piece size per thread; summation order follows this, so it is fixed rather than a setting.
 PIECE = 1 << 13
 
 
@@ -53,11 +51,7 @@ class Threads:
         return pooled_for(job, list(items), 0, long_items=True)
 
     def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int | None = None) -> list:
-        """The sums, in order, of the arrays that ``job`` gives for every ``chunk`` of the rows.
-
-        Each thread takes :data:`PIECE` rows at a time, in one chunk unless told otherwise, so the
-        sums do not depend on the threads.
-        """
+        """Sum the tuple of arrays returned by ``job`` over fixed :data:`PIECE`-row blocks in order."""
 
         def piece(start):
             stop, step = min(start + PIECE, rows), chunk or PIECE
@@ -132,10 +126,10 @@ def add_up(source, keys: RowKeys, levels: LevelTable, threads: Threads) -> NDArr
 
 
 def _read(keys, levels, margins, tables: dict, out, base, piece: tuple[int, int, int]) -> None:
-    """Read the values of a piece ``(bundle, first key, last key)`` onto the rows of ``out``.
+    """Read ``piece`` ``(bundle, first_key, last_key)`` into ``out``.
 
-    Unless ``base`` is ``None``: then ``out`` lists values in the order the keys list their rows,
-    from place ``base`` of those lists.
+    When ``base`` is ``None``, adds directly onto rows of ``out``. Otherwise writes values in
+    key-row order into ``out`` relative to row-list offset ``base``.
     """
     bundle, first, last = piece
     if base is not None:
@@ -147,10 +141,7 @@ def _read(keys, levels, margins, tables: dict, out, base, piece: tuple[int, int,
 
 
 def _read_in_rounds(read, keys: RowKeys, bundles: range, out, threads: Threads) -> None:
-    """:func:`_read` for several threads: they write values down, then each adds one block of rows.
-
-    A round holds as many keys as :data:`VALUE_BLOCKS` has room for.
-    """
+    """Multi-thread read-back in rounds capped by :data:`VALUE_BLOCKS`, then per-thread row addition."""
     pieces = keys.pieces(bundles, VALUE_BLOCKS // (4 * threads.count))
     if not pieces:
         return  # every row is at the commonest level of all these columns
@@ -186,10 +177,10 @@ def largest_run(starts, runs: list[tuple[int, int]]) -> int:
 
 
 def aligned_blocks(count: int) -> NDArray[np.float64]:
-    """``(count, 16)`` uninitialised numbers that start on a cache line.
+    """Return uninitialised ``(count, 16)`` float64 array aligned to a 64-byte cache line.
 
-    NumPy's own arrays start 16 bytes into one, so that a block would span three lines where two
-    hold it, and the third, not fetched ahead, doubles the time of a product.
+    NumPy's default 16-byte alignment makes a 128-byte block span three cache lines instead of two,
+    defeating two-line prefetching.
     """
     size = int(count) * BLOCK_BYTES
     raw = np.empty(size + _LINE, np.uint8)

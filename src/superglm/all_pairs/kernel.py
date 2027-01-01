@@ -22,21 +22,21 @@ from superglm.all_pairs.level_table import LevelTable, level_table
 from superglm.all_pairs.passes import RowSums, Threads
 from superglm.all_pairs.row_keys import RowKeys, choose_bundles, row_keys
 
-# Allowance in :meth:`PairKernel.memory` for the small arrays it does not list one by one.
+# Flat allowance in :meth:`PairKernel.memory` for small unlisted metadata arrays.
 _SMALL = 1 << 20
 
 
 class PairKernel:
-    """Products with every pair's centred indicators for the rows of ``columns``.
+    """Matrix-free products with the centred all-pairs indicators ``Z`` of ``columns``.
 
-    ``cells`` counts the coefficients of the pairs kept. ``entries`` counts the pairs of uncommon
-    levels that rows have, over the pairs kept, and ``visited`` how many a product reads, twice
-    each, once columns are read together. Results are the same bits for any number of ``threads``.
+    ``cells`` is the total coefficient count across kept pairs. ``entries`` counts uncommon-level
+    pairs per row over kept pairs, and ``visited`` counts the partner entries a product reads in
+    each direction after column bundling. Results are bit-identical for any ``threads >= 1``.
     """
 
     def __init__(self, columns: PairColumns, *, threads: int = 1):
         if threads < 1:
-            raise ValueError(f"NEON: threads must be at least 1, got {threads}")
+            raise ValueError(f"threads must be at least 1, got {threads}. Pass a positive integer.")
         self.columns, self._threads, self.threads = columns, Threads(int(threads)), int(threads)
         self.n = len(columns.codes)
         self.cells = int(columns.levels @ (columns.scale > 0) @ columns.levels)
@@ -52,7 +52,7 @@ class PairKernel:
         return row_keys(self.columns.codes, levels, self.columns.counted, self.threads), levels
 
     def work(self, counted: NDArray) -> tuple[int, int]:
-        """NEON: ``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
+        """Return ``(entries, visited)`` restricted to the rows flagged by ``counted``."""
         if counted.all():
             return self.entries, self.visited
         entries = _pairs_of_uncommon_levels(self.columns, self.columns.codes[counted])
@@ -66,20 +66,16 @@ class PairKernel:
         return self._add_up(source, rows.shape[1], self._keys, self._levels).reshape(shape)
 
     def signs(self, count: int, seed: int) -> NDArray:
-        """``Z z`` for ``count`` columns ``z`` of random signs, one sign a coefficient.
+        """Return ``Z z`` for ``count`` Rademacher (+1/-1) probe columns ``z``.
 
-        A sign depends on ``seed``, the probe, the pair's column numbers and the cell's level codes
-        only: not on the rows, on the other pairs or on ``count``.
+        Each cell sign depends only on ``seed``, probe index, pair column numbers and level codes.
         """
 
         source = partial(passes.signs, seed, self.columns.commonest, self._levels)
         return self._add_up(source, count, self._keys, self._levels)
 
     def read(self, a: NDArray, codes: NDArray) -> NDArray:
-        """``Z_new Z' a``: the pairs' values on rows coded ``codes`` (-1, unseen, adds nothing).
-
-        ``a`` is one value or one row of values for each row of the kernel's own columns.
-        """
+        """Return ``Z_new Z' a`` for new rows ``codes`` (``-1`` unseen adds zero); ``a`` has ``n`` rows."""
         a, shape = self._checked_rows(a)
         codes = checked_codes(codes, self.columns.levels)
         unseen = self._unseen | (codes < 0).any(0)
@@ -91,10 +87,10 @@ class PairKernel:
         return out.reshape(len(codes), *shape[1:])
 
     def tables(self, a: NDArray) -> Iterator[tuple[int, int, NDArray]]:
-        """Each pair kept as ``(first, second, table)``: its part of ``Z Z' a`` by the two columns' levels.
+        """Yield ``(first, second, table)`` for each kept pair (``first < second``, working order).
 
-        ``first < second``, and the table has a last axis of vectors when ``a`` has. Pairs come in
-        the kernel's working order, not sorted.
+        Each ``table`` holds that pair's contribution to ``Z Z' a`` indexed by the two columns'
+        levels, with a trailing vector axis matching ``a`` when ``a`` is 2D.
         """
         a, shape = self._checked_rows(a)
         levels, width = self._levels, a.shape[1]
@@ -141,12 +137,12 @@ class PairKernel:
         return int(held + (work + copies) * BLOCK_BYTES + result + _SMALL)
 
     def _checked_rows(self, rows) -> tuple[NDArray[np.float64], tuple[int, ...]]:
-        """The rows as a matrix, and the shape they came in."""
+        """Return ``rows`` as a 2D float64 array and its original shape."""
         rows = np.asarray(rows, dtype=np.float64)
         if rows.ndim not in (1, 2) or len(rows) != self.n:
             raise ValueError(
-                f"NEON: expected values for {self.n} rows, as (rows,) or (rows, vectors); got "
-                f"shape {rows.shape}"
+                f"Expected a 1D or 2D array with {self.n} rows, got shape {rows.shape}. "
+                "Pass shape (rows,) or (rows, vectors)."
             )
         return (rows[:, None] if rows.ndim == 1 else rows), rows.shape
 

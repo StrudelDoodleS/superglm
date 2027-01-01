@@ -1,14 +1,13 @@
-"""Named designs made for the all-pairs solver: every column's own level effects, dense columns, a stack.
+"""Built-in named designs for the all-pairs solver: level effects, dense matrices and stacks.
 
-:class:`LevelEffects` is ``X`` for one indicator a level of coded columns, :class:`DenseColumns`
-for an explicit matrix such as a spline basis, and :class:`StackedDesign` puts designs side by
-side. Each is a ``named.NamedDesign`` over the same rows.
+:class:`LevelEffects` encodes 0/1 level indicators for coded columns, :class:`DenseColumns` wraps
+an explicit dense matrix (such as a spline basis) and :class:`StackedDesign` concatenates designs
+horizontally. All implement :class:`named.NamedDesign`.
 
-Method: a row lists its uncommon levels only. A level is named by its *slot*: row ``i`` holds
-``held[start[i] : start[i + 1]]``, ascending, so the slots of one column (``first[c]`` to
-``first[c + 1]``) lie together. A column's commonest level is what its other levels leave of the
-row's own total, so it costs nothing a row. Sums over rows are formed a piece of ``passes.PIECE``
-rows at a time and added in order, so they do not depend on the number of threads.
+Method: :class:`LevelEffects` stores each row's uncommon levels only, as ascending *slots*
+``held[start[i] : start[i + 1]]`` with column ``c`` occupying ``first[c] : first[c + 1]``. Each
+column's commonest level is recovered from row totals. Row reductions run over fixed
+``passes.PIECE`` blocks summed in order so results are independent of thread count.
 """
 
 from __future__ import annotations
@@ -91,7 +90,7 @@ class _Rows:
         raise NotImplementedError
 
     def multiply(self, coefficients: NDArray) -> NDArray:
-        """NEON: ``X B``."""
+        """Return ``X B`` for coefficient columns ``B``."""
         out, onto = np.empty((self.rows, coefficients.shape[1])), self.adder(coefficients)
 
         def fill(at):
@@ -104,12 +103,12 @@ class _Rows:
 
 
 class LevelEffects(_Rows):
-    """NEON: a named design with one 0/1 column for each level of coded columns.
+    """Named design with one 0/1 indicator column per level of selected coded columns.
 
-    NEON facts: ``columns`` the ``PairColumns`` the kernel uses; ``chosen`` the numbers of the
-    columns to give effects, all when ``None``; coefficients run column after column in that order,
-    level after level; a row at an unseen level (code -1) gets nothing from that column;
-    ``threads`` changes no bit of any result.
+    Takes ``columns`` (:class:`PairColumns`) and optional column indices ``chosen`` (all columns
+    when ``None``). Coefficients run column by column in ``chosen`` order, level by level. An
+    unseen level (code ``-1``) contributes zero to that column, and ``threads`` does not alter any
+    output bit.
     """
 
     def __init__(
@@ -153,7 +152,7 @@ class LevelEffects(_Rows):
         return onto
 
     def gather(self, rows: NDArray) -> NDArray:
-        """NEON: ``X' R``: the sum of the row values at each level."""
+        """Return ``X' R``, summing row values over each level."""
         rows = np.ascontiguousarray(rows, dtype=np.float64)
         out = np.empty((self.size, rows.shape[1]))
         for first in range(0, rows.shape[1], BLOCK):
@@ -169,7 +168,7 @@ class LevelEffects(_Rows):
         return out
 
     def gram(self, weights: NDArray) -> NDArray:
-        """NEON: ``X' W X``: the summed weight of the rows at each pair of levels."""
+        """Return ``X' W X``, the weighted row count for every pair of levels."""
         raw = np.zeros((self._first[-1] + 1,) * 2)
         weights = np.ascontiguousarray(weights, dtype=np.float64)
         # Every run of columns looks at all rows first, so one thread takes them in one.
@@ -197,7 +196,7 @@ class LevelEffects(_Rows):
 
 
 class DenseColumns(_Rows):
-    """NEON: a named design held as an explicit matrix, one row for each row of the table."""
+    """Named design backed by an explicit ``(rows, size)`` float64 matrix."""
 
     def __init__(self, matrix: NDArray, *, threads: int = 1):
         self._matrix, self.threads = np.asarray(matrix, dtype=np.float64), Threads(threads)
@@ -223,13 +222,14 @@ class DenseColumns(_Rows):
 
 
 class StackedDesign(_Rows):
-    """NEON: named designs side by side, their coefficients one after another."""
+    """Named designs concatenated side by side with their coefficients in order."""
 
     def __init__(self, parts: Sequence):
         rows = {part.rows for part in parts}
         if len(rows) != 1:
             raise ValueError(
-                f"NEON: the parts must have the same number of rows; they have {rows}."
+                f"StackedDesign parts must share one row count, got {rows}. "
+                "Pass at least one design, all with the same number of rows."
             )
         (self.rows,) = rows
         self.threads = max((part.threads for part in parts), key=lambda threads: threads.count)

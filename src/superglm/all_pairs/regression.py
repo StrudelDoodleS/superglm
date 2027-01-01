@@ -22,28 +22,32 @@ from superglm.all_pairs.named import NamedDesign, Smoothing, SmoothingPoint
 from superglm.all_pairs.passes import Threads
 from superglm.all_pairs.profile import Point
 
-#: Smoothing steps settle to this share of the tolerance, and a probe's regression is solved until
-#: its error adds this share of the probes' own standard error to the effective coefficients.
-#: Against 0.1 it saves up to 13% of the products, on the tables described in ``iterative``.
+#: Target factor for sub-tolerances: smoothing steps settle to ``FINER * tolerance``, and probes
+#: stop once their solve error is ``FINER`` of the probes' standard error (~13% fewer products vs 0.1).
 FINER = 0.3
 
 
 @dataclass(frozen=True)
 class PairsFit:
-    """NEON: result of ``fit_pairs``.
+    """Fitted result returned by :func:`reml.fit_pairs`.
 
-    Facts: ``coefficients`` named terms; ``lambdas`` one per penalty; ``shrinkage`` inf when REML
-    wants no pairs or there are none; ``pair_rows`` a, so that the pair coefficients are ``Z' a``;
-    ``fitted`` every row, zero-weight rows included; ``scale`` noise variance at weight one, nan
-    when not estimable; ``named_edf`` one per penalty, effective coefficients of its penalised
-    directions, so unpenalised directions are not counted; ``pairs_edf`` the same for the pairs;
-    ``log_shrinkage_error`` standard error of log shrinkage from the random probes, 0 on the direct
-    route, nan when the iterative route chose no pairs or they explain nothing; ``solve_error``
-    bound on the weighted root mean square distance of ``fitted`` from the converged fit at these
-    smoothing values;
-    ``rounds`` times the smoothing was re-estimated; ``products`` vectors passed to the kernel;
-    ``route`` "named only" when no pair is left to fit; ``converged`` false when a limit stopped it,
-    the solve missed the tolerance or no noise is left to estimate.
+    ``coefficients`` holds the named-term coefficients, ``lambdas`` one smoothing value per named
+    penalty, and ``shrinkage`` the pairs' shared shrinkage (``inf`` when REML omits pairs or none
+    remain). ``pair_rows`` is the row vector ``a`` such that pair coefficients are ``Z' a`` (zeros
+    when no pairs are fitted). ``fitted`` gives fitted values for every row including zero-weight
+    rows. ``scale`` is the noise variance at precision weight 1 (``nan`` when the named terms fit
+    exactly). ``named_edf`` and ``pairs_edf`` are effective coefficients on the penalised
+    directions of each named penalty and of the pairs, excluding unpenalised directions.
+    ``log_shrinkage_error`` is the probe-induced standard error of ``log(shrinkage)`` (``0.0`` on
+    the direct and ``"named only"`` routes; ``nan`` on Krylov when pairs are omitted, have zero
+    energy or have singular curvature). ``solve_error`` bounds the weighted root mean square
+    distance of ``fitted`` from the converged fit at these smoothing values and shrinkage.
+    ``rounds`` counts outer smoothing re-estimations, ``products`` counts non-padding vectors
+    passed to ``kernel.product``, and ``route`` is ``"direct"``, ``"krylov"`` or ``"named only"``.
+    ``converged`` is ``False`` when a step or block limit is reached, ``solve_error`` exceeds
+    tolerance, shrinkage stops at its lower search bound or the loss hits its rounding floor
+    during optimisation (an exact named-term fit warns and returns ``converged=True`` with
+    ``scale=nan``).
     """
 
     coefficients: NDArray
@@ -64,10 +68,10 @@ class PairsFit:
 
 @dataclass(frozen=True)
 class Data:
-    """The weighted regression both routes solve, in its own units.
+    """Weighted regression shared by both routes, scaled by exact powers of two.
 
-    The response and the weights are divided by powers of two near their sizes, which rounds
-    nothing and keeps the single-precision space in range, and the unpenalised fit is taken off.
+    Precision weights and response are divided by powers of two near their maxima (no rounding) to
+    keep float32 Krylov storage in range, with the unpenalised fit subtracted out.
     """
 
     named: NamedDesign

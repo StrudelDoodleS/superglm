@@ -1,15 +1,15 @@
-"""The exact route: the pairs' own Gram matrix, formed once and diagonalised once.
+"""Direct route: forms and diagonalises the pairs' Gram matrix once for exact REML traces.
 
-``DirectPairs`` counts the rows into ``Z'WZ``, ``Z'WX`` and ``Z'Wy`` and holds the eigenvectors of
-``Z'WZ``; every smoothing and shrinkage after that costs one factorisation of the named terms'
-size, because the pairs are then eliminated first. Nothing is random. ``solve_direct`` is the route.
-``direct_is_cheaper`` compares the work with the iterative route's.
+:class:`DirectPairs` builds ``Z' W Z``, ``Z' W X`` and ``Z' W y`` and eigendecomposes ``Z' W Z``.
+Each subsequent smoothing and shrinkage evaluation eliminates the pairs analytically and factors
+only the named-term block, with no random probes. :func:`solve_direct` runs this route and
+:func:`direct_is_cheaper` predicts whether it beats the iterative route.
 
-Method: a centred indicator of ``k`` levels lies in the ``k - 1`` directions orthogonal to the
-constant, so a pair needs ``(k_a - 1)(k_b - 1)`` coordinates, not ``k_a k_b``. With ``x`` a centred
-indicator without its commonest level, ``|indicator|^2 = x'(I + 11')x``; the Cholesky factor of
-``I + 11'`` gives orthonormal coordinates, so ``ZZ'`` and the penalty ``|u|^2`` are unchanged. A row
-adds only to the cells of levels that are not the commonest; the rest follows from the base row.
+Method: a centred ``k``-level indicator lies in the ``k - 1`` subspace orthogonal to ``1``, so
+each pair needs ``(k_a - 1)(k_b - 1)`` orthonormal coordinates. Dropping the commonest level gives
+``|indicator|^2 = x'(I + 11')x``; right-multiplying by the Cholesky factor of ``I + 11'`` preserves
+``Z Z'`` and the penalty ``|u|^2``. Rows only touch uncommon-level marks; the rest follows from the
+base mark.
 """
 
 from __future__ import annotations
@@ -30,27 +30,23 @@ from superglm.all_pairs.regression import FINER, Data, PairsFit, result, true_fi
 
 _EPS = float(np.finfo(np.float64).eps)
 
-# Predicted seconds on one core, set on whole fits of made-up tables on 31 December 2026 and 1
-# January 2027 (a busy server, so good to about a third). Exact against iterative, by rows and pair
-# coordinates, with interactions from weak to strong: 20,000 rows: 0.12 to 0.21 and 0.15 to 0.43 s
-# near 800, 0.59 and 0.44 at 1,516. 60,000: 0.24 to 0.30 and 0.38 to 2.7 near 800, 0.73 and 0.63 to
-# 1.7 at 1,516, 8.6 and 2.8 at 3,499. 200,000: 0.86 to 1.3 and 2.9 to 24 at 1,516, 9.6 and 3.9 at
-# 3,356. So the exact route stops being the cheaper one near 1,000, 1,800 and 2,500 coordinates.
-_EIGEN = 1.5e-10  # a coordinate cubed, for the eigenvectors
-_SOLVE = 2e-8  # a coordinate times the named coefficients squared, for the smoothing steps
-_ADD = 5e-9  # one addition to the pairs' Gram matrix
-_VECTORS = 200  # kernel products in one iterative fit: 80 to 600, more the stronger the pairs
-_ROW, _ENTRY = 6e-8, 1.5e-10  # a row and a partner entry it reads, for each vector
-_START = 0.08  # the iterative route's work that does not grow with the rows
-#: Beyond this many coordinates the exact route's matrices pass half a gigabyte.
+# Single-core wall-time model (seconds) calibrated on whole synthetic fits across 20k-200k rows
+# and 800-3,500 pair coordinates (crossover near 1,000-2,500 coordinates).
+_EIGEN = 1.5e-10  # per coordinate^3, for eigendecomposition of Z' W Z
+_SOLVE = 2e-8  # per coordinate * named^2, across smoothing steps
+_ADD = 5e-9  # per upper-triangle addition into the mark Gram
+_VECTORS = 200  # typical kernel-product vectors in one iterative fit
+_ROW, _ENTRY = 6e-8, 1.5e-10  # per row and per partner entry per iterative vector
+_START = 0.08  # fixed iterative overhead independent of row count
+#: Coordinate cap above which direct-route dense matrices exceed ~0.5 GB.
 _MOST_COORDINATES = 4000
 
 
 def direct_is_cheaper(kernel, named: int, counted: NDArray) -> bool:
-    """Whether the exact route is predicted to take less time beside ``named`` coefficients.
+    """Return whether the direct route is predicted to be faster beside ``named`` coefficients.
 
-    NEON: only the rows that ``counted`` flags go into it: rows of no weight must not change the route,
-    as the routes' answers differ by the random probes.
+    Uses only the positive-weight rows flagged by ``counted`` so zero-weight rows cannot switch
+    routes (whose answers differ by probe sampling error).
     """
     contrasts = np.asarray(kernel.columns.levels) - 1
     size = int(np.sum(np.outer(contrasts, contrasts)[np.asarray(kernel.columns.scale) > 0.0]))
@@ -101,12 +97,12 @@ def _add_rows(codes, levels, values, cross, weights, gram):
 
 
 class PairContrasts:
-    """Orthonormal coordinates for every pair's centred cells.
+    """Orthonormal contrast coordinates for every kept pair's centred cells.
 
-    NEON: ``tables[c]`` holds the coordinates of the ``c``-th column of some pair by level, with a
-    last row of zeros that code -1 (an unseen level) reaches; ``steps[c]`` those of its commonest
-    level, then what each of its other marks adds to them. ``pairs`` lists two columns, the pair's
-    coordinates and the marks of its table.
+    ``tables[c]`` holds the coordinates of used column ``c`` by level, with a trailing row of zeros
+    reached by code ``-1`` (unseen). ``steps[c]`` holds the commonest level's coordinates followed
+    by the increments added by each uncommon (or unseen) mark. ``pairs`` lists
+    ``(a, c, coordinate_slice, mark_indices)`` for every kept pair.
     """
 
     def __init__(self, columns):
@@ -176,7 +172,7 @@ class DirectPairs:
             block = np.eye(named.size)[:, start : start + BLOCK]
             cross[:, start : start + BLOCK] = contrasts.count(weight * named.multiply(block))
         values, vectors = eigh(outer, overwrite_a=True, check_finite=False, driver="evd")
-        # NEON: levels that never meet leave directions that ``Z'WZ`` holds only by rounding.
+        # Drop directions where levels never co-occur and Z' W Z has only rounding noise.
         empty = np.searchsorted(values, len(values) * _EPS * values.max(initial=0.0), side="right")
         self.values, self.vectors = values[empty:], vectors[:, empty:]
         self.named = cross.T @ self.vectors  # X'WZ
@@ -188,14 +184,13 @@ class DirectPairs:
         return self.contrasts.fitted(self.vectors @ pairs)
 
     def gather(self, rows: NDArray) -> NDArray:
-        """NEON: ``Z' rows``."""
+        """Return ``Z' rows`` in the retained eigenvector basis of ``Z' W Z``."""
         return self.vectors.T @ self.contrasts.count(rows[:, None])[:, 0]
 
     def row_vector(self, pairs: NDArray) -> NDArray:
-        """NEON: the shortest ``a`` with ``Z' a = pairs``: ``W Z (Z'WZ)^-1 pairs``, refined once.
+        """Return minimum ``W^-1``-norm ``a`` solving ``Z' a = pairs``: ``W Z (Z' W Z)^-1 pairs``, refined once.
 
-        At the solution the residuals over the shrinkage are another, but so long at a small one
-        that their last digits outweigh ``pairs``.
+        Using ``residuals / shrinkage`` instead loses precision when ``shrinkage`` is small.
         """
         rows = self.weights * self.fitted(pairs / self.values)
         return rows + self.weights * self.fitted((pairs - self.gather(rows)) / self.values)
@@ -214,8 +209,7 @@ class DirectProfile:
         self.largest = float(direct.values[-1]) if left > rounding * whole else 0.0
 
     def _solve(self, shrinkage: float) -> tuple[NDArray, NDArray, NDArray, NDArray, float, float]:
-        """The pairs eliminated at ``lam``: the kept shares ``lam / (values + lam)``, the factor of
-        what is left on the named coefficients, those, ``lam u``, the loss and the pairs' edf."""
+        """Eliminate pairs at ``shrinkage``: returns kept shares, named factor, ``b``, ``shrinkage * u``, loss and pairs edf."""
         direct = self.direct
         kept = 1.0 / (1.0 + direct.values / shrinkage)  # 1 without pairs
         scaled = direct.named * (kept / shrinkage)
@@ -293,7 +287,7 @@ def solve_direct(
     tolerance: float,
     max_rounds: int,
 ) -> PairsFit | None:
-    """The exact route; ``None`` when the named terms leave nothing for the pairs."""
+    """Run the direct route, returning ``None`` when the named terms span all pair directions."""
     direct = DirectPairs(kernel.columns, data.named, data.weights, data.response)
     problem = _Whole(data, direct)
     if not problem.profile(lambdas).largest > 0.0:

@@ -1,19 +1,19 @@
-"""Short lists of keys for rows, so that a product visits few pairs of them.
+"""Compressed per-row key lists that reduce the number of pairs visited in a kernel product.
 
-Only uncommon levels are listed: a column's commonest level follows from totals. A row with
-``q`` uncommon levels has ``q (q - 1) / 2`` pairs of them, which is what a product costs. Columns
-whose uncommon levels tend to fall on the same rows are read together as a *bundle*: a
-combination of two or more of a bundle's levels that enough rows share becomes one *key*, and
-every other uncommon level is a key of its own. A row then has fewer keys, hence far fewer
-pairs, and the pair tables are unchanged because a key's entry is added to each level it holds.
+Only uncommon levels are listed because each column's commonest level follows from totals. A row
+with ``q`` uncommon levels visits ``q (q - 1) / 2`` pairs. Correlated columns are grouped into a
+*bundle*: any combination of two or more uncommon levels in a bundle shared by enough rows becomes
+one joint *key*, and each remaining uncommon level is a *key* of its own. Each row then carries
+fewer keys and far fewer partner pairs, while pair tables stay unchanged because a joint key's sum
+is distributed back to its levels.
 
-:func:`choose_bundles` picks the bundles from a sample of rows, and :func:`row_keys` lists every
-row's keys by the numbers that ``level_table`` gives the levels.
+:func:`choose_bundles` groups columns from a row sample, and :func:`row_keys` builds :class:`RowKeys`
+in the working level numbering of ``level_table``.
 
-Method: column co-coding (Elgohary, Boehm, Haas, Reiss and Reinwald, *Compressed linear algebra
-for large-scale machine learning*, PVLDB 9(12), 2016), which joins correlated columns greedily on
-a sample of rows. Here the bundles are chosen by a product's predicted time, not by size, and
-combinations few rows have stay apart. The choice affects time and rounding only.
+Method: greedy column co-coding (Elgohary, Boehm, Haas, Reiss and Reinwald, *Compressed linear
+algebra for large-scale machine learning*, PVLDB 9(12), 2016), guided here by predicted product
+time rather than storage size and keeping rare combinations unmerged. Bundle choice affects speed
+and floating-point rounding only.
 """
 
 from __future__ import annotations
@@ -29,27 +29,27 @@ from numpy.typing import NDArray
 from superglm.all_pairs.columns import PairColumns, used_columns
 from superglm.all_pairs.level_table import LevelTable
 
-# About the nanoseconds, on one core of an EPYC 9645, that a block of 16 costs one way: to read an
-# entry of a partner list, to read a row's key, and to keep a place for a key beside another's.
-# Of the five settings tried on two wide tables, from half to twice these, none was faster.
+# Per-operation nanoseconds (16-vector block, one way, EPYC 9645): reading a partner entry,
+# visiting a row key, and holding a workspace slot beside another level.
 ENTRY_COST, VISIT_COST, PLACE_COST = 1.4, 5.0, 3.5
-# Rows the bundles are chosen from: a product was no faster with four times as many.
+# Evenly spaced rows sampled to choose bundles; larger samples gave no faster products.
 SAMPLE_ROWS = 16_384
-# Largest table of joint codes looked up directly; past it they are numbered by sorting.
+# Maximum joint-code cardinality numbered by direct table lookup; above this, fall back to sorting.
 LOOKUP_SIZE = 1 << 22
 
 
 class RowKeys(NamedTuple):
-    """Every row's keys, listed by key: its levels, its rows, and the later keys each row pairs it with.
+    """Row lists and later-partner lists indexed by key, partitioned by bundle and thread block.
 
-    ``keys`` splits the keys by bundle; key ``j`` holds ``levels[level_start[j] : level_start[j + 1]]``.
-    Its rows are ``rows[row_start[j] : row_start[j + 1]]``, ascending, and ``partners``, from
-    ``partner_start[j]``, lists the later keys of each in turn (``partner_count``). A partner is
-    named by its level when it holds one, else by the number of levels plus its joint number:
-    ``joints`` splits those by bundle, and joint ``g`` holds ``joint_levels[joint_start[g] : ...]``.
-    Partners of key ``j`` are joints of later bundles and levels from ``reach[j]`` on. The rows come
-    in one block a thread, from ``edges[b]`` to ``edges[b + 1]``, and those of key ``j`` in block
-    ``b`` start at place ``visit[b, j]`` of ``rows``.
+    ``keys`` delimits each bundle's keys. Key ``j`` spans levels
+    ``levels[level_start[j] : level_start[j + 1]]`` on ascending rows
+    ``rows[row_start[j] : row_start[j + 1]]``. For each such row entry ``e``, ``partners`` holds
+    ``partner_count[e]`` later keys in order from ``partner_start[j]``. A partner is encoded as
+    its working level number for a single-level key, or as ``n_levels + g`` for joint key ``g``
+    (delimited by ``joints`` and ``joint_start`` in ``joint_levels``). Every partner of key ``j``
+    is either a joint key of a later bundle or a working level from ``reach[j]`` onwards. Rows are
+    split into thread blocks ``edges[b] : edges[b + 1]``, with key ``j``'s slice in block ``b``
+    starting at ``visit[b, j]`` in ``rows``.
     """
 
     keys: NDArray[np.int64]
@@ -79,11 +79,12 @@ class RowKeys(NamedTuple):
 
 
 def row_keys(codes, table: LevelTable, counted, threads: int) -> RowKeys:
-    """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles.
+    """Build :class:`RowKeys` for ``codes`` (original column order, ``-1`` unseen) and ``table``.
 
-    NEON: a bundle's keys are all its levels, then the combinations of them that enough of the rows
-    ``counted`` have to save more time than places beside every level cost: one for the
-    combination's own sums, and one to pass them to its levels.
+    Each bundle emits all its uncommon levels as keys, followed by multi-level combinations that
+    occur on enough positive-weight rows (``counted``) for their saved visits to outweigh the two
+    workspace sweeps across all levels: one for the joint key's own sums and one to pass partner
+    sums back to its constituent levels.
     """
     joint = np.empty((len(codes), len(table.bundles) - 1), np.int64, order="F")
     found = [_combinations(codes, table, b, joint[:, b]) for b in range(joint.shape[1])]
@@ -225,18 +226,18 @@ def _list_partners(joint, code_start, key_of, names, partner_start, partners):
 
 
 def choose_bundles(codes, columns: PairColumns) -> list[list[int]]:
-    """Columns to read together, by their original numbers; columns with no pair left are dropped.
+    """Return column bundles (original indices) ordered by total level count, dropping unused columns.
 
-    Starts with every column alone and keeps joining the two bundles that save most, by the
-    predicted time of a product on evenly spaced rows. Bundles come out with the fewest levels
-    first, which keeps the largest table a product holds small.
+    Starts with one column per bundle and greedily merges the pair that saves the most predicted
+    product time on evenly spaced positive-weight rows. Smallest bundles come first to minimise the
+    largest per-bundle table held during a pass.
     """
     used = used_columns(columns)
     used = used[np.argsort(columns.levels[used], kind="stable")]
     rows = np.flatnonzero(columns.counted)
     step = max(len(rows) // SAMPLE_ROWS, 1)
     rows = rows[::step]
-    # Each bundle's key, numbered from 1, or 0. The first row is made up, to keep 0 in every count.
+    # Bundle keys start at 1 (0 means commonest); synthetic row 0 keeps 0 in every count.
     sample = np.zeros((len(rows) + 1, len(used)), np.int64, order="F")
     bundles, keys = [[c] for c in used.tolist()], np.zeros(len(used), np.int64)
     for i, c in enumerate(used):
@@ -244,12 +245,12 @@ def choose_bundles(codes, columns: PairColumns) -> list[list[int]]:
         found, sample[:, i] = _numbered(sample[:, i], columns.levels[c] + 2)
         keys[i] = len(found) - 1
     on = (sample > 0).astype(np.float32)
-    both = on.T @ on  # rows with a key in each of two bundles
+    both = on.T @ on
     joint, counted = np.maximum.outer(keys, keys), np.zeros(both.shape, bool)
 
     def savings():
-        """Nanoseconds saved by joining two bundles: the most it could be until ``joint`` is counted."""
-        # A row that has a bundle's key has this many keys, on average over such rows.
+        """Predicted nanoseconds saved by merging two bundles (upper bound until ``joint`` is counted)."""
+        # Mean active keys per row among rows active in each bundle.
         read = both.sum(axis=1) / np.maximum(np.diagonal(both), 1.0)
         visits = step * both * (VISIT_COST + ENTRY_COST * (read[:, None] - 1.0))
         places = (keys.sum() - np.add.outer(keys, keys) + joint) ** 2.0 - keys.sum() ** 2.0

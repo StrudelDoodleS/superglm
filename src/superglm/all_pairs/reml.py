@@ -26,18 +26,15 @@ from superglm.all_pairs.regression import FINER, Data, PairsFit, result
 __all__ = ["NamedDesign", "PairsFit", "Penalty", "fit_pairs"]
 
 _EPS = float(np.finfo(np.float64).eps)
-#: The named terms' smoothing on their own, which the pairs start from, settles to this share of the
-#: statistical error. On the tables of ``climb`` 0.3 saved a factorisation at most, 0.003 took up to 8
-#: more, and all three took the same kernel calls.
+#: Tolerance for the initial named-only REML fit supplying the starting smoothing values.
 _ALONE = 0.03
-#: NEON: centring wipes out a random probe of one pair of two-level columns three times in eight, and a
-#: fit whose probes are all wiped out finds no pairs: one time in seven with 2 probes, in 2,500 with 8.
+#: Minimum probes on the iterative route: centring zeroes a 2x2 pair's Rademacher probe with
+#: probability 3/8, so all probes vanish with probability ~1/7 at 2 probes vs ~1/2,500 at 8.
 _LEAST_PROBES = 8
-#: NEON: a residual is rounding when its root mean square is below this many units of the raw response's.
-#: Exact fits left 0.1 to 0.9 of one, on bases from an intercept to raw powers up to the fifth.
+#: Multiplier of machine epsilon for classifying a residual RMS as rounding noise relative to the
+#: raw response norm (exact fits across simple to degree-5 polynomial bases left 0.1-0.9 of eps).
 _ROUNDING = 16.0
-#: NEON: named terms that leave a larger share of the response than this at their lowest smoothing do not
-#: fit it exactly. An exact fit leaves 1e-8 of it there, more where the penalty outweighs the data.
+#: Residual energy share at lowest smoothing above which named terms cannot fit the response exactly.
 _NEAR_EXACT = 1e-3
 
 
@@ -62,57 +59,67 @@ def fit_pairs(
     tolerance: float = 0.01,
     max_rounds: int = 50,
 ) -> PairsFit:
-    """NEON: fit named terms beside every pair of columns, all smoothing and shrinkage by REML.
+    """Fit named terms beside all pairs of coded columns, choosing smoothing values and shrinkage by REML.
 
-    NEON facts, parameters: ``named`` a ``NamedDesign``; ``penalties`` its quadratic penalties;
-    ``kernel`` a ``PairKernel`` over the same rows (the direct route also reads
-    ``kernel.columns``); ``response`` one value a row, ignored where the weight is zero;
-    ``weights`` precision weights, default one, noise variance is scale / weight, only rows with
-    positive weight count; ``probes`` random regressions behind the effective coefficients on the
-    iterative route, 8 or more, more probes give a smaller ``log_shrinkage_error``; ``seed`` fixes
-    them, the same seed gives the same fit; ``start`` smoothing values and shrinkage (inf for no
-    pairs) to begin from, moved into the range that is searched; ``route`` "auto" picks the cheaper
-    by predicted work, "direct" is exact, "krylov" iterative; ``tolerance`` share of the fitted
-    values' typical statistical error allowed to the solve and to the last change; ``max_rounds``
-    most times the smoothing is re-estimated, 0 keeps ``start`` as it is and only solves. The fit
-    runs on ``kernel.threads`` threads; their number changes no bit of it.
+    Fits ``y = X b + Z u + e`` with quadratic smoothing penalties ``penalties`` on the named terms
+    ``named`` and one shared shrinkage on the pairs represented by ``kernel`` (whose ``columns``
+    are also read on the direct route). ``response`` has one entry per row and is ignored where
+    ``weights`` is zero. ``weights`` are non-negative precision weights (default ones; noise
+    variance is ``scale / weight``), and only positive-weight rows enter the fit.
 
-    NEON facts, warns: ``RuntimeWarning`` when the named terms fit the response exactly; the scale
-    is then nan and no pairs are fitted.
+    ``route`` selects ``"direct"`` (forms and diagonalises ``Z' W Z`` for exact REML traces),
+    ``"krylov"`` (iterative pair space using ``probes >= 8`` Rademacher probes seeded by ``seed``;
+    more probes reduce ``log_shrinkage_error``), or ``"auto"`` (picks the faster predicted route).
+    ``start`` supplies initial ``(lambdas, shrinkage)`` (use ``inf`` for no pairs); smoothing
+    values are clipped to the search range when ``max_rounds > 0`` and held unclipped when
+    ``max_rounds == 0``. ``tolerance`` caps ``solve_error`` and the final step change as a share
+    of the fitted values' typical statistical error. ``max_rounds`` limits outer smoothing updates
+    (``0`` requires ``start`` and solves at fixed parameters). Execution uses ``kernel.threads``
+    threads with bit-identical results across thread counts.
+
+    Emits ``RuntimeWarning`` when the named terms fit the response exactly (zero residual up to
+    rounding), returning ``scale=nan`` and fitting no pairs.
     """
     if route not in ("auto", "direct", "krylov"):
-        raise ValueError(f'NEON: route must be "auto", "direct" or "krylov"; it is {route!r}.')
+        raise ValueError(
+            f'route must be "auto", "direct" or "krylov"; got {route!r}. '
+            "Pass one of those three route names."
+        )
     response = np.asarray(response, dtype=np.float64)
     weights = np.ones(len(response)) if weights is None else np.asarray(weights, dtype=np.float64)
     if response.ndim != 1 or weights.shape != response.shape or kernel.n != len(response):
         raise ValueError(
-            "NEON: response and weights need one value for each row of the pair columns; "
-            f"rows {kernel.n}, response {response.shape}, weights {weights.shape}."
+            "response and weights must supply one value for each row of the pair columns "
+            f"({kernel.n} rows); got response shape {response.shape} and weights shape "
+            f"{weights.shape}."
         )
     if not np.all(np.isfinite(weights)) or np.any(weights < 0.0) or not np.any(weights > 0.0):
-        raise ValueError("NEON: weights must be finite, not negative, and not all zero.")
+        raise ValueError("weights must be finite, non-negative and positive on at least one row.")
     used = weights > 0.0
     if not np.all(np.isfinite(response[used])):
-        raise ValueError("NEON: response must be finite on every row with positive weight.")
+        raise ValueError("response must be finite on every row with positive weight.")
     if probes < _LEAST_PROBES and route != "direct":
-        raise ValueError(f"NEON: probes must be at least {_LEAST_PROBES}; it is {probes}.")
+        raise ValueError(
+            f"probes must be at least {_LEAST_PROBES} on the iterative route; got {probes}. "
+            'Increase probes or pass route="direct".'
+        )
     if not tolerance > 0.0:
-        raise ValueError(f"NEON: tolerance must be above zero; it is {tolerance}.")
+        raise ValueError(f"tolerance must be greater than zero; got {tolerance}.")
     if max_rounds < 0 or (max_rounds == 0 and start is None):
         raise ValueError(
-            "NEON: max_rounds must be 1 or more, or 0 to keep the smoothing values and shrinkage "
-            f"given as start; it is {max_rounds}, and start is {start}."
+            "max_rounds must be at least 1, or 0 together with start to hold smoothing values "
+            f"and shrinkage fixed; got max_rounds={max_rounds} and start={start}."
         )
     if start is not None:
         start = np.array(start[0], dtype=np.float64, ndmin=1), float(start[1])
         if len(start[0]) != len(penalties) or not np.all((start[0] > 0.0) & np.isfinite(start[0])):
             raise ValueError(
-                "NEON: start needs one finite smoothing value above zero for each of the "
-                f"{len(penalties)} penalties; it has {start[0]}."
+                "start must provide one finite positive smoothing value for each of the "
+                f"{len(penalties)} penalties; got {start[0]}."
             )
         if not start[1] > 0.0:
             raise ValueError(
-                f"NEON: start's shrinkage must be above zero, inf for no pairs; it is {start[1]}."
+                f"start's shrinkage must be greater than zero (use inf for no pairs); got {start[1]}."
             )
 
     values, threads = np.where(used, response, 0.0), Threads(kernel.threads)
@@ -158,10 +165,10 @@ def _power_of_two(size: float) -> float:
 def _prepare(
     named: NamedDesign, penalties, response: NDArray, weights: NDArray, threads: Threads
 ) -> Data:
-    """The weighted regression in its own units, with the unpenalised columns' fit taken off.
+    """Scale the regression by powers of two and project out the unpenalised columns.
 
-    A response with a large mean would otherwise lose digits in every sum of squares. NEON: the
-    second pass takes off what rounding left of the first, which grows with the columns' collinearity.
+    Removing the unpenalised fit prevents cancellation when the response has a large mean; the
+    second pass removes rounding error left by collinear unpenalised columns on the first.
     """
     rows = int(np.count_nonzero(weights))
     weight_unit = _power_of_two(float(np.max(weights)))
@@ -191,12 +198,11 @@ def _prepare(
 
 
 def _fits_exactly(data: Data, alone: Stored, square: float, held: bool) -> bool:
-    """NEON: whether the named terms leave nothing but rounding to estimate the noise from.
+    """Return whether the named terms leave only rounding noise, preventing scale estimation.
 
-    ``square`` is the sum of squares of the raw response, whose rounding stays in every residual.
-    With the smoothing ``held`` the penalised loss is zero only when the unpenalised columns fit the
-    response. Otherwise it also falls to zero when all named columns together do, with rows to
-    spare: columns that could fit any response show nothing by it, and REML smooths them as usual.
+    ``square`` is the raw weighted response norm squared. When smoothing is ``held``, only an
+    exact unpenalised fit qualifies; otherwise an exact fit across all named columns with spare
+    degrees of freedom also triggers (saturated named columns are smoothed normally by REML).
     """
     rounding, whole = (_ROUNDING * _EPS) ** 2 * square, alone.space.target_squares[0]
     if data.freedom <= 0 or whole <= rounding:
@@ -207,17 +213,17 @@ def _fits_exactly(data: Data, alone: Stored, square: float, held: bool) -> bool:
     if alone.squares[0] > _NEAR_EXACT * whole:
         return False
     rest = data.root * data.response
-    for _ in range(3):  # NEON: each takes off what the lowest smoothing left of the last
+    for _ in range(3):  # each pass removes what lowest smoothing left in range(X)
         rest = data.eliminate(fixed, rest)
     spare = data.freedom - np.sum(fixed.rank_terms - fixed.traces)
     return bool(rest @ rest <= rounding and spare > 0.5)
 
 
 def _exact_fit(data: Data, alone: Stored, lambdas: NDArray) -> PairsFit:
-    """NEON: the named terms' fit, with a warning that it leaves no noise to estimate."""
+    """Return the named-only fit and warn that zero residual prevents noise estimation."""
     warnings.warn(
-        "NEON: the named terms fit the response exactly, so the noise variance cannot be "
-        "estimated: scale is nan, and no pairs were fitted.",
+        "The named terms fit the response exactly, so the noise variance cannot be estimated; "
+        "returning scale=nan with no pairs fitted.",
         RuntimeWarning,
         stacklevel=3,
     )

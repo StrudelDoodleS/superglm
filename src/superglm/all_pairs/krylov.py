@@ -1,17 +1,17 @@
-"""One growing space of pair coefficients: its row vectors, their images and its small matrices.
+"""Growing subspace (*space*) of pair-coefficient directions, their images and small matrices.
 
-Pair coefficients are ``u = Z' W^(1/2) B c``: ``PairSpace`` stores the row vectors ``B`` and their
-images ``I = M B``, ``M = W^(1/2) Z Z' W^(1/2)``, one block of kernel products each time it grows.
-The REML profile of the fit kept to the space is in ``projected``.
+A *space* restricts pair coefficients to ``u = Z' W^(1/2) B c``. :class:`PairSpace` stores row
+vectors ``B`` and images ``I = M B`` (``M = W^(1/2) Z Z' W^(1/2)``) in float32, growing by one
+kernel-product block at a time, and maintains double-precision small matrices for ``projected``.
+A *probe* is an auxiliary regression on ``Z z`` with Rademacher (+1/-1) cell signs ``z``, used to
+estimate REML traces without forming ``Z' W Z``.
 
-Method: the space is grown by the residuals of the fit and of one more regression for each random
-probe, with the parameters re-chosen inside the space as it grows. That is the generalised Krylov
-subspace method of Lampe, Reichel and Voss (2012, *Linear Algebra Appl.* 436(7), 2845-2865). At
-fixed smoothing it is block conjugate gradients from ``[Z'Qy, C z_1, ..., C z_m]``, whose probe
-columns do the work of a randomised preconditioner at every shrinkage at once (Chen, Huber, Lin and
-Zaid 2025, arXiv:2501.18717, Theorem 3.3). Nothing relies on the basis being orthogonal: residuals
-and the small matrices are formed from the stored vectors, so a direction left out of a block stays
-in the next residual.
+Method: generalised Krylov subspace grown by residuals of the response and probe regressions as
+parameters update (Lampe, Reichel and Voss 2012, *Linear Algebra Appl.* 436(7), 2845-2865). At
+fixed smoothing this reduces to block CG from ``[Z' Q y, C z_1, ..., C z_m]``, whose probe columns
+act as a randomised preconditioner across all shrinkages simultaneously (Chen, Huber, Lin and Zaid
+2025, arXiv:2501.18717, Theorem 3.3). Orthogonality of ``B`` is not assumed because residuals and
+small matrices are computed directly from the stored vectors.
 """
 
 from __future__ import annotations
@@ -25,13 +25,10 @@ from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.passes import aligned_blocks
 from superglm.all_pairs.regression import Data
 
-#: Rows taken at a time, so that a chunk stays in a core's own cache: 512 to 4,096 rows took the same.
-#: A residual is formed in single precision, 30 ms against 49 with 100,000 rows and 168 vectors. The
-#: small matrices are not: theirs would take 15 ms and not 39, but errors of 5e-8 moved the shrinkage
-#: by 2e-6 when the rows were shuffled, and lost "no pairs" where it is right.
+#: Cache-sized row chunk for pass loops. Residuals use float32 for bandwidth, whereas small
+#: matrices stay float64 because single-precision errors perturb shrinkage and break "no pairs".
 _CHUNK = 2048
-#: Directions of the space whose scaled eigenvalue is a smaller share of the largest are left out of
-#: the projected fit: single-precision images carry a rounding of 2**-24, about 6e-8.
+#: Relative eigenvalue floor for retaining space directions, matching float32 image rounding (2**-24).
 SPACE_FLOOR = 1e-7
 
 
@@ -178,12 +175,10 @@ class PairSpace(SmallSpace):
         return self._pass(gathered)[0]
 
     def gains(self, outer: NDArray, right: NDArray, shrinkage: float) -> NDArray:
-        """What each block took off every target's penalised loss, (blocks, targets).
+        """Return each block's reduction in penalised loss per target, shape ``(blocks, targets)``.
 
-        ``outer`` and ``right`` are the space's with the named terms taken off
-        (``projected.Stored``). Blocks from before the last compression are not among them. A
-        block Cholesky factorisation of the projected normal equations: its leading blocks factor
-        the equations of every earlier space. Directions that ``M`` annihilates are skipped.
+        Uses a block Cholesky factorisation of the projected normal equations (excluding blocks
+        folded into an earlier compression), skipping directions annihilated by ``M``.
         """
         k, width = right.shape
         inner = outer + shrinkage * self.inner

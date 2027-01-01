@@ -1,9 +1,9 @@
-"""The REML profile of a fit whose pair coefficients are kept to a few stored directions.
+"""REML profile of a fit whose pair coefficients are restricted to the stored space.
 
-``Stored`` takes the named terms off a space's small matrices (``krylov``) at one set of smoothing
-values, and does only the new block's share of that when the space has grown. ``ProjectedProfile``
-is the exact fit with the pairs kept to the space: small matrices only, so it is available at any
-shrinkage without a kernel product.
+:class:`Stored` eliminates the named terms from a space's small matrices (``krylov``) at one set
+of smoothing values, updating only the new block when the space grows. :class:`ProjectedProfile`
+evaluates the exact-algebra fit restricted to that space using small matrices only, so any
+shrinkage can be evaluated without a kernel product.
 """
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ _EPS = float(np.finfo(np.float64).eps)
 
 
 class Stored:
-    """The regression with the pairs kept to a growing space, as ``climb`` steps in it.
+    """Projected regression on a growing pair space, supplying profiles to :class:`climb.Climb`.
 
-    It keeps the last smoothing it was read at, so that a turn at the same smoothing factors
-    nothing and eliminates the named terms from the new block only. ``P = I - W^(1/2) X A^-1 X'
-    W^(1/2)`` takes the named terms off: ``plain`` is ``A^-1 X'W^(1/2)`` times the targets,
-    ``squares`` each target's sum of squares under ``P``, ``outer`` is ``(M B)' P (M B)`` and
-    ``right`` is ``(M B)' P`` times the targets.
+    Caches the last smoothing evaluation so a turn at unchanged smoothing factors nothing and
+    eliminates the named terms only from newly appended columns. With
+    ``P = I - W^(1/2) X A^-1 X' W^(1/2)``: ``plain`` is ``A^-1 X' W^(1/2) targets``, ``squares``
+    holds each target's ``P``-projected squared norm, ``outer`` is ``(M B)' P (M B)`` and
+    ``right`` is ``(M B)' P targets``.
     """
 
     fixed: SmoothingPoint
@@ -87,14 +87,14 @@ class ProjectedProfile:
         self._loads = self.directions.T @ stored.right
         self._solved = solved @ self.directions  # A^-1 X'WZ
         self.largest = float(self._values.max(initial=0.0))
-        # NEON: the named terms come off in double precision, the pairs in single
+        # Named terms are projected in float64, pair directions in float32.
         rounding = stored.data.rows * _EPS * stored.space.target_squares[0]
         self.least = max(rounding, SPACE_FLOOR * self.squares[0])
         self._last: Point | None = None
 
     @cached_property
     def _log_weights(self) -> tuple[NDArray, float]:
-        """Weights ``w`` with ``z' log(I + C/lam) z = sum w log(1 + e/lam)``, and what ``e = 0`` holds."""
+        """Return mode weights ``w`` for ``sum w log(1 + e/lam)`` and the unresolved trace of ``C`` (entering as ``rest / lam``)."""
         squares = np.mean(self._loads[:, 1:] ** 2, axis=1)
         clear = self._values > 1e-12 * self.largest
         first = np.divide(squares, self._values, where=clear, out=np.zeros_like(squares))
@@ -102,11 +102,11 @@ class ProjectedProfile:
         return weights, max(float(np.mean(self.squares[1:]) - first.sum()), 0.0)
 
     def _losses(self, shrinkages: NDArray) -> NDArray:
-        """Each target's penalised residual sum of squares, (targets, shrinkages)."""
+        """Each target's penalised residual sum of squares, shape ``(targets, shrinkages)``."""
         shrunk = 1.0 / (self._values[:, None] + shrinkages)
         losses = self.squares[:, None] - (self._loads.T**2) @ shrunk
         losses[0] = np.maximum(losses[0], self.least)
-        return np.maximum(losses, 0.0)  # NEON: rounding can take a probe's below zero
+        return np.maximum(losses, 0.0)  # rounding can push a probe loss below zero
 
     def criterion(self, shrinkages: NDArray) -> NDArray:
         shrinkages = np.asarray(shrinkages, dtype=float)
@@ -169,11 +169,11 @@ class ProjectedProfile:
         )
 
     def _with_probes(self, most: NDArray, shares: NDArray, shrinkage: float) -> NDArray:
-        """The named terms' own ``most`` less what the pairs take from it, and the pairs' own.
+        """Adjust named-term ``most`` for what the pairs absorb, and append the pairs' edf.
 
-        What they take lies between its value in the stored space and the whole. The probes' mean
-        counts by its precision against that range, so noise larger than the range leaves the
-        space's value. NEON: a term with no range left is not corrected.
+        The amount absorbed lies between the space's lower bound ``least`` and ``most``. The probe
+        mean is shrunk towards ``least`` by its precision relative to that interval; a term with
+        no remaining interval keeps ``least`` unchanged.
         """
         if not len(shares):
             return np.append(most, 0.0)

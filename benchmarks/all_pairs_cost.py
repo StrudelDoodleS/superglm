@@ -190,7 +190,7 @@ def whole_fit(rows: int, columns: int, threads: int, ridges: str, effects: int, 
 
 
 def main() -> None:
-    import resource  # NEON: Unix only, and the tests read this file's table on every platform
+    import resource  # Unix only; kept local so tests on all platforms can import made_up_table
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--part", choices=["kernel", "fit"], default="kernel")

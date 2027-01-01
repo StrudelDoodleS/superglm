@@ -1,15 +1,13 @@
-"""Arithmetic on blocks of 16 numbers, as vector code.
+"""Vectorised arithmetic on 16-double blocks via Numba LLVM intrinsics.
 
-Every array of the all-pairs kernel is a list of blocks, one number for each of 16 vectors.
-Numba compiles a fixed inner loop of 16 to scalar instructions unless its superword vectoriser
-is on, and that is a switch for the whole process. These functions emit LLVM vector instructions
-instead, so they are vector code on every processor whatever the switch says; LLVM splits a
-16-wide operation into the widths the processor has. :func:`scatter` and :func:`gather`, the
-two loops that read the lists of keys, keep their block in registers throughout.
+Every kernel array stores blocks of 16 float64 lanes (one per vector). Numba compiles fixed
+16-wide loops as scalar code unless process-wide SLP vectorisation is enabled; emitting LLVM
+vector instructions directly guarantees vectorised code on every CPU regardless of that switch.
+:func:`scatter` and :func:`gather` keep their working block in registers across the index loop.
 
-Method: ``numba.extending.intrinsic`` with IR from llvmlite. The operations are ordinary IEEE
-additions and products in the order written: no reassociation and no fused multiply-add, so the results are the
-same on every processor.
+Method: ``numba.extending.intrinsic`` emitting llvmlite IR with strict IEEE float64 addition and
+multiplication in written order (no reassociation, no FMA), keeping results bit-identical across
+processors.
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ def _load(builder, address, kind, align: int):
 
 
 def _load_block(builder, address):
-    # Aligned for one double only: a caller's array need not start on a vector boundary.
+    # Scalar alignment only: caller arrays need not start on a vector boundary.
     return _load(builder, address, _VECTOR, _DOUBLE)
 
 
@@ -78,7 +76,7 @@ def _for_each_row(builder, table, indices, index_type, count, start, body):
 
 
 def _emitted(kinds, body):
-    """The signature and the code of an intrinsic that returns nothing, ``body`` its instructions."""
+    """Build a void Numba intrinsic signature and codegen callback from ``body``."""
 
     def codegen(context, builder, signature, arguments):
         body(builder, *arguments)
@@ -89,7 +87,7 @@ def _emitted(kinds, body):
 
 @intrinsic
 def _scatter(typingctx, table, indices, index, count, block):
-    """Addresses of a table, an index list and a block; ``index`` only carries the list's type."""
+    """Emit ``table[indices[j]] += block`` for ``j < count``; ``index`` supplies only the index dtype."""
 
     def body(builder, table, indices, index, count, block):
         value = _load_block(builder, block)
@@ -105,7 +103,7 @@ def _scatter(typingctx, table, indices, index, count, block):
 
 @intrinsic
 def _gather(typingctx, table, indices, index, count, start, block):
-    """As :func:`_scatter`, with the address of the block the sum starts from."""
+    """Emit ``block += start + sum(table[indices[j]])`` for ``j < count``."""
 
     def body(builder, table, indices, index, count, start, block):
         def add_row(address, carried):
@@ -163,8 +161,7 @@ def _prefetch(typingctx, address):
     return _emitted((types.int64,), body)
 
 
-# In the functions below the type checker misses the typing context, which Numba passes to an
-# intrinsic itself: hence each ``ty: ignore``.
+# Numba injects typingctx into intrinsics automatically, which the type checker cannot see.
 
 
 @register_jitable
