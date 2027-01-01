@@ -210,6 +210,29 @@ has a leave-out Hessian whose smallest eigenvalue on a unit diagonal is below
 ``RESOLVED (||E|| (1 + eta)^2 / (1 - eta) + P gamma_(P+2))``, about ``64 P gamma_n``: near the
 flag level, where its own factorisation decides it as above.
 
+**NEON: Other families and links.**  The Gaussian identity and the Poisson log model are
+canonical, so the solver's Hessian is the observed one.  For every other pair ``H`` and its
+rows ``l''`` and ``l'''`` come from ``fit_reml``'s observed geometry at the fitted mode
+(:func:`_observed_mode`).  With the expected Hessian the step would not be Newton's, and its
+error would shrink with a neighbourhood's influence and not with the square of it.
+
+- The solver often steps with the expected curvature there, and its error shrinks by a constant
+  share a step.  The inner fits run to a closer aim for that reason (:data:`OBSERVED_AIM`).
+- ``l''`` can be negative in a row (a Gaussian with a log link where ``y > 2 mu``).  With ``S``
+  the signs of ``W`` the neighbourhood-sized system is ``I - S |W|^(1/2) B |W|^(1/2)``, which is
+  not symmetric and has the eigenvalues of ``H^-1 H_a``.  A stack solves it by elimination
+  where its discs show it sound; any other such neighbourhood is formed and factored.  Taking
+  out a row of negative weight adds curvature, so it cannot spoil the system (Wood, section
+  2.1).  A flagged neighbourhood that keeps a row whose ``l''`` is not positive has no row
+  factor, and its trial is infeasible: as the margin falls to zero the step and the criterion
+  grow without limit, so such a trial lies beyond a wall of the criterion.
+- A link whose predictor has an end (inverse, identity of a positive mean) can be stepped over
+  it.  The row then has no loss and the trial is infeasible.  Wood's section 4.1 scores every
+  row by the loss's quadratic about the full fit instead, which is another criterion.
+- The negative binomial's size and the Tweedie power are part of the loss.  Both are held
+  while the smoothing is searched (``model.ncv_ops``); Wood's appendix minimises the criterion
+  over such a parameter too, which needs the likelihood in place of the deviance.
+
 **Gaussian cross-products.**  For a Gaussian identity model ``l'' = w`` and the centre do not
 move with ``rho``, so a form-and-factor neighbourhood's ``G_a = Z_a' W_a Z_a`` is formed once
 and kept by the problem, with ``G_d`` over its scored rows and both scores at a reference fit
@@ -247,7 +270,7 @@ scores part of what it removes, within ``rows.cache_allowance()``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal, cast
 
@@ -262,6 +285,7 @@ from superglm.links import Link
 from superglm.ncv.neighbourhoods import Neighbourhoods
 from superglm.ncv.rows import (
     CentredRows,
+    ObservedRowLoss,
     RowLoss,
     augmented_rows,
     cache_allowance,
@@ -269,6 +293,10 @@ from superglm.ncv.rows import (
     row_chunks,
     row_loss,
     serves_compact,
+)
+from superglm.reml.observed_geometry import (
+    ObservedGeometryInfeasibleError,
+    build_observed_reml_geometry,
 )
 from superglm.reml.penalty_algebra import build_penalty_matrix
 from superglm.solvers.centered_system import (
@@ -306,6 +334,15 @@ KEPT_FITS = 8
 
 Each is a pass of the solver's row factor over the design, so an evaluation that needs more
 is an infeasible trial: a limit on cost, not a tolerance.
+"""
+
+OBSERVED_AIM = 0.01
+"""NEON: the share of :func:`ncv_mode_aim` that the inner fits of the other families and links run to.
+
+Their solver often steps with the expected curvature, and then ends just inside its aim where
+Newton's method ends far inside it.  That left the criterion 1e-10 of itself out, as much as a
+search's last gains: 8 of 100 simulated searches of a Gaussian with a log link stopped short at
+the aim itself, and none at a hundredth of it, for a fifth more solver steps.
 """
 
 RESOLVED = 64.0
@@ -561,7 +598,10 @@ def build_problem(
     estimated = [component for component in penalties if component.name not in held]
     weights = np.asarray(weights, dtype=np.float64)
     bar = ncv_mode_bar() if mode_bar is None else float(mode_bar)
-    aim = ncv_mode_aim() if mode_aim is None else float(mode_aim)
+    aim = min(ncv_mode_aim() if mode_aim is None else float(mode_aim), bar)
+    loss = row_loss(distribution, link)
+    if isinstance(loss, ObservedRowLoss):
+        aim = max(OBSERVED_AIM * aim, 100.0 * EPS)
     return NCVProblem(
         dm=dm,
         y=np.asarray(y, dtype=np.float64),
@@ -575,9 +615,9 @@ def build_problem(
         names=tuple(component.name for component in estimated),
         blocks=tuple(_penalty_block(dm, groups, penalties, component) for component in estimated),
         fixed_lambdas=held,
-        loss=row_loss(distribution, link),
+        loss=loss,
         active=weights > 0.0,
-        mode_aim=min(aim, bar),
+        mode_aim=aim,
         mode_bar=bar,
         pirls_tol=float(pirls_tol),
         max_pirls_iter=int(max_pirls_iter),
@@ -605,6 +645,17 @@ def _penalty_block(
             "smoothing with fit_reml."
         )
     return columns, block
+
+
+def _penalty(problem: NCVProblem, lambdas: Mapping[str, float]) -> NDArray[np.float64]:
+    """The slope penalty at ``lambdas``, as the solver builds it."""
+    return build_penalty_matrix(
+        list(problem.dm.group_matrices),
+        problem.groups,
+        dict(lambdas),
+        problem.dm.p,
+        reml_penalties=problem.penalties,
+    )
 
 
 @dataclass(frozen=True)
@@ -957,6 +1008,50 @@ def _coordinates(fit: ModeFit) -> _Identified | None:
     return _Identified(none, basis, dual, np.diag(values), np.diag(1.0 / values))
 
 
+def _observed_mode(
+    problem: NCVProblem, fit: ModeFit
+) -> tuple[ModeFit, NDArray[np.float64], NDArray[np.float64]]:
+    """NEON: ``fit`` with the observed Hessian at its mode, and that Hessian's rows ``l''`` and ``l'''``.
+
+    The solver's own Hessian is the expected one for a link that is not canonical; this one is
+    ``fit_reml``'s (``build_observed_reml_geometry``).  A mode where it is indefinite is no
+    minimum, and ends the trial.
+    """
+    try:
+        built = build_observed_reml_geometry(
+            dm=problem.dm,
+            distribution=problem.distribution,
+            link=problem.link,
+            y=problem.y,
+            sample_weight=problem.weights,
+            offset_arr=problem.offset,
+            result=fit.result,
+            penalty=_penalty(problem, fit.lambdas),
+            derivative_order=1,
+            groups=problem.groups,
+            lambdas=fit.lambdas,
+            reml_penalties=problem.penalties,
+        )
+    except ObservedGeometryInfeasibleError:
+        raise _InfeasibleTrial("uncertified_mode") from None
+    # NEON: a dense penalty gives a dense geometry; its type also covers the structured ones.
+    geometry = cast(Any, built)
+    observed = ModeFit(
+        lambdas=fit.lambdas,
+        result=replace(
+            fit.result,
+            reml_hessian_rank=geometry.hessian_rank,
+            reml_slope_decomposition=geometry.decomposition,
+        ),
+        slope_inverse=geometry.hessian_inverse,
+        slope_hessian=geometry.centered_hessian,
+        sum_w=geometry.sum_w,
+        centre_hi=geometry.centre_pair[0],
+        centre_lo=geometry.centre_pair[1],
+    )
+    return observed, geometry.weights, geometry.weight_derivative
+
+
 def _evaluate(
     problem: NCVProblem,
     nb: Neighbourhoods,
@@ -1048,9 +1143,11 @@ class _Trial:
         ``width`` is that of the trial's coordinates: ``P``, or the identified ones' of a
         rank-deficient fit, in which every row, solve and sum of the trial is taken.
         """
-        coords = _coordinates(fit)
         eta = linear_predictor(problem.dm, fit.result, problem.offset)
         score, curvature, third = problem.loss.derivatives(problem.y, problem.weights, eta)
+        if isinstance(problem.loss, ObservedRowLoss):
+            fit, curvature, third = _observed_mode(problem, fit)
+        coords = _coordinates(fit)
         scored = np.diff(nb.score_ptr) if nb.score_ptr is not None else nb.sizes()
         pair_ptr = np.concatenate(([0], np.cumsum(scored))).astype(np.intp)
         predictor = eta[nb.scored_rows()]
@@ -1383,17 +1480,6 @@ class _Trial:
             total += block.T @ (self.third[chunk] * (block @ u) * (block @ delta))
         return total
 
-    def penalty(self, lambdas: Mapping[str, float]) -> NDArray[np.float64]:
-        """The slope penalty at ``lambdas``, as the solver builds it."""
-        problem = self.problem
-        return build_penalty_matrix(
-            list(problem.dm.group_matrices),
-            problem.groups,
-            dict(lambdas),
-            problem.dm.p,
-            reml_penalties=problem.penalties,
-        )
-
     def kept_fit(
         self, nb: Neighbourhoods, k: int, margin: float
     ) -> tuple[NDArray[np.float64], Callable[[NDArray[np.float64]], NDArray[np.float64]]]:
@@ -1409,8 +1495,11 @@ class _Trial:
         if self.work.kept_fits > KEPT_FITS:
             raise _InfeasibleTrial("leave_out_rank")
         problem, fit = self.problem, self.fit
-        weight = self.curvature.copy()
+        weight, kept = self.curvature.copy(), problem.active.copy()
         weight[nb.drop(k)] = 0.0
+        kept[nb.drop(k)] = False
+        if np.any(weight[kept] <= 0.0):  # NEON: such a row has no square root to be a factor's row
+            raise _InfeasibleTrial("leave_out_rank")
         total = float(np.sum(weight))
         if not total > 0.0:
             raise LeaveOutRankError(k, nb.describe(k), margin)
@@ -1423,7 +1512,7 @@ class _Trial:
         factor, response = grouped_augmented_factor_rhs(
             problem.dm,
             weight,
-            self.penalty(fit.lambdas),
+            _penalty(problem, fit.lambdas),
             response=working - level,
             center=hi,
             center_lo=lo,
@@ -1475,7 +1564,7 @@ class _Trial:
             null = self.coords.directions(null, slopes)
         null, _ = np.linalg.qr(null)
         units = [
-            self.penalty({other: float(other == name) for other in lambdas})
+            _penalty(problem, {other: float(other == name) for other in lambdas})
             for name, value in lambdas.items()
             if value > 0.0
         ]
@@ -1621,10 +1710,7 @@ class _Trial:
         if largest == 0.0:
             return
         power = int(np.frexp(largest)[1])
-        weight = np.ldexp(product, -power)
-        gram = design.gram(np.maximum(weight, 0.0)) if np.any(weight > 0.0) else 0.0
-        if np.any(weight < 0.0):
-            gram = gram - design.gram(np.maximum(-weight, 0.0))
+        gram = design.gram(np.ldexp(product, -power))
         half = power // 2
         left = np.ldexp(self.apply_inverse(gram), half)
         self.cross += np.ldexp(self.apply_inverse(left.T), power - half)
@@ -1734,12 +1820,16 @@ class _Stack:
         )
 
 
-def _systems(B: NDArray[np.float64], root: NDArray[np.float64]) -> NDArray[np.float64]:
-    """``I - W^(1/2) B W^(1/2)`` for each member of a stack, ``root`` its ``W^(1/2)``.
+def _systems(
+    B: NDArray[np.float64], root: NDArray[np.float64], signed: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """NEON: ``I - S |W|^(1/2) B |W|^(1/2)`` per member of a stack, ``S`` the signs of ``W``.
 
+    ``root`` is ``|W|^(1/2)`` and ``signed`` is ``S |W|^(1/2)``.  The eigenvalues are those of
+    ``H^-1 H_a``, real and positive where the leave-out Hessian is positive definite.
     A row of zero weight has the identity's row and column, so it is in no system.
     """
-    system = -(root[:, :, None] * B * root[:, None, :])
+    system = -(signed[:, :, None] * B * root[:, None, :])
     np.einsum("nii->ni", system)[...] += 1.0
     return system
 
@@ -1787,7 +1877,9 @@ def _stack(
             B[pending, 0, 0], Y[pending, 0], sound[pending] = through
     else:
         B = np.matmul(Y, Z.transpose(0, 2, 1))
-        sound = _dominant(_systems(B, np.sqrt(curvature)), np.sqrt(size) * trial.unresolved)
+        root = np.sqrt(np.abs(curvature))
+        system = _systems(B, root, np.sign(curvature) * root)
+        sound = _dominant(system, np.sqrt(size) * trial.unresolved)
     return _Stack(ks, rows, slots, Z, Y, B, sound & stacked)
 
 
@@ -1920,12 +2012,13 @@ def _stacked(trial: _Trial, stack: _Stack) -> None:
     rows, B = stack.rows, stack.B
     Z, Y = cast(NDArray[np.float64], stack.Z), cast(NDArray[np.float64], stack.Y)
     curvature = trial.curvature[rows]
-    root = np.sqrt(curvature)
-    system = _systems(B, root)
+    root = np.sqrt(np.abs(curvature))
+    signed = np.sign(curvature) * root
+    system = _systems(B, root, signed)
 
     def lift(residual: NDArray[np.float64]) -> NDArray[np.float64]:
         """``m`` with ``H_a^-1 Z' residual = Y' m`` per member, for residuals on its removed rows."""
-        inner = root * np.einsum("nij,nj->ni", B, residual)
+        inner = signed * np.einsum("nij,nj->ni", B, residual)
         return residual + root * np.linalg.solve(system, inner[..., None])[..., 0]
 
     m = lift(trial.score[rows])
@@ -2126,6 +2219,9 @@ def _woodbury(
     on = trial.problem.active[rows]
     every = bool(on.all())
     members = rows if every else rows[on]
+    if np.any(trial.curvature[members] < 0.0):
+        _factor_route(trial, nb, k)
+        return
     Z, Y = (block, solved) if every else (block[on], solved[on])
     root = np.sqrt(trial.curvature[members])
     B = Y @ Z.T

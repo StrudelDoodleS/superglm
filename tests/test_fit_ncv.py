@@ -32,6 +32,7 @@ from sklearn.model_selection import KFold, RepeatedKFold, ShuffleSplit, TimeSeri
 from superglm import Constraint, FactorSmooth, RandomEffect, SuperGLM
 from superglm.diagnostics.convergence import ConvergenceWarning
 from superglm.diagnostics.separation import SeparationWarning
+from superglm.distributions import Gamma, NegativeBinomial, Tweedie
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
@@ -493,6 +494,83 @@ def test_a_region_without_a_claim_starts_the_search_at_fit_remls_smoothing(monke
     assert report["start_lambdas"] == pytest.approx(start)
     assert report["lambdas"] == report["start_lambdas"] and report["n_evaluations"] == 1
     assert given.ncv_diagnostics()["start_lambdas"] == pytest.approx({**start, "age": 3.0})
+
+
+# ── every other family and link ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("link", ["logit", "probit"])
+def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
+    """NEON: a share of yeses weighted by its trials, and one 0/1 row a trial held out together.
+
+    A loss that read the weight or the share wrongly would give the two tables, which hold the
+    same data, different curves.
+    """
+    rng, n = np.random.default_rng(3), 250
+    x, trials = np.sort(rng.uniform(0, 1, n)), rng.integers(1, 7, n)
+    yes = rng.binomial(trials, 1 / (1 + np.exp(-1.5 * np.sin(6 * x))))
+    row = np.repeat(np.arange(n), trials)
+    single = (np.arange(len(row)) - np.repeat(np.cumsum(trials) - trials, trials) < yes[row]) * 1.0
+    fits = []
+    for frame, y, w, groups in (
+        (pd.DataFrame({"x": x}), yes / trials, trials.astype(float), np.arange(n) // 10),
+        (pd.DataFrame({"x": x[row]}), single, None, row // 10),
+    ):
+        spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 10)[1:-1])}
+        model = model_of("binomial", spec, link=link)
+        fits.append(model.fit_ncv(frame, y, sample_weight=w, groups=groups))
+    shares, rows = fits
+    assert shares.result.converged and rows.result.converged
+    at = pd.DataFrame({"x": np.linspace(0, 1, 50)})
+    np.testing.assert_allclose(shares.predict(at), rows.predict(at), rtol=1e-4)
+
+
+def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched():
+    """NEON: ``NegativeBinomial("auto")`` scores by the size ``fit_reml`` finds, and reports it.
+
+    A size that moved with the smoothing would change the loss, and a flatter loss would be
+    taken for a better curve.
+    """
+    b = curve_book("poisson")
+    noise = np.random.default_rng(8).gamma(2.0, 0.5, len(b.y))
+    b = replace(b, y=np.random.default_rng(9).poisson((b.y + 1.0) * noise).astype(float))
+    spec = {"x": Spline(kind="ps", n_knots=8)}
+    groups = np.arange(len(b.y)) // 12
+    reml = model_of(NegativeBinomial("auto"), spec).fit_reml(b.frame, b.y)
+    model = model_of(NegativeBinomial("auto"), spec).fit_ncv(b.frame, b.y, groups=groups)
+    size = reml._distribution.theta
+    assert model._distribution.theta == size
+    given = model_of(NegativeBinomial(size), spec).fit_ncv(b.frame, b.y, groups=groups)
+    np.testing.assert_array_equal(model.predict(b.frame), given.predict(b.frame))
+    with pytest.warns(UserWarning, match="is the size fit_reml estimated, which fit_ncv holds"):
+        low, high = model._nb_profile_result.ci(0.05)
+    assert low < size < high
+
+
+@pytest.mark.parametrize(
+    ("family", "link"), [("binomial", "logit"), ("binomial", "probit"), (Tweedie(1.5), "log")]
+)
+def test_a_level_without_a_yes_keeps_its_heldout_table(family, link):
+    """NEON: a level whose responses are all 0 has no finite effect, and the rest fits as ever.
+
+    Its predictor runs far down the link.  Were its rows read at the clipped mean, or moved
+    past the link's range, the criterion or the held-out table would be lost.
+    """
+    rng, n = np.random.default_rng(12), 600
+    frame = pd.DataFrame({"x": rng.uniform(0, 1, n), "f": rng.choice(list("aabbccd"), n)})
+    signal = np.sin(6 * frame.x).to_numpy()
+    if family == "binomial":
+        y = rng.binomial(1, 1 / (1 + np.exp(-signal))).astype(float)
+    else:
+        y = rng.poisson(np.exp(signal)) * rng.gamma(2.0, 0.5, n)
+    y[frame.f == "d"] = 0.0
+    spec = {"x": Spline(kind="ps", n_knots=8), "f": Categorical()}
+    model = model_of(family, spec, link=link)
+    with pytest.warns(SeparationWarning):
+        model.fit_ncv(frame, y, cv=KFold(12, shuffle=True, random_state=1))
+    report = model.ncv_diagnostics()
+    assert report["converged"] and report["heldout_available"] and report["infeasible_trials"] == 0
+    assert np.isfinite(model.ncv_heldout().heldout_deviance).all()
 
 
 # ── row 5: the diagnostics ────────────────────────────────────────────────────
@@ -1173,6 +1251,10 @@ def lone_level(b: Book, level) -> np.ndarray:
     return np.where(b.frame.f == level, "apart", b.labels)
 
 
+class OwnGamma(Gamma):
+    """NEON: a family that does not say which curvature is its observed one."""
+
+
 REFUSALS = {
     "binned route": (
         {"discrete": True},
@@ -1180,16 +1262,11 @@ REFUSALS = {
         r"fit_ncv does not support discrete=True, which fits on binned covariates; construct "
         r"the model with discrete=False",
     ),
-    "family": (
-        {"family": "gamma"},
+    "family of the user's own": (
+        {"family": OwnGamma()},
         {},
-        r"fit_ncv supports a Gaussian family with an identity link and a Poisson family with "
-        r"a log link; this model has Gamma with LogLink\. Choose its smoothing with fit_reml",
-    ),
-    "link": (
-        {"link": "log"},
-        {},
-        r"this model has Gaussian with LogLink\. Choose its smoothing with fit_reml",
+        r"custom family/link combinations require an explicit ordinary REML curvature protocol; "
+        r"define reml_curvature\(counterpart\) returning 'fisher' or 'observed'",
     ),
     "selection penalty": (
         {"selection_penalty": 0.1},
@@ -1300,7 +1377,7 @@ def refusal_case(name):
     if "interactions" in settings:
         settings["features"] = {term: spec for term, spec in terms().items() if term != "f"}
     b = book("gaussian")
-    if settings.get("family") == "gamma" or "link" in settings:
+    if "family" in settings:
         b = replace(b, y=np.abs(b.y) + 1.0)
     return model_of(**settings), b, {k: v(b) for k, v in arguments.items()}, message
 
@@ -1318,7 +1395,7 @@ def test_what_is_not_supported_is_refused_before_any_solve(solves, name):
     method, revision = fit_method.method_of(model), model._fit_revision
     assert sum(solves.values()) >= 1
     solves.clear()
-    with pytest.raises((ValueError, TypeError), match=message):
+    with pytest.raises((ValueError, TypeError, NotImplementedError), match=message):
         run(model, b, **arguments)
     assert sum(solves.values()) == 0
     assert fit_method.method_of(model) == method and model._fit_revision == revision

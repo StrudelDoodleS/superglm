@@ -73,8 +73,8 @@ with `fit_reml()` rather than calling `fit_ncv()` without `groups=`:
 model.fit_ncv(df, claims, offset=np.log(exposure), groups=df["policy_id"])
 ```
 
-`fit_ncv()` is currently supported on `SuperGLM` for Gaussian (identity link)
-and Poisson (log link) models without binning (`discrete=False`). See
+NEON: `fit_ncv()` works for every family and link of `SuperGLM`, without binning
+(`discrete=False`). See
 [Choose smoothing by held-out prediction](choose-smoothing-by-holdout.md) for
 the comparison with `RandomEffect`, real-data examples, all four hold-out
 forms, held-out group tables, diagnostics and limits.

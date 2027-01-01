@@ -8,12 +8,16 @@
 Hessian they are solved against.
 
 **The row loss.**  ``l(eta) = w d(y, mu(eta)) / 2``, half the weighted unit deviance, the loss
-PIRLS minimises; the scored loss is ``D = 2 l``.  For the two canonical pairs the derivatives in
+PIRLS minimises; the scored loss is ``D = 2 l``.  For these two pairs the derivatives in
 ``eta`` are direct formulas, from ``d = (y - mu)^2`` with ``mu = eta`` and from
 ``d = 2 [y log(y / mu) - (y - mu)]`` with ``mu = exp(eta)``:
 
     Gaussian/identity   l' = w (eta - y)    l'' = w       l''' = 0
     Poisson/log         l' = w (mu - y)     l'' = w mu    l''' = w mu
+
+NEON: every other pair has ``l' = w (mu - y) mu'(eta) / V(mu)``, and takes ``l''`` and ``l'''``
+from the observed Hessian of ``fit_reml`` (``reml.observed_geometry``); see
+:class:`ObservedRowLoss`.
 
 A row of zero weight is an exact zero in each and its response is never read.  The mean of a
 predictor is the one ``predict`` reports: the inverse link of the stabilised predictor, clipped to
@@ -33,13 +37,21 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._family_link import pair_of, working_mean
 from superglm._group_matrix._lookup_tables import lookup_plan, table_leverages, table_row_bound
 from superglm._parallel import resolve_max_memory
 from superglm._roundoff import gamma
-from superglm.distributions import Distribution, Gaussian, Poisson
+from superglm.distributions import (
+    _VARIANCE_FLOOR,
+    Distribution,
+    Gaussian,
+    Poisson,
+    mean_domain,
+)
 from superglm.group_matrix import DesignMatrix
 from superglm.links import IdentityLink, Link, LogLink, stabilize_eta
 from superglm.solvers.centered_system import build_centered_system
+from superglm.solvers.clip_rows import tail_deviance, tail_rows
 from superglm.solvers.mode_score import centred_matvec, dense_centred_rmatvec, dense_columns
 
 CHUNK_BYTES = 32 * 1024 * 1024
@@ -147,13 +159,15 @@ class CentredRows:
         return np.concatenate(([total], slopes))
 
     def gram(self, weights: NDArray[np.float64]) -> NDArray[np.float64]:
-        """``Z' diag(weights) Z`` for non-negative ``weights``.
+        """NEON: ``Z' diag(weights) Z``; signed ``weights`` are one Gram less another.
 
-        The solver's centred system (``build_centered_system``) is the Gram ``G_m`` about the
-        weights' own mean ``m``.  With ``s = Z' weights = (w, w (m - c))`` for the centre
+        For non-negative weights the solver's centred system (``build_centered_system``) is
+        the Gram ``G_m`` about the weights' own mean ``m``.  With ``s = Z' weights = (w, w (m - c))`` for the centre
         ``c``, the Gram about ``c`` has ``s`` as its intercept row and column and
         ``G_m + s_1 s_1' / w`` on the slopes: a sum of two positive semidefinite terms.
         """
+        if np.any(weights < 0.0):
+            return self.gram(np.maximum(weights, 0.0)) - self.gram(np.maximum(-weights, 0.0))
         width = self.dm.p + 1
         total = float(np.sum(weights))
         if not total > 0.0:
@@ -251,17 +265,22 @@ class RowLoss:
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
         """The mean ``predict`` reports for the predictor ``eta``."""
-        from superglm._family_link import working_mean
-
         return working_mean(self.distribution, self.link, stabilize_eta(eta, self.link))
 
     def off_scale(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Rows whose reported mean is not the inverse link of ``eta``: not finite, or clipped."""
         return ~np.isfinite(eta) | (stabilize_eta(eta, self.link) != eta)
 
+    def _deviance(
+        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """The unit deviance of each row."""
+        return self.distribution.deviance_unit(y, mu)
+
     def _residual(
         self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
     ) -> NDArray[np.float64]:
+        """NEON: ``l'`` of each row at unit weight."""
         return (mu if self.log_mean else eta) - y
 
     def derivatives(
@@ -292,20 +311,83 @@ class RowLoss:
         on = w > 0.0
         if bool(np.any(self.off_scale(eta[on]))):
             return mean, deviance, slope, False
-        deviance[on] = w[on] * self.distribution.deviance_unit(y[on], mean[on])
+        deviance[on] = w[on] * self._deviance(y[on], eta[on], mean[on])
         slope[on] = 2.0 * w[on] * self._residual(y[on], eta[on], mean[on])
         return mean, deviance, slope, True
 
 
+@dataclass(frozen=True)
+class ObservedRowLoss(RowLoss):
+    """NEON: the half-deviance row loss of any other pair; its ``l''`` and ``l'''`` come with the mode.
+
+    The two are the rows of the observed Hessian the evaluation is made with
+    (``engine._observed_mode``), which :meth:`derivatives` does not give.  Binomial rows under
+    a logit, probit or cloglog link (``tails``) are the likelihood's in the predictor itself
+    (``clip_rows.tail_rows``), finite and smooth at every predictor.
+    """
+
+    log_mean: bool = False
+    tails: bool = False
+
+    @property
+    def has_third_derivative(self) -> bool:
+        """NEON: always; ``l'''`` is zero for no pair but the Gaussian identity's."""
+        return True
+
+    @property
+    def quadratic(self) -> bool:
+        """NEON: never; the weight is not the same at every fit."""
+        return False
+
+    def off_scale(self, eta: NDArray[np.float64]) -> NDArray[np.bool_]:
+        """NEON: rows outside the link's domain, or whose mean or variance the family has not got.
+
+        The mean is the link's own, not the clipped one ``predict`` reports: a level whose
+        responses are all zero runs past the log link's clip, and its loss is as good there.
+        Below the variance's floor the slope is no longer the loss's derivative.
+        """
+        if self.tails:
+            return ~np.isfinite(eta)
+        domain = mean_domain(self.distribution)
+        outside = pair_of(self.distribution, self.link).link_domain_rows
+        with np.errstate(all="ignore"):
+            mean = self.link.inverse(eta)
+            lowest = 0.0 if domain.positive else -np.inf
+            inside = np.isfinite(mean) & (mean >= lowest) & (mean < domain.upper)
+            off = ~(inside & (self.distribution.variance(mean) >= _VARIANCE_FLOOR))
+        return off if outside is None else off | outside(eta)
+
+    def _deviance(
+        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        if self.tails:
+            return tail_deviance(self.link, y, eta, np.ones(len(y)))
+        with np.errstate(all="ignore"):
+            return self.distribution.deviance_unit(y, self.link.inverse(eta))
+
+    def _residual(
+        self, y: NDArray[np.float64], eta: NDArray[np.float64], mu: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        if self.tails:
+            return -tail_rows(self.link, y, eta)[1]
+        with np.errstate(all="ignore"):
+            mean = self.link.inverse(eta)
+            variance = np.maximum(self.distribution.variance(mean), _VARIANCE_FLOOR)
+            return (mean - y) * self.link.deriv_inverse(eta) / variance
+
+
 def row_loss(distribution: Distribution, link: Link) -> RowLoss:
-    """The row loss of a supported pair; any other pair is refused."""
+    """NEON: the row loss of a pair; refuses one whose observed curvature cannot be formed."""
+    from superglm.reml.observed_geometry import (
+        classify_reml_curvature,
+        validate_observed_derivative_capability,
+    )
+
     pair = (type(distribution), type(link))
     if pair == (Gaussian, IdentityLink):
         return RowLoss(distribution, link, log_mean=False)
     if pair == (Poisson, LogLink):
         return RowLoss(distribution, link, log_mean=True)
-    raise ValueError(
-        "Neighbourhood cross-validation supports a Gaussian family with an identity link and a "
-        f"Poisson family with a log link, not {pair[0].__name__} with {pair[1].__name__}; "
-        "choose the smoothing of this model with fit_reml."
-    )
+    classify_reml_curvature(distribution, link)
+    validate_observed_derivative_capability(distribution, link, 1)
+    return ObservedRowLoss(distribution, link, tails=pair_of(distribution, link).tail_rows)

@@ -97,6 +97,7 @@ from superglm.solvers.mode_score import (
 )
 from superglm.solvers.pirls import PIRLSResult
 from superglm.solvers.rank import (
+    RankDecomposition,
     decompose_factor,
     decompose_gram,
     decompose_gram_if_authoritative,
@@ -556,7 +557,12 @@ def validate_observed_derivative_capability(
 
 @dataclass(frozen=True)
 class ObservedREMLGeometry:
-    """Observed slope geometry after stable profiling of the intercept."""
+    """NEON: observed slope geometry after stable profiling of the intercept.
+
+    ``centre_pair`` is the pair ``(hi, lo)`` the dense Gram's rows were centred about, and
+    ``decomposition`` the rank decision ``hessian_inverse`` comes from.  A structured geometry
+    has neither.
+    """
 
     eta: NDArray
     mu: NDArray
@@ -570,6 +576,8 @@ class ObservedREMLGeometry:
     hessian_inverse: NDArray | HessianFactor | None
     log_det_H: float  # noqa: N815
     hessian_rank: int
+    centre_pair: tuple[NDArray, NDArray | None] | None = None
+    decomposition: RankDecomposition | None = None
 
 
 @dataclass(frozen=True)
@@ -1389,4 +1397,6 @@ def build_observed_reml_geometry(
         hessian_inverse=(_readonly(decomposition.pseudo_inverse()) if compute_inverse else None),
         log_det_H=float(np.log(sum_w) + decomposition.log_pdet),
         hessian_rank=1 + decomposition.rank,
+        centre_pair=None if centre is None else (centre, centre_lo),
+        decomposition=decomposition,
     )

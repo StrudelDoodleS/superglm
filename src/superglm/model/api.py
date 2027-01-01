@@ -1212,8 +1212,8 @@ class SuperGLM:
         spatial cells. For each neighbourhood, a set of rows is removed from
         the fit and a subset of those rows is predicted; the search minimises
         the summed weighted held-out deviance over the estimated smoothing
-        parameters. Leave-out fits are exact for a Gaussian identity model and
-        one Newton step from the full fit for a Poisson log model.
+        parameters. Leave-out fits are exact for a Gaussian identity model. NEON: For
+        every other family and link they are one Newton step from the full fit.
 
         Once smoothing is chosen, the model is fitted and published at those
         smoothing parameters just like :meth:`fit`: coefficients, standard
@@ -1234,9 +1234,10 @@ class SuperGLM:
         - ``neighbours`` alone: each row is scored after removing the rows
           listed for it (including itself).
 
-        Only ``SuperGLM`` with a Gaussian family and identity link or a Poisson
-        family and log link is supported, without binning (``discrete=False``).
-        Unsupported configurations — other families or links, ``discrete=True``,
+        NEON: Every family and link of ``SuperGLM`` is supported, without binning
+        (``discrete=False``). ``NegativeBinomial("auto")`` takes the size ``fit_reml``
+        estimates and holds it while the smoothing is searched.
+        Unsupported configurations — ``discrete=True``,
         a nonzero or ``"auto"`` ``selection_penalty``, ``RandomEffect``,
         ``FactorSmooth``, fit-time shape-constrained terms,
         ``direct_solve="structured"``, invalid controls or hold-out arguments,

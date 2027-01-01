@@ -62,7 +62,7 @@ from superglm.diagnostics.convergence import (
     warn_ncv_nonconvergence,
 )
 from superglm.diagnostics.separation import refuses_on_publication
-from superglm.distributions import resolve_distribution, scale_is_known
+from superglm.distributions import NegativeBinomial, resolve_distribution, scale_is_known
 from superglm.features._spline_penalties import knot_stiffness
 from superglm.features.interaction import declared_group_names
 from superglm.features.points import finds_points
@@ -274,15 +274,7 @@ def _refuse_unsupported_model(model) -> None:
             "fit with fit_reml."
         )
     distribution = resolve_distribution(configured_family(model))
-    link = resolve_link(configured_link(model), distribution)
-    try:
-        row_loss(distribution, link)
-    except ValueError:
-        raise ValueError(
-            "fit_ncv supports a Gaussian family with an identity link and a Poisson family "
-            f"with a log link; this model has {type(distribution).__name__} with "
-            f"{type(link).__name__}. Choose its smoothing with fit_reml."
-        ) from None
+    row_loss(distribution, resolve_link(configured_link(model), distribution))
     intent = normalize_selection_penalty(configured_penalty(model).lambda1)
     if intent == "auto" or (intent is not None and intent > 0.0):
         raise ValueError(
@@ -409,7 +401,7 @@ def _fit_ncv_in_workspace(
     _auto_detect_specs_if_needed(model, X, sample_weight_ref)
     _refuse_unsupported_terms(model)
     _validate_rule_fit_conflicts(model)
-    declared = configured_lambda2(model)
+    declared, reml = configured_lambda2(model), None
     y, sample_weight, offset = model_build_design_matrix(model, X, y, sample_weight, offset)
     sample_weight, offset = _store_fit_arrays(model, sample_weight, offset, y)
     _clear_fit_inference_caches(model)
@@ -424,6 +416,9 @@ def _fit_ncv_in_workspace(
     )
     penalties, _, _ = build_penalty_context(model._dm.group_matrices, reml_groups)
     _refuse_removed_levels(model, nb, sample_weight > 0.0, penalties)
+    if getattr(model._distribution, "theta", None) == "auto":
+        reml = _reml_fit(model, X_ref, y_ref, sample_weight_ref, offset_ref)
+        _hold_reml_size(model, reml)
     lambdas, estimated = initialize_component_lambdas(penalties, declared)
     fixed = {name: value for name, value in lambdas.items() if name not in estimated}
     aim, bar = ncv_mode_aim(tol), ncv_mode_bar(tol)
@@ -453,10 +448,9 @@ def _fit_ncv_in_workspace(
     )
     named = {name: value for name, value in start.items() if name in estimated}
     claimless = bool(separated_terms(model))
-    if claimless:
-        start = _reml_start(
-            model, X_ref, y_ref, sample_weight_ref, offset_ref, penalties, estimated, start
-        )
+    if claimless and not set(estimated) <= set(start):
+        reml = reml or _reml_fit(model, X_ref, y_ref, sample_weight_ref, offset_ref)
+        start = _reml_start(model, reml, penalties, start)
     # The search's problem lives for this call only, and its cross-product cache with it.
     outcome = search_smoothing(
         problem_of(penalties),
@@ -530,25 +524,42 @@ def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
     return start
 
 
-def _reml_start(
-    model, X, y, sample_weight, offset, penalties, estimated, start
-) -> dict[str, float]:
-    """Complete ``start`` with ``fit_reml`` smoothing when separated categorical levels exist.
-
-    Skips ``fit_reml`` when ``start`` already covers every estimated component;
-    otherwise fits ``fit_reml`` quietly (which holds separated levels while
-    choosing smoothing) and keeps caller entries in ``start`` intact. Any
-    interaction curve belonging to a separated level receives no bending from
-    its rows, so ``fit_reml`` leaves its smoothing as declared and this helper
-    starts it at ``STRAIGHT_START`` times the search box ceiling instead.
-    """
-    if set(estimated) <= set(start):
-        return start
+def _reml_fit(model, X, y, sample_weight, offset):
+    """NEON: ``model`` as configured, fitted quietly by ``fit_reml``; nothing of it is published."""
     other = model._config.materialize(type(model))
     other._discarded_fit = True
     with quiet_warnings():
-        other.fit_reml(X, y, sample_weight=sample_weight, offset=offset)
-    straight = STRAIGHT_START * fitted_lambda_box(other).ceiling
+        return other.fit_reml(X, y, sample_weight=sample_weight, offset=offset)
+
+
+def _hold_reml_size(model, reml) -> None:
+    """NEON: give ``model`` the negative binomial size ``reml`` estimated, held for the whole search.
+
+    A size that moved with the smoothing would change the loss the smoothing is scored by.
+    """
+    size = reml._nb_profile_result
+    model.family = model._distribution = NegativeBinomial(theta=size.theta_hat)
+    model._nb_profile_result = replace(
+        size,
+        _refits=None,
+        _caution=(
+            f"NEON: theta_hat={size.theta_hat:g} is the size fit_reml estimated, which fit_ncv "
+            "holds, and not the optimum at the published mean; the theta interval is inverted "
+            "from that optimum."
+        ),
+    )
+
+
+def _reml_start(model, reml, penalties, start) -> dict[str, float]:
+    """NEON: complete ``start`` with the smoothing of ``reml`` when separated categorical levels exist.
+
+    ``fit_reml`` holds separated levels while choosing smoothing.  The caller's
+    entries in ``start`` stay.  Any interaction curve belonging to a separated
+    level receives no bending from its rows, so ``fit_reml`` leaves its
+    smoothing as declared and this helper starts it at ``STRAIGHT_START`` times
+    the search box ceiling instead.
+    """
+    straight = STRAIGHT_START * fitted_lambda_box(reml).ceiling
     empty = {
         group.name
         for group in model._groups
@@ -559,7 +570,7 @@ def _reml_start(
         )
     }
     own_curves = {part.name: straight for part in penalties if part.group_name in empty}
-    return {**other._reml_lambdas, **own_curves, **start}
+    return {**reml._reml_lambdas, **own_curves, **start}
 
 
 def _publish(

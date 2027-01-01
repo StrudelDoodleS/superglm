@@ -401,6 +401,12 @@ def test_centred_rows_products_are_the_dense_rows(anchor):
     assert np.all(
         np.abs(compact.gram(weights) - gram) <= bound * (sizes.T @ (weights[:, None] * sizes))
     )
+    # NEON: rows of negative curvature are a Gram taken from another.
+    signed = weights * np.where(np.arange(len(rows)) % 3 == 0, -1.0, 1.0)
+    assert np.all(
+        np.abs(compact.gram(signed) - Z.T @ (signed[:, None] * Z))
+        <= 2.0 * bound * (sizes.T @ (weights[:, None] * sizes))
+    )
     half = rng.normal(size=(problem.width, problem.width))
     matrix = half + half.T
     active = weights > 0.0

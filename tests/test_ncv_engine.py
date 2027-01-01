@@ -23,7 +23,7 @@ from sklearn.model_selection import KFold, RepeatedKFold, TimeSeriesSplit
 
 from superglm import SuperGLM
 from superglm._parallel import parallel_config
-from superglm.distributions import clip_mu
+from superglm.distributions import Binomial, Gamma, NegativeBinomial, Tweedie, clip_mu
 from superglm.features.categorical import Categorical
 from superglm.features.numeric import Numeric
 from superglm.features.spline import Spline
@@ -558,6 +558,144 @@ def test_gradient_matches_finite_differences(family, form):
     nb = neighbourhoods(form, c)
     _, _, kappa = one_step(family, 300, form)
     assert_gradient_matches_differences(c.problem, nb, RHO, kappa)
+
+
+PAIRS = {
+    "gaussian log": ("gaussian", "log"),
+    "poisson sqrt": ("poisson", "sqrt"),
+    "gamma log": ("gamma", "log"),
+    "gamma inverse": ("gamma", "inverse"),
+    "tweedie log": (Tweedie(1.5), "log"),
+    "tweedie sqrt": (Tweedie(1.7), "sqrt"),
+    "nb log": (NegativeBinomial(2.0), "log"),
+    "nb sqrt": (NegativeBinomial(2.0), "sqrt"),
+    "binomial logit": (Binomial(), "logit"),
+    "binomial probit": (Binomial(), "probit"),
+}
+SIGNED = ("tweedie sqrt", "nb sqrt")
+
+
+@cache
+def pair_case(pair, n=300):
+    """NEON: one curve and a factor in a pair, its mean from 1.3 to 5.8 (a share from 0.2 to 0.8).
+
+    A binomial row stands for three trials.
+    """
+    family, link = PAIRS[pair]
+    rng = np.random.default_rng(17)
+    x, f = np.sort(rng.uniform(0, 1, n)), rng.choice(list("ab"), n)
+    signal = np.sin(6 * x) + 0.2 * (f == "b")
+    mean, weights = np.exp(1.0 + 0.6 * signal), np.ones(n)
+    name = pair.split()[0]
+    if name == "binomial":
+        weights = np.full(n, 3.0)
+        y = rng.binomial(3, 1 / (1 + np.exp(-1.3 * signal))) / 3
+    elif name == "gaussian":
+        y = mean + rng.normal(0, 0.5, n)
+    elif name == "gamma":
+        y = rng.gamma(2.0, mean / 2.0)
+    else:
+        y = rng.poisson(mean * (rng.gamma(2.0, 0.5, n) if name != "poisson" else 1.0)).astype(float)
+    frame = pd.DataFrame({"x": x, "f": f})
+    model = SuperGLM(
+        features={"x": Spline(kind="ps", n_knots=8), "f": Categorical()},
+        family=family,
+        link=link,
+        selection_penalty=0,
+        spline_penalty=1.0,
+    )
+    model.fit(frame, y, sample_weight=weights)
+    return Case(problem_of(model, y, weights, np.zeros(n)), frame, np.arange(n) // 20)
+
+
+@pytest.mark.parametrize("form", ["rows", "threes", "groups", "cv"])
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_gradient_matches_finite_differences(pair, form):
+    """NEON: the slope against re-solved differences: single rows, threes, blocks of 20, five folds.
+
+    A wrong derivative of the loss, or the solver's expected Hessian in place of the observed
+    one, leaves the search stopping away from the criterion's minimum.
+    """
+    c = pair_case(pair)
+    rho, h = np.array([0.5]), 0.03
+    nb = from_groups(np.arange(300) // 3, 300) if form == "threes" else neighbourhoods(form, c)
+    base = evaluate(c.problem, nb, rho)
+    assert (base.work.stacked > 90) == (form == "threes")
+    values = {
+        s: evaluate(c.problem, nb, rho + s * h, gradient=False).value for s in (-4, -2, -1, 1, 2, 4)
+    }
+    difference, truncation = richardson(values, h)
+    assert truncation <= 5e-6 * abs(difference)
+    assert base.gradient[0] == pytest.approx(difference, rel=1e-5)
+    signed = np.any(
+        engine._Trial.start(c.problem, nb, base.fit, False, False, base.work).curvature < 0
+    )
+    assert signed == (pair in SIGNED)
+    for route in ("woodbury", "factor"):
+        alone = evaluate(c.problem, nb, rho, route=route)
+        assert alone.value == pytest.approx(base.value, rel=1e-10)
+        assert alone.gradient == pytest.approx(base.gradient, rel=1e-8)
+
+
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_heldout_error_falls_with_the_square_of_a_blocks_influence(pair):
+    """NEON: one step against a refit without a block whose weights are a tenth, then a hundredth.
+
+    The refit moves the block's predictions ten times less the second time, so a Newton step
+    misses it by a hundred times less.  With the solver's expected Hessian the miss would fall
+    ten times only, and held-out predictions would not be those of a fit without the rows.
+    """
+    c = pair_case(pair)
+    n, block = c.problem.n, np.arange(100, 120)
+    lambdas, moved, missed = c.problem.lambdas(np.zeros(1)), [], []
+    for share in (0.1, 0.01):
+        weights = np.where(np.isin(np.arange(n), block), share, 1.0) * c.problem.weights
+        problem = replace(c.problem, weights=weights)
+        full = library_fit(problem, lambdas)
+        refit = library_fit(problem, lambdas, np.setdiff1d(np.arange(n), block), start=full)
+        rows = problem.dm.row_subset(block)
+        want = linear_predictor(rows, refit, np.zeros(20))
+        held = evaluate(problem, from_groups(c.labels, n), np.zeros(1), gradient=False).heldout
+        moved.append(np.linalg.norm(want - linear_predictor(rows, full, np.zeros(20))))
+        missed.append(np.linalg.norm(want - held.predictor[block]))
+    assert np.log(missed[0] / missed[1]) / np.log(moved[0] / moved[1]) == pytest.approx(
+        2.0, abs=0.2
+    )
+
+
+@pytest.mark.parametrize("pair", list(PAIRS))
+def test_every_pairs_slope_is_the_derivative_of_its_loss_wherever_a_row_is_usable(pair):
+    """NEON: each predictor from -300 to 300 on its own: its slope is right, or the row is refused.
+
+    A row held out with one absurd covariate value is predicted that far off.  A mean whose
+    variance had underflowed gave it a slope of nearly zero, and a search that had only that
+    row to go by reported that it had converged.
+    """
+    loss, y, usable = pair_case(pair).problem.loss, np.array([1.0 / 3.0]), 0
+    for eta in np.concatenate((np.linspace(-300.5, 300.5, 60), np.linspace(-4.1, 4.1, 21))):
+        h = 1e-5 * max(1.0, abs(eta))
+        at = [loss.scored(y, np.ones(1), np.array([eta + s * h])) for s in (-1, 0, 1)]
+        if all(row[3] for row in at):
+            usable += 1
+            difference = (at[2][1][0] - at[0][1][0]) / (2 * h)
+            size = abs(at[1][1][0]) / h
+            assert at[1][2][0] == pytest.approx(difference, rel=1e-5, abs=1e-9 * size), eta
+    assert usable > 10
+
+
+def test_a_block_that_keeps_rows_of_negative_curvature_loses_the_trial_not_the_search():
+    """NEON: a kept-rows fit has a row factor only where every kept row's curvature is positive.
+
+    Without the rule the factor takes square roots of negative numbers, and the criterion is
+    not a number with no reason given for it.
+    """
+    c = pair_case("nb sqrt")
+    nb = from_groups(c.labels, c.problem.n)
+    fit = solve_mode(c.problem, np.array([0.5]))
+    trial = engine._Trial.start(c.problem, nb, fit, True, True, engine.WorkCounts())
+    with pytest.raises(engine._InfeasibleTrial) as stop:
+        trial.kept_fit(nb, 0, 0.0)
+    assert stop.value.reason == "leave_out_rank"
 
 
 @pytest.mark.parametrize("route", ["woodbury", "factor"])
@@ -1184,16 +1322,23 @@ def test_large_neighbourhoods_are_read_in_bounded_blocks(monkeypatch):
         assert_same_criterion(c.problem, got, whole[form], kappa)
 
 
-def test_unsupported_family_is_refused():
+def test_family_without_a_declared_curvature_is_refused():
+    """NEON: a family of the user's own that does not say which curvature is its observed one.
+
+    Without the refusal its criterion would rest on a Hessian nobody has declared.
+    """
+
+    class Own(Gamma):
+        pass
+
     c = case("gaussian", 300)
     p = c.problem
-    gamma = SuperGLM(features={"x1": Spline(kind="ps", n_knots=8)}, family="gamma")
-    with pytest.raises(ValueError, match="Gaussian family with an identity link and a Poisson"):
+    with pytest.raises(NotImplementedError, match=r"define reml_curvature\(counterpart\)"):
         build_problem(
             dm=p.dm,
             groups=p.groups,
             penalties=p.penalties,
-            distribution=gamma._distribution,
+            distribution=Own(),
             link=p.link,
             y=p.y,
             weights=p.weights,

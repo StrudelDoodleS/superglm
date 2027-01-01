@@ -29,7 +29,7 @@ Test file names are in `tests/` unless another folder is given. Where a script i
 - **Binned fits (`discrete=True`):** checked against mgcv only for Poisson with a random effect, `"fs"` and `"sz"` factor smooths, the AIC count and `curve_check`; everything else is checked only against our unbinned fit.
 - **Large-loss laws and splices as whole fits:** none for `TwoPieceLogNormalLSS`, `ZIT` or whole `Splice` fits; `LomaxLSS`, curve-free censored or truncated fits and `Splice` pieces use SciPy on written-out likelihoods, with none for censored or truncated amounts with a curve.
 - **Intervals of a chance or a layer:** none (quantile intervals and `portfolio` are checked for a hurdle gamma against R's simulation).
-- **Hold-out smoothing (`fit_ncv`) and post-fit criteria:** `fit_ncv` is checked against mgcv only for Gaussian and Poisson (including offsets); none for other families, or for AIC and BIC after `fit_ncv` or under a shape rule.
+- **Hold-out smoothing (`fit_ncv`) and post-fit criteria:** NEON: `fit_ncv` is checked against mgcv only for Gaussian and Poisson (including offsets); the other families only against our own refits without the held-out rows, and none for AIC and BIC after `fit_ncv` or under a shape rule.
 - **Hurdles, Dirichlet, tied zeros and extra links:** none for generalised gamma or log-logistic hurdles, curves in the default form of a hurdle, or cauchit, inverse squared, square root and power links (Dirichlet and tied zeros use only SciPy on our written-out likelihood).
 - **Remaining modelling and evaluation tools:** none for lasso and group-lasso penalties (`fit_path`), lift, Lorenz curve and Gini, `cross_validate` scores, `term_importance`, `term_drop_diagnostics` or interaction ranking (`screen_interactions`).
 
@@ -231,7 +231,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | | none | Variance of a random effect inside a scale beside a mean random effect with few rows per level: half to a fifth of the truth, as in mgcv's `gaulss` (open fault) | | |
 | `fit_ncv` | mgcv | Gaussian and Poisson, five ways of holding out: score, fit, standard errors | `test_fit_ncv_mgcv.py`; `ncv_mgcv_reference.py`, `ncv_mgcv_reference.R` | PR |
 | | mgcv | Poisson with an offset, leaving out rows or groups: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
-| | none | Other families | | |
+| | own reference | NEON: Gaussian log, Poisson square root, Gamma, Tweedie, negative binomial and binomial: the slope against differences to 1e-5; held-out predictions against refits without the rows, whose gap falls with the square of the rows' influence | `test_ncv_engine.py` | PR |
 | Size of a negative binomial | mgcv | 0.001 on one dataset, 10% and 5% on two others, see `NegativeBinomial` | | PR |
 | | mgcv | French counts: ours need only pass 100, where mgcv has 17,541 | `test_realdata_parity.py` | real data |
 | | own reference | Interval of the size, against SciPy: 2e-6 | `test_profile_ci.py` | PR |
