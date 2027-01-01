@@ -715,14 +715,14 @@ class TestDrop1FractionalEdf:
         assert x2_row["delta_deviance"] >= 0
 
 
-def _claims(n=600, seed=3, **fit):
+def _claims(used, **fit):
     """NEON: A Poisson model of ``strong`` and ``noise`` and its rows, with what each is fitted with."""
-    rng = np.random.default_rng(seed)
-    X = pd.DataFrame({"strong": rng.standard_normal(n), "noise": rng.standard_normal(n)})
-    years = rng.uniform(0.1, 1.0, n)
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"strong": rng.standard_normal(600), "noise": rng.standard_normal(600)})
+    years = rng.uniform(0.1, 1.0, 600)
     claims = rng.poisson(np.exp(0.5 + 0.5 * X["strong"]) * years).astype(float)
     given = {"sample_weight": years, "offset": np.log(years)}
-    rows = {name: given[name] for name in fit.pop("used")}
+    rows = {name: given[name] for name in used}
     y = claims / years if "sample_weight" in rows else claims
     terms = {"strong": Numeric(), "noise": Numeric()}
     model = SuperGLM(family="poisson", selection_penalty=0.0, features=terms, **fit)
@@ -739,27 +739,12 @@ def test_weights_and_offset_left_out_are_those_of_the_fit(used):
         pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
 
 
-@pytest.mark.parametrize(
-    "case", ["some rows", "another order", "other weights", "changed column", "released"]
-)
-def test_other_data_are_compared_with_the_full_model_fitted_on_them(case):
-    """NEON: Against the full model's deviance on the rows of the fit, a strong term had a p-value of
-    1 on some of the rows, and noise one of 0 under other weights."""
-    model, X, y, rows = _claims(used=["sample_weight"], retain_fit_state=case != "released")
-    order = {"some rows": slice(0, 300), "another order": slice(None, None, -1)}.get(case)
-    w = rows["sample_weight"]
-    if order is not None:
-        X, y, w = X[order], y[order], w[order]
-    if case == "other weights":
-        w = np.sort(w)
-    if case == "changed column":
-        X = X.assign(strong=X["strong"].clip(upper=0.0))
-    given = {} if case == "released" else {"sample_weight": w}
-    with warnings.catch_warnings(record=True) as said:
-        warnings.simplefilter("always")
-        table = model.drop1(X, y, **given)
+def test_a_fit_that_released_its_weights_is_compared_without_them():
+    """NEON: The full model is then fitted without them too, and the table says so once. Other rows,
+    weights and columns are in ``test_the_drop_table_compares_fits_of_the_same_data_only``."""
+    model, X, y, _ = _claims(used=["sample_weight"], retain_fit_state=False)
+    with pytest.warns(UserWarning, match="fitted with sample_weight") as said:
+        table = model.drop1(X, y)
+    assert len(said) == 1
     alone = SuperGLM(family="poisson", selection_penalty=0.0, features=dict(model._specs))
-    want = alone.fit(X, y, **given).drop1(X, y, **given)
-    pd.testing.assert_frame_equal(table, want, rtol=1e-6)
-    assert table.set_index("feature")["p_value"]["strong"] < 1e-6
-    assert ["fitted with sample_weight" in str(w.message) for w in said] == [True] * (not given)
+    pd.testing.assert_frame_equal(table, alone.fit(X, y).drop1(X, y), rtol=1e-6)

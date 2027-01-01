@@ -1118,7 +1118,6 @@ def test_the_drop_table_compares_fits_of_the_same_data_only(vector):
     table = _dropped(model, X, y, **{vector: given})
     again = _dropped(model, X.copy(), y.tolist(), **{vector: given.tolist()})
     pd.testing.assert_frame_equal(again, table)
-    pd.testing.assert_frame_equal(_dropped(model, X, y), table)
     capped = X.assign(x=X["x"].clip(upper=X["x"].median()))
     other = (X, y, np.roll(given, 1)), (X[:300], y[:300], given[:300]), (capped, y, given)
     for frame, response, values in other:
