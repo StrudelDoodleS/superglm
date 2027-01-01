@@ -56,8 +56,6 @@ if TYPE_CHECKING:
         GroupMatrix,
         SplineCategoricalGroupMatrix,
     )
-
-    _Projections = dict[DiscretizedSSPGroupMatrix | FactorSmoothGroupMatrix, NDArray | FactorRows]
 else:
     GroupMatrix = Any
 
@@ -689,7 +687,7 @@ class _BlockWeightCache:
         self._profile = profile
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
-        self._supports: _Projections = {}
+        self._supports: dict[GroupMatrix, NDArray | FactorRows] = {}
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
         self._cell_orders: dict[DiscretizedTensorGroupMatrix, tuple[NDArray, NDArray]] = {}
@@ -888,7 +886,7 @@ class _BlockWeightCache:
         return self._once(self._supports, gm, lambda: FactorRows.project(gm))[0]
 
     @property
-    def supports(self) -> _Projections:
+    def supports(self) -> dict[GroupMatrix, NDArray | FactorRows]:
         """The SSP supports and factor smooth marginals projected in this assembly."""
         return self._supports
 
