@@ -992,7 +992,8 @@ def crps_by_threshold(
             "difference without a second model; pass b= or leave clusters out"
         )
     models = [a] if b is None else [a, b]
-    y, sample_weight = shared_rows(models, y, sample_weight)
+    for model in models:
+        y, sample_weight = shared_rows(model, y, sample_weight)
     laws = [
         row_law(model, X, y, sample_weight=sample_weight, **own)
         for model, own in zip(

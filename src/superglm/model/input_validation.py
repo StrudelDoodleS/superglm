@@ -239,17 +239,16 @@ def rows_of(model, y, sample_weight, *, name: str = "sample_weight") -> tuple[ND
     return contract_rows(y, sample_weight, family=family, weight_semantics=semantics, name=name)
 
 
-def shared_rows(models, y, sample_weight) -> tuple[Any, Any]:
-    """Return normalised ``(y, sample_weight)`` shared across every model in a comparison.
+def shared_rows(model, y, sample_weight) -> tuple[Any, Any]:
+    """Return ``(y, sample_weight)`` as a binomial ``SuperGLM`` reads them, unchanged for others.
 
-    Applies ``rows_of`` for any binomial ``SuperGLM`` in ``models`` so every compared side
-    receives identical snapped proportions and trial counts; returns inputs unchanged otherwise.
+    A comparison passes its rows through this for each model in turn, so that every side receives
+    identical snapped proportions and trial counts.
     """
-    for model in models:
-        if y is not None and isinstance(getattr(model, "_distribution", None), Binomial):
-            y, trials = rows_of(model, y, sample_weight)
-            sample_weight = None if sample_weight is None else trials
-    return y, sample_weight
+    if y is None or not isinstance(getattr(model, "_distribution", None), Binomial):
+        return y, sample_weight
+    y, trials = rows_of(model, y, sample_weight)
+    return y, None if sample_weight is None else trials
 
 
 def _check_frequency_counts(weights: NDArray, weight_semantics: str) -> None:
