@@ -1286,6 +1286,10 @@ def _disclosures(
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
+    if layout is not None and excluded is not None and getattr(family, "counts_from_one", False):
+        # NEON: A count mean that runs to 0 is named by ``warn_of_levels_of_ones``.
+        own = layout.predictors[0].coefficient_slice
+        excluded[own] |= solver_result.terminal_data_curvature.diagonal()[own] == 0.0
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None

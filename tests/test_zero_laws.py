@@ -451,7 +451,7 @@ def test_a_level_of_zeros_alone_is_predicted_near_zero(family, law):
 @pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
 def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
     """NEON: A count hurdle's mean has no finite estimate in a level with no count above 1: the fit
-    converges, names the level, blanks its standard error and keeps its prediction's interval.
+    converges, names the level once, blanks its standard error and keeps its prediction's interval.
 
     Mutation check: without ``mean`` in ``vanishes_at_walls`` its standard error is a finite 1e5 or more.
     """
@@ -464,6 +464,7 @@ def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
     assert model.result_.converged
     effect = model.term_inference("mean", "group")
     assert np.isnan(effect.se[list(effect.levels).index("c")])
+    assert not any("dropped" in text for text in model.result_.warnings)
     at = frame[level].iloc[:1]
     low, high = model.mean_interval(at)[["mean_lower", "mean_upper"]].to_numpy()[0]
     assert low < model.predict(at)[0] < high < 1.0
