@@ -436,7 +436,7 @@ def test_the_fingerprint_reads_the_model_columns_and_the_offsets(fixed_case):
         ({"offset": {"mean": np.zeros(3)}}, "Declare SuperLSS offsets"),
         ({"scoring": ("deviance",)}, "Built-in scorers"),
         ({"fit_kwargs": {"offsets": {}}}, "fit_kwargs cannot set"),
-        ({"fit_kwargs": {"truncation": (None, 1.0)}}, "fits and scores complete rows"),
+        ({"fit_kwargs": {"truncation": (None, 1.0)}}, "pass truncation= and censored= as its own arguments"),
     ],
 )
 def test_what_cannot_be_folded_is_refused_with_its_reason(kwargs, message):
@@ -670,7 +670,7 @@ def test_fixed_smoothing_with_none_given_is_refused_before_any_fold():
 def test_a_fit_on_truncated_rows_is_refused_before_any_fold():
     X, y = _rows()
     fitted = _gamma().fit_reml(X, y, truncation=(None, float(y.max()) * 2.0))
-    with pytest.raises(ValueError, match="truncated or censored rows"):
+    with pytest.raises(ValueError, match="pass truncation= and censored= for these rows"):
         cross_validate(fitted, X, y, cv=KFold(3), fit_mode="fit_reml")
 
 

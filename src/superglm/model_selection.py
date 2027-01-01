@@ -23,6 +23,7 @@ from superglm._row_arrays import as_numbers
 from superglm._weight_units import unit_log_likelihood
 from superglm.distributional.api import SuperLSS
 from superglm.distributional.cross_validation import LSSFolds, parts_ratio
+from superglm.distributional.observation import BoundPair, CensoredRows
 from superglm.distributions import prior_weights_in_normalizer
 from superglm.model.base import NoPredictedMeanError, unpriced_rows
 
@@ -111,7 +112,8 @@ class CrossValidationResult:
         and the columns of ``X`` the model reads (``fingerprint_columns``),
         then the response, sample weights and offsets as little-endian
         float64, with unit weights standing in for
-        ``sample_weight=None`` and zeros for ``offset=None``. Equal
+        ``sample_weight=None`` and zeros for ``offset=None``. NEON: The bounds
+        of truncated or censored rows enter it too. Equal
         fingerprints mean the same rows in the same order, which is what lets
         a later consumer, such as the editor's Run CV, replay
         ``fold_indices`` on data it holds. The recipe reads values, never a
@@ -321,7 +323,7 @@ def _fingerprint_columns(model, frame) -> tuple[str, ...]:
 FINGERPRINT_VERSION = 3
 
 
-def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> str:
+def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None, bounds=None) -> str:
     """SHA-256 of the recipe, the row count, the frame's columns, then y, weights and offsets.
 
     The frame enters as its library name and then ``columns`` (every column
@@ -330,7 +332,9 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> st
     stand in for ``sample_weight=None`` and zeros for ``offset=None``, as every
     scorer reads them. Every variable-length part carries its length. Offsets
     by parameter (a SuperLSS's) follow as each parameter's name and values, in
-    name order, leaving out any that are all zero, as no offset is.
+    name order, leaving out any that are all zero, as no offset is. NEON: The digest of
+    truncated or censored rows' bounds (``RowBounds``) comes last, so such rows never pass for
+    complete ones.
     """
     frame = as_eager_frame(X)
     # Convert missing values in nullable columns to NaN, matching float64 columns.
@@ -360,6 +364,8 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None) -> st
         if np.any(values != 0.0):
             digest.update(_framed(repr(name).encode("utf-8")))
             digest.update(values.tobytes())
+    if bounds is not None:
+        digest.update(_framed(bounds.digest.encode("utf-8")))
     return digest.hexdigest()
 
 
@@ -736,7 +742,10 @@ class _GLMFolds:
     scorers = _BUILTIN_SCORERS
     pooled_parts = _POOLED_PARTS
     row_cost_label = "Deviance"
-    unsliced_fit_kwargs: frozenset[str] = frozenset()
+    bounds_refusal = (
+        "NEON: A SuperGLM reads every row as complete, so cross_validate takes no truncation= or "
+        "censored= for one. Use a SuperLSS, whose fit and log score read such rows."
+    )
     fold_fit_kwargs: Mapping[str, Any] = {}
 
     def __init__(self, model) -> None:
@@ -753,6 +762,10 @@ class _GLMFolds:
         if getattr(self.model, "_cluster", None) is not None:
             names.append(self.model._cluster)
         return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
+
+    @staticmethod
+    def row_bounds(truncation, censored, y, sample_weight):
+        return None
 
     def weights_must_be_positive(self) -> bool:
         return prior_weights_in_normalizer(self.model._distribution) and (
@@ -975,6 +988,8 @@ def cross_validate(
     error_score: float | str = np.nan,
     fit_kwargs: Mapping[str, Any] | None = None,
     warm_start: bool | None = None,
+    truncation: BoundPair = None,
+    censored: CensoredRows = None,
 ) -> CrossValidationResult:
     """Cross-validate a SuperGLM, SuperLSS or Splice model with a pluggable splitter.
 
@@ -1089,6 +1104,9 @@ def cross_validate(
         evaluated on the whole spliced distribution, with ``sample_weight``
         read as whole-number counts.
         Callables must follow ``scorer(model, X, y, *, sample_weight, offset) -> float | dict``.
+        NEON: A callable is not given ``truncation`` or ``censored``. Keep a row's bounds as
+        columns of ``X`` that no term uses: the ``X`` it receives has all the columns, so it
+        can pass them on, as in ``model.scores(X, y, which=("log",), censored=X["capped"])``.
     return_estimators : bool
         If True, keep the fitted model from each fold.
     return_oof : bool
@@ -1109,8 +1127,8 @@ def cross_validate(
     fit_kwargs : mapping, optional
         Extra keyword arguments for every fold's fit call, for example
         ``{"max_reml_iter": 100}``. ``sample_weight`` and ``offset`` come
-        from the split and cannot be set here. Nor can a SuperLSS's or Splice's
-        ``truncation`` and ``censored``: folds are scored on complete rows.
+        from the split and cannot be set here. NEON: Nor can ``truncation`` and
+        ``censored``, which are arguments of their own.
         Under ``fit_mode="fit_ncv"``, ``cv`` is the inner splitter every fold
         reuses, and neither ``groups`` (pass it to ``cross_validate``, which
         slices it) nor ``neighbours`` (its positions refer to the whole frame)
@@ -1130,6 +1148,24 @@ def cross_validate(
         from another fold's parameters than from its own data-scaled start, and
         can reach its iteration limit. That argument in ``fit_kwargs`` takes
         precedence for every fold.
+    truncation : (lower, upper), optional
+        NEON: ``SuperLSS`` only. The bounds outside which a row could not have been
+        recorded, read as :meth:`SuperLSS.fit <superglm.SuperLSS.fit>` reads them:
+        each side ``None``, one number, or one number per row, by position. Each
+        fold is fitted on its training rows under their own bounds and scored on
+        its held-out rows under theirs. A ``SuperGLM`` or ``Splice`` is refused.
+    censored : bool, label, or array-like, optional
+        NEON: ``SuperLSS`` only. Which rows record only a limit, and on which side,
+        read as :meth:`SuperLSS.fit <superglm.SuperLSS.fit>` reads it and sliced as
+        ``truncation`` is. With rows that are truncated or censored, ``"nll"`` is the
+        default and the only built-in score: ``-log`` of the probability of what was
+        seen, over the same likelihood size as for complete rows. The others read
+        every recorded value as a complete outcome and are refused. Out-of-fold
+        predictions are still the mean of the whole law, as ``predict`` gives it.
+        Bounds that leave every row of positive weight complete, such as
+        ``truncation=(None, None)``, are read as none. A wrong length, a missing
+        entry, a response outside its bounds and a family that does not fit such
+        rows are refused before the first fold is fitted.
 
     Returns
     -------
@@ -1169,13 +1205,14 @@ def cross_validate(
             f"fit_kwargs cannot set {sorted(reserved_fit_kwargs)}: cross_validate slices "
             "sample_weight and offset per fold; pass them as its own arguments"
         )
-    unsliced_fit_kwargs = folds.unsliced_fit_kwargs & set(fit_kwargs)
-    if unsliced_fit_kwargs:
-        bounds = ", ".join(f"{name}=..." for name in sorted(unsliced_fit_kwargs))
+    misplaced = {"truncation", "censored"} & set(fit_kwargs)
+    if folds.bounds_refusal and (misplaced or truncation is not None or censored is not None):
+        raise ValueError(folds.bounds_refusal)
+    if misplaced:
         raise ValueError(
-            f"fit_kwargs cannot set {sorted(unsliced_fit_kwargs)}: cross_validate fits and "
-            "scores complete rows; validate a truncated or censored fit on a held-out split "
-            f"with model.scores(X, y, which=('log',), {bounds})"
+            f"NEON: fit_kwargs cannot set {sorted(misplaced)}: cross_validate slices them per "
+            "fold, for the fit and for the score; pass truncation= and censored= as its own "
+            "arguments"
         )
     # The column of the smoothing search's steps; None under fit, which searches nothing.
     search_column = search_iteration_column(fit_mode)
@@ -1232,8 +1269,18 @@ def cross_validate(
         if len(groups) != n:
             raise ValueError(f"groups length {len(groups)} != y length {n}")
 
-    scorers = _resolve_scorers(folds.default_scoring if scoring is None else scoring, folds.scorers)
+    bounds = folds.row_bounds(truncation, censored, y, sample_weight)
+    if scoring is None:
+        scoring = folds.default_scoring if bounds is None else ("nll",)
+    scorers = _resolve_scorers(scoring, folds.scorers)
     folds.validate_scorers(scorers)
+    unread = [n for n, f in scorers.items() if n != "nll" and f is folds.scorers.get(n)]
+    if bounds is not None and unread:
+        raise ValueError(
+            f"NEON: {unread} cannot score truncated or censored rows: they read each recorded "
+            "value as a complete outcome, so the right model need not score best. Use 'nll', the "
+            "log score of what was seen."
+        )
     score_names = list(scorers.keys())
 
     row_weights = np.ones(len(frame)) if sample_weight is None else sample_weight
@@ -1341,6 +1388,7 @@ def cross_validate(
                 y_train,
                 sample_weight=sw_train,
                 **folds.fit_offset_kwargs(off_train),
+                **({} if bounds is None else bounds.at(train_idx)),
                 **fold_kwargs,
             )
             record["fit_time_s"] = time.perf_counter() - t0
@@ -1367,6 +1415,7 @@ def cross_validate(
                             y_test,
                             sample_weight=sw_test,
                             offset=off_test,
+                            **({} if bounds is None else bounds.at(test_idx)),
                         )
                         record[sname] = parts_ratio(numerator, denominator)
                         written_by_builtin[sname] = True
@@ -1542,7 +1591,7 @@ def cross_validate(
 
     columns = _fingerprint_columns(model, frame)
     try:
-        fingerprint = _data_fingerprint(frame, y, sample_weight, offset, columns)
+        fingerprint = _data_fingerprint(frame, y, sample_weight, offset, columns, bounds)
     except (TypeError, ValueError):
         # The recipe version beside no fingerprint tells a consumer the columns
         # could not be hashed, not that the result is older.

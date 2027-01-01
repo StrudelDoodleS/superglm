@@ -5,6 +5,13 @@ any smoothing selection inside the fold. The built-in scores are the
 negative log-likelihood and the CRPS, both proper (Gneiting and Raftery, 2007),
 and the Gini and actual over expected of the conditional mean. A score is a
 ratio of sums, so ``cross_validate`` pools it across folds the same way.
+
+NEON: Truncated and censored rows are scored by the negative log-likelihood alone: ``-log`` of the
+probability (or density) of what was seen. That score is proper when a row's limit says nothing
+about its outcome beyond what the columns say (Diks, Panchenko and van Dijk, *J. Econometrics*
+163(2), 2011, lemma 1; Rindt et al., AISTATS 2022, lemma 1). The CRPS, the Gini and actual over
+expected read a limit as an outcome, so the right model need not score best on them; the CRPS
+usually adapted to censored data is not proper either (Rindt et al., section 3.1).
 """
 
 from __future__ import annotations
@@ -12,7 +19,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -31,7 +38,9 @@ from superglm.distributional.family import (
     DistributionFunctionFamily,
     family_label,
     no_mean,
+    observed_rows,
 )
+from superglm.distributional.observation import unvalidated_bound_arrays
 from superglm.distributional.offsets import (
     offset_columns,
     shape_fit_offsets,
@@ -39,6 +48,7 @@ from superglm.distributional.offsets import (
     sum_offset_sources,
     take_offset,
 )
+from superglm.distributional.rebuild import unfitted_clone
 from superglm.distributional.response import (
     require_scalar_response,
     response_spec,
@@ -54,10 +64,13 @@ from superglm.validation import _fold_gini
 logger = logging.getLogger(__name__)
 
 
-def _nll_parts(model, X, y, *, sample_weight=None, offset=None) -> tuple[float, float]:
-    """Total negative log-likelihood and the rows' likelihood size."""
+def _nll_parts(model, X, y, *, sample_weight=None, offset=None, **bounds) -> tuple[float, float]:
+    """Total negative log-likelihood and the rows' likelihood size.
+
+    NEON: ``bounds`` are the rows' ``truncation=`` and ``censored=``, if they have any.
+    """
     fitted = model._require_fitted()
-    rows = _scoring_rows(fitted, X, y, sample_weight=sample_weight, offsets=offset)
+    rows = _scoring_rows(fitted, X, y, sample_weight=sample_weight, offsets=offset, **bounds)
     return float(np.sum(_retained_log_score(fitted, rows))), float(rows.aggregation_mass.sum())
 
 
@@ -141,6 +154,23 @@ _SCORERS = {
 }
 
 
+class RowBounds(NamedTuple):
+    """NEON: The bounds given to ``cross_validate``, one entry per row, and their digest.
+
+    NEON: The entries are as given, so those of a zero-weight row may be anything; the digest
+    covers the other rows only.
+    """
+
+    lower: NDArray
+    upper: NDArray
+    censored: NDArray
+    digest: str
+
+    def at(self, rows: NDArray) -> dict[str, Any]:
+        """NEON: The ``truncation=`` and ``censored=`` of ``rows``, as ``SuperLSS.fit`` takes them."""
+        return {"truncation": (self.lower[rows], self.upper[rows]), "censored": self.censored[rows]}
+
+
 class LSSFolds:
     """How ``cross_validate`` clones, fits, reads and scores a SuperLSS's folds."""
 
@@ -167,6 +197,20 @@ class LSSFolds:
                 "fit_kwargs={'lambdas': {...}}."
             )
 
+    def row_bounds(self, truncation, censored, y, sample_weight) -> RowBounds | None:
+        """NEON: The rows' bounds, checked on every row of positive weight before any fold is fitted.
+
+        NEON: None when they leave all those rows complete, as ``truncation=(None, None)`` does.
+        """
+        from superglm.evaluation.bounded import require_bounds
+
+        if getattr(self.model, "_model", None) is not None:
+            require_bounds(self.model._model, "the model", truncation, censored)
+        arrays = unvalidated_bound_arrays(truncation, censored, len(y))
+        kept = np.arange(len(y)) if sample_weight is None else np.flatnonzero(sample_weight > 0.0)
+        bounds = observed_rows(self.family, y[kept], arrays, kept).bounds
+        return None if arrays is None or bounds is None else RowBounds(*arrays, bounds.digest)
+
     def unset_smoothing(self) -> list[str]:
         """Penalty names not fixed by a declaration on a fitted model; empty when unfitted."""
         if self.model._model is None:
@@ -179,8 +223,8 @@ class LSSFolds:
 
     scorers = _SCORERS
     pooled_parts = _POOLED_PARTS
-    # Bounds per row belong to a fit and to its scores; a fold's held-out scores have none.
-    unsliced_fit_kwargs = frozenset({"truncation", "censored"})
+    # NEON: Why this model takes no truncation= or censored= here; None where it does.
+    bounds_refusal: str | None = None
     # A fold is read for its predictions and curves, not its training diagnostics.
     fold_fit_kwargs: Mapping[str, Any] = {"retain_rows": False}
 
@@ -322,7 +366,7 @@ class LSSFolds:
 
     def estimator(self, bindings: Mapping[str, Mapping[Any, Any]], *, rows=None):
         """A fresh unfitted copy with the shared level universes; the model is not changed."""
-        clone = self.model._clone_with_replaced_terms({})
+        clone = unfitted_clone(self.model)
         if rows is not None:
             clone._predictors = tuple(
                 replace(p, offset=take_offset(getattr(p, "offset", None), rows))

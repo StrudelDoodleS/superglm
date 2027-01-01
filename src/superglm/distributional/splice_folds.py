@@ -123,6 +123,11 @@ class SpliceFolds(LSSFolds):
     default_scoring = tuple(scorers)
     fold_fit_kwargs: Mapping[str, Any] = MappingProxyType({})
     rows_by_label = True
+    bounds_refusal = (
+        "NEON: cross_validate fits and scores a Splice on complete rows only, so it takes no "
+        "truncation= or censored=. Splice.fit reads censored= rows: score a held-out split with "
+        "splice.scores(X, y, which=('log',), censored=...)."
+    )
     offset_refusal = (
         "cross_validate takes no offset= for a Splice. Declare offsets on the splice with "
         "offsets={'body.mean': ..., 'exceedance': ...}, with exceedance_offset=, or with "
