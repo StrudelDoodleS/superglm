@@ -1118,8 +1118,8 @@ def test_the_drop_table_compares_fits_of_the_same_data_only(vector):
     assert table[["delta_aic", "delta_bic"]].notna().all(axis=None)
     again = _dropped(model, X.copy(), y.tolist(), **{vector: given.tolist()})
     pd.testing.assert_frame_equal(again, table)
+    pd.testing.assert_frame_equal(_dropped(model, X, y), table)
     for some, data in (
-        (slice(None), {}),
         (slice(None), {vector: np.roll(given, 1)}),
         (slice(300), {vector: given[:300]}),
     ):

@@ -281,7 +281,9 @@ def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
     from superglm._warn import warn_caller
     from superglm.diagnostics.separation import disclosure_scope
     from superglm.inference._term_model_ops import drop1
+    from superglm.model.fit_state import vectors_of_the_fit
 
+    sample_weight, offset, _ = vectors_of_the_fit(model, X, y, sample_weight, offset)
     with model._parallel_scope(), disclosure_scope(model):
         own = _on_the_fitted_data(model, y, sample_weight, offset)
         table = drop1(model, X, y, sample_weight, offset, criteria=own)

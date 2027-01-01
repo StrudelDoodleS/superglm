@@ -2216,6 +2216,10 @@ class SuperGLM:
     ) -> pd.DataFrame:
         """Drop-one deviance analysis for each feature.
 
+        NEON: Left out, ``sample_weight`` and ``offset`` are the fit's own, if ``X`` and ``y`` are
+        the rows it was fitted on, in their order. On other rows, or if the model no longer holds
+        them, a model fitted with one asks for it (:class:`ValueError`).
+
         At zero fitted dispersion, a zero deviance change has statistic zero
         and p-value one; a non-zero deviance change is undefined and raises.
         Comparison fits report each separation notice once per call.
@@ -2270,6 +2274,9 @@ class SuperGLM:
         under ``separation="error"`` the refit raises :class:`SeparationError`
         for that level, and under ``"warn"`` it fits with a
         :class:`SeparationWarning`.
+
+        NEON: The refit does not take the fit's ``sample_weight`` or ``offset`` by itself: without
+        them it is unweighted or without an offset, and warns if the fit had them.
         """
         with self._parallel_scope():
             return explain_ops.refit_unpenalised(
@@ -3649,7 +3656,8 @@ class SuperGLM:
         sample_weight : array-like, optional
             Training or refit observation weights.
         offset : array-like, optional
-            Training or refit linear-predictor offset.
+            Training or refit linear-predictor offset. NEON: For ``mode="refit"`` both are the
+            fit's own if left out (:meth:`drop1`).
         mode : {"refit", "holdout"}, default "refit"
             ``"refit"`` calls :meth:`drop1` and appends ``delta_aic`` and
             ``delta_bic`` (how far AIC and BIC change when each term is dropped;

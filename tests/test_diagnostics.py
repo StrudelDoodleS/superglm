@@ -125,7 +125,8 @@ class TestDropTermDiagnostics:
         ).fit(X, y, sample_weight=sample_weight)
 
         expected = model.drop1(X, y, sample_weight=sample_weight)
-        unweighted = model.drop1(X, y)
+        unweighted = model.drop1(X, y, sample_weight=np.ones(n))
+        left_out = model.term_drop_diagnostics(X, y)
         actual = model.term_drop_diagnostics(
             X,
             y,
@@ -152,6 +153,7 @@ class TestDropTermDiagnostics:
             rtol=1e-6,
             atol=1e-6,
         )
+        pd.testing.assert_frame_equal(left_out, actual)
 
     def test_holdout_mode_returns_dataframe(self, fitted_model):
         m, X, y, sample_weight = fitted_model

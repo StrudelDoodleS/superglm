@@ -487,6 +487,7 @@ def drop1(
     n = len(y)
     from superglm._weight_units import solved_weights, solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
+    from superglm.model.fit_state import vectors_of_the_fit
     from superglm.model.input_validation import check_offset_index
 
     check_offset_index(offset, as_eager_frame(X))
@@ -496,6 +497,10 @@ def drop1(
             "drop1() compares fits on the rows this one read, some of the training rows, and "
             "retain_fit_state=False released which; refit with retain_fit_state=True"
         )
+    sample_weight, offset, why = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    if why:
+        # NEON: wording of the message.
+        raise ValueError(f"drop1() compares fits on the same rows: {why}")
     if left_out and np.shape(model._fit_weights) == (n,):
         # Every comparison is on the rows the model was fitted on.
         fitted = np.flatnonzero(model._fit_weights)
@@ -728,6 +733,7 @@ def refit_unpenalised(
             "their REML variance-component contract."
         )
 
+    from superglm.model.fit_state import vectors_of_the_fit
     from superglm.solvers.rank import selected_group_name_set
 
     selected_names = selected_group_name_set(model._result, model._groups)
@@ -753,6 +759,13 @@ def refit_unpenalised(
     new_model = model._clone_without_features(
         inactive, lambda1=0.0, lambda2=lam2, smoothing_resolved=True
     )
+    weights, shift, why = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    if why or weights is not sample_weight or shift is not offset:
+        # NEON: wording of the message.
+        warn_caller(
+            "refit_unpenalised() was not given the sample_weight or offset that the model was "
+            "fitted with, and refits without; pass them for a refit of the same model"
+        )
     new_model.fit(
         X,
         y,

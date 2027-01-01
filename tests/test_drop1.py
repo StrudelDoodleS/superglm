@@ -713,3 +713,41 @@ class TestDrop1FractionalEdf:
         assert np.isfinite(x2_row["delta_deviance"])
         assert np.isfinite(x2_row["p_value"])
         assert x2_row["delta_deviance"] >= 0
+
+
+def _claims(**fit):
+    """NEON: A Poisson model of ``strong`` and ``noise`` and its rows, with what each is fitted with."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"strong": rng.standard_normal(600), "noise": rng.standard_normal(600)})
+    years = rng.uniform(0.1, 1.0, 600)
+    claims = rng.poisson(np.exp(0.5 + 0.5 * X["strong"]) * years).astype(float)
+    given = {"sample_weight": years, "offset": np.log(years)}
+    rows = {name: given[name] for name in fit.pop("used")}
+    y = claims / years if "sample_weight" in rows else claims
+    terms = {"strong": Numeric(), "noise": Numeric()}
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features=terms, **fit)
+    return model.fit(X, y, **rows), X, y, rows
+
+
+@pytest.mark.parametrize("used", [["sample_weight"], ["offset"], ["sample_weight", "offset"]])
+def test_weights_and_offset_left_out_are_those_of_the_fit(used):
+    """NEON: Taken as 1 and 0 they gave every term a p-value of 0 without a word, as the full
+    model's deviance was weighted and the reduced ones' were not."""
+    model, X, y, rows = _claims(used=used)
+    assert model.drop1(X, y).set_index("feature")["p_value"]["noise"] > 0.05
+    for check in (model.drop1, model.term_drop_diagnostics):
+        pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
+    with pytest.warns(UserWarning, match="not given the sample_weight or offset"):
+        model.refit_unpenalised(X, y)
+
+
+@pytest.mark.parametrize("case", ["another order", "released"])
+def test_weights_that_the_fit_cannot_lend_are_asked_for(case):
+    """NEON: Another order would pair them with the wrong rows; a lean fit no longer holds them."""
+    model, X, y, rows = _claims(used=["sample_weight"], retain_fit_state=case != "released")
+    if case == "another order":
+        X, y, rows = X[::-1], y[::-1], {"sample_weight": rows["sample_weight"][::-1]}
+    for check in (model.drop1, model.term_drop_diagnostics):
+        with pytest.raises(ValueError, match="pass sample_weight explicitly"):
+            check(X, y)
+    assert model.drop1(X, y, **rows)["p_value"].notna().all()

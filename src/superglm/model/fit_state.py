@@ -78,6 +78,35 @@ def without_rows(model) -> tuple[str, str]:
     return "retain_fit_state=False", "refit with retain_fit_state=True"
 
 
+def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, str]:
+    """NEON: Return the weights and the offset of the rows ``X`` and ``y``, the fit's own where not
+    given, and why one that the fit used is still missing (``""`` if none is).
+
+    NEON: The fit's own go only with the rows it read, in their order. Unit weights count as none.
+    """
+    given = {"sample_weight": sample_weight, "offset": offset}
+    own = {"sample_weight": given_weights(model), "offset": getattr(model, "_fit_offset", None)}
+    # The weights held decide, as the editor may change them without touching the stamp.
+    weights, stamp = own["sample_weight"], getattr(model, "_fit_used_weights", False)
+    weighted = stamp if weights is None else bool(np.any(np.asarray(weights) != 1.0))
+    used = weighted, own["offset"] is not None or getattr(model, "_fit_used_offset", False)
+    missing = [name for name, had in zip(given, used, strict=True) if had and given[name] is None]
+    guard, names, why = getattr(model, "_fit_data_guard", None), " and ".join(missing), ""
+    if any(own[name] is None for name in missing):
+        why = f"the model was fitted with {names}, which {without_rows(model)[0]} released"
+    elif missing and guard is not None:
+        held = X is getattr(model, "_fit_X_ref", None)
+        if not guard.matches_retained_values(X, y, own_frame=held):
+            why = (
+                f"{names} can be inherited from the fit only for its own rows, and X/y do not "
+                "match them (reordered or modified rows)"
+            )
+    if why:
+        return sample_weight, offset, f"{why}; pass {names} explicitly"
+    given |= {name: own[name] for name in missing}
+    return given["sample_weight"], given["offset"], ""
+
+
 def fitted_lambda2(model):
     """Return smoothing parameters belonging to the current fitted result."""
     state = getattr(model, "_fit_state", None)
