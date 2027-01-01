@@ -12,6 +12,13 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from ._factor_smooth_products import FactorRows, bin_cells, factor_rows_fit, sparse_rows_fit
+from ._group_matrix_core import (
+    DenseGroupMatrix,
+    FactorSmoothGroupMatrix,
+    SparseSSPGroupMatrix,
+    is_one_hot_group,
+)
 from ._group_matrix_kernels import (
     _cat_cat_weighted_crosstab,
     _cat_weighted_bincount,
@@ -43,15 +50,14 @@ from ._group_matrix_kernels import (
 if TYPE_CHECKING:
     from ..group_matrix import (
         CategoricalGroupMatrix,
-        DenseGroupMatrix,
         DiscretizedSplineCategoricalGroupMatrix,
         DiscretizedSSPGroupMatrix,
         DiscretizedTensorGroupMatrix,
-        FactorSmoothGroupMatrix,
         GroupMatrix,
-        SparseSSPGroupMatrix,
         SplineCategoricalGroupMatrix,
     )
+
+    _Projections = dict[DiscretizedSSPGroupMatrix | FactorSmoothGroupMatrix, NDArray | FactorRows]
 else:
     GroupMatrix = Any
 
@@ -683,7 +689,7 @@ class _BlockWeightCache:
         self._profile = profile
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
-        self._supports: dict[DiscretizedSSPGroupMatrix, NDArray] = {}
+        self._supports: _Projections = {}
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
         self._cell_orders: dict[DiscretizedTensorGroupMatrix, tuple[NDArray, NDArray]] = {}
@@ -877,9 +883,13 @@ class _BlockWeightCache:
             _profile_count(self._profile, "block_solver_support_reuses")
         return support
 
+    def factor_rows(self, gm: FactorSmoothGroupMatrix) -> FactorRows:
+        """One projected marginal per factor smooth for this assembly and its centring repair."""
+        return self._once(self._supports, gm, lambda: FactorRows.project(gm))[0]
+
     @property
-    def supports(self) -> dict[DiscretizedSSPGroupMatrix, NDArray]:
-        """Every projection ``solver_support`` formed in this assembly, keyed by its group."""
+    def supports(self) -> _Projections:
+        """The SSP supports and factor smooth marginals projected in this assembly."""
         return self._supports
 
     def cell_weights(self, order: NDArray, W: NDArray) -> NDArray:
@@ -1121,6 +1131,73 @@ def _agg_by_bin_width(gm: GroupMatrix) -> int:
     return int(gm.shape[1])
 
 
+def _factor_by_bin(
+    group: FactorSmoothGroupMatrix,
+    bins: NDArray,
+    W: NDArray,
+    n_bins: int,
+    cache: _BlockWeightCache | None,
+) -> NDArray | None:
+    """Sum a factor smooth by partner bin or decline before either allocation."""
+    if (
+        type(W) is not np.ndarray
+        or W.dtype != np.float64
+        or W.shape != (group.shape[0],)
+        or bins.shape != W.shape
+        or bin_cells(group, n_bins) > _MAX_AGGREGATE_CELLS
+        or not factor_rows_fit(group)
+    ):
+        return None
+    rows = FactorRows.project(group) if cache is None else cache.factor_rows(group)
+    return rows.by_bin(bins, W, n_bins)
+
+
+def _cross_gram_factor_smooth(
+    factor: FactorSmoothGroupMatrix,
+    other: GroupMatrix,
+    W: NDArray,
+    cache: _BlockWeightCache | None,
+    profile: dict[str, Any] | None,
+) -> NDArray | None:
+    """Return factor' W other for built-in partners, or leave the pair to the column fallback."""
+    if is_one_hot_group(other):
+        sums = _factor_by_bin(factor, other.codes, W, other.n_levels, cache)
+        return None if sums is None else sums.T
+    if type(other) is DenseGroupMatrix:
+        start = perf_counter() if profile is not None else 0.0
+        result = _cross_gram_factor_smooth_dense(factor, other, W)
+        if result is not None:
+            _profile_count(profile, "block_cross_factor_smooth_dense_calls")
+            _profile_elapsed(profile, "block_cross_factor_smooth_dense_s", start)
+        return result
+
+    if (
+        type(other) not in (FactorSmoothGroupMatrix, SparseSSPGroupMatrix)
+        or type(W) is not np.ndarray
+        or W.dtype != np.float64
+        or W.shape != (factor.shape[0],)
+        or other.shape[0] != factor.shape[0]
+        or not factor_rows_fit(factor)
+    ):
+        return None
+
+    # Charge all levels, including the reference, and a second block for
+    # applying contrasts or restoring coefficient order. Check both partners
+    # before projecting either one.
+    paired = type(other) is FactorSmoothGroupMatrix
+    width = other.n_levels * other.block_size if paired else other.shape[1]
+    if 2 * factor.n_levels * factor.block_size * width > _MAX_AGGREGATE_CELLS:
+        return None
+    owner = _BlockWeightCache() if cache is None else cache
+    if paired:
+        if not factor_rows_fit(other):
+            return None
+        return owner.factor_rows(factor).cross_factor(W, owner.factor_rows(other))
+    if not sparse_rows_fit(other):
+        return None
+    return owner.factor_rows(factor).cross_dense(W, other.B @ other.R_inv)
+
+
 def _agg_by_bin(
     gm: GroupMatrix,
     bin_idx: NDArray,
@@ -1145,8 +1222,6 @@ def _agg_by_bin(
         SparseSSPGroupMatrix,
         SplineCategoricalGroupMatrix,
     ) = _runtime_group_matrix_types()
-    from ..group_matrix import FactorSmoothGroupMatrix
-
     if isinstance(gm, CategoricalGroupMatrix):
         return _weighted_hist(
             cache,
@@ -1236,6 +1311,9 @@ def _agg_by_bin(
             return (weight_grid @ gm.B_unique) @ gm.R_inv
         return _aggregate_group_matrix_columns(gm, bin_idx, W, n_bins)
     if isinstance(gm, FactorSmoothGroupMatrix):
+        result = _factor_by_bin(gm, bin_idx, W, n_bins, cache)
+        if result is not None:
+            return result
         return _aggregate_group_matrix_columns(gm, bin_idx, W, n_bins)
     X = gm.toarray()
     return _weighted_bincount_2d(_native(bin_idx), _native(W), _native(X), n_bins)
@@ -2352,8 +2430,6 @@ def _cross_gram_factor_smooth_dense(
     factor: FactorSmoothGroupMatrix, dense: DenseGroupMatrix, W: NDArray
 ) -> NDArray | None:
     """Batch a narrow dense partner, retaining the legacy route outside its envelope."""
-    from ..factor_smooth_geometry import adjoint_sum_to_zero_blocks
-
     q = dense.shape[1]
     # A singleton already scans the factor once; a wider partner should keep
     # the fallback's smaller-width loop. No observation design is expanded.
@@ -2378,9 +2454,7 @@ def _cross_gram_factor_smooth_dense(
     ):
         return None
     blocks = factor.factor_smooth_dense_cross_gram(W, dense.M)
-    if factor.factor_basis == "sz":
-        blocks = adjoint_sum_to_zero_blocks(blocks)
-    return blocks.reshape(factor.shape[1], q)
+    return factor._public_blocks(blocks).reshape(factor.shape[1], q)
 
 
 def _full_csr_values(basis) -> NDArray | None:
@@ -2699,11 +2773,6 @@ def _cross_gram(
         _SparseSSPGroupMatrix,
         SplineCategoricalGroupMatrix,
     ) = _runtime_group_matrix_types()
-    from ..group_matrix import (
-        DenseGroupMatrix,
-        FactorSmoothGroupMatrix,
-    )
-
     SplineCatTypes = (SplineCategoricalGroupMatrix, DiscretizedSplineCategoricalGroupMatrix)
 
     if isinstance(gm_i, SplineCatTypes) and isinstance(gm_j, SplineCatTypes):
@@ -2921,16 +2990,12 @@ def _cross_gram(
 
     # Restrict to the concrete built-ins: subclasses may override their public
     # matvec/rmatvec semantics independently of the stored matrix arrays.
-    factor_dense = type(gm_i) is FactorSmoothGroupMatrix and type(gm_j) is DenseGroupMatrix
-    dense_factor = type(gm_j) is FactorSmoothGroupMatrix and type(gm_i) is DenseGroupMatrix
-    if factor_dense or dense_factor:
-        t0 = perf_counter() if profile is not None else 0.0
-        factor, dense = (gm_i, gm_j) if factor_dense else (gm_j, gm_i)
-        result = _cross_gram_factor_smooth_dense(factor, dense, W)
+    if type(gm_i) is FactorSmoothGroupMatrix or type(gm_j) is FactorSmoothGroupMatrix:
+        factor_left = type(gm_i) is FactorSmoothGroupMatrix
+        factor, other = (gm_i, gm_j) if factor_left else (gm_j, gm_i)
+        result = _cross_gram_factor_smooth(factor, other, W, cache, profile)
         if result is not None:
-            _profile_count(profile, "block_cross_factor_smooth_dense_calls")
-            _profile_elapsed(profile, "block_cross_factor_smooth_dense_s", t0)
-            return result if factor_dense else result.T
+            return result if factor_left else result.T
 
     if type(gm_i) is _SparseSSPGroupMatrix and type(gm_j) is _SparseSSPGroupMatrix:
         t0 = perf_counter() if profile is not None else 0.0
@@ -3005,8 +3070,6 @@ def _gram_any_sign(gm: GroupMatrix, W: NDArray) -> NDArray:
         SparseSSPGroupMatrix,
         SplineCategoricalGroupMatrix,
     ) = _runtime_group_matrix_types()
-    from ..group_matrix import FactorSmoothGroupMatrix
-
     if isinstance(
         gm,
         SparseSSPGroupMatrix

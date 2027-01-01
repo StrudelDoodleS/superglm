@@ -45,6 +45,7 @@ from superglm.reml.result import PenaltyCache
 from superglm.solvers.hessian_factor import (
     _expanded_component_omega,
     _repeated_penalty_geometry,
+    _right_multiply_component_omega,
     _sum_to_zero_penalty_geometry,
 )
 from superglm.types import GroupSlice, PenaltyComponent
@@ -1200,6 +1201,21 @@ def penalty_component_dense_matrix(
     omega = _penalty_component_omega_ssp(component, group_matrix)
     assert omega is not None  # identity components were handled above
     return _expanded_component_omega(component, omega, width)
+
+
+def penalty_component_right_product(
+    component: PenaltyComponent,
+    matrix: NDArray,
+    scale: float,
+    group_matrix: GroupMatrix | None = None,
+) -> NDArray:
+    """Return matrix @ (scale * Ω) using the component's local solver-space block."""
+    if component.penalty_kind == "identity":
+        return scale * matrix
+    omega = _penalty_component_omega_ssp(component, group_matrix)
+    assert omega is not None
+    scaled = scale * np.asarray(omega, dtype=np.float64)
+    return _right_multiply_component_omega(matrix, component, scaled, matrix.shape[1])
 
 
 def penalty_component_quadratic(

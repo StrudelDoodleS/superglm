@@ -16,6 +16,7 @@ import scipy.sparse
 from numpy.typing import NDArray
 
 from superglm._group_matrix._column_local_centering import column_local_centering
+from superglm._group_matrix._factor_smooth_products import FactorRows, factor_rows_fit
 from superglm._group_matrix._group_matrix_centered import (
     RawMomentRejection,
     _compensated_add,
@@ -24,7 +25,7 @@ from superglm._group_matrix._group_matrix_centered import (
     packed_centered_gram_rhs,
     try_raw_moment_centering,
 )
-from superglm._group_matrix._group_matrix_core import ONE_HOT_CODE_TYPES
+from superglm._group_matrix._group_matrix_core import is_one_hot_group
 from superglm._group_matrix._group_matrix_kernels import (
     _native,
     _weighted_bincount_2d,
@@ -41,6 +42,7 @@ from superglm.group_matrix import (
     DesignMatrix,
     DiscretizedSCOPGroupMatrix,
     DiscretizedSSPGroupMatrix,
+    FactorSmoothGroupMatrix,
     SparseGroupMatrix,
     SparseSSPGroupMatrix,
     SupportCompressedSplineCategoricalGroupMatrix,
@@ -1606,37 +1608,36 @@ def _bounded_transpose_products(
     A discretized SSP group meets ``W rows`` through its projected support
     ``B_unique R_inv`` (formed once into ``formed``), so the rows' sums never
     meet a projection that cancels (Higham 2002, eq. 3.13). One-hot groups sum
-    by level, SCOP groups by bin, sparse groups multiply their basis; any other
-    group takes its ``rmatvec`` of each weighted column. A long design's groups
-    share the fit's threads.
+    by level, SCOP groups by bin and factor smooths by level on their projected
+    marginal. Sparse groups multiply their basis. Other groups take the
+    ``rmatvec`` of each weighted column.
     """
     W = _native(W)
     rows_ro = _native(rows)
     products = np.empty((dm.p, rows.shape[1]), dtype=np.float64)
-    supports = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
     summed = []
     for gm in dm.group_matrices:
-        if type(gm) in supports and gm not in formed:
-            is_float64 = gm.B_unique.dtype == gm.R_inv.dtype == np.float64
-            formed[gm] = gm.B_unique @ gm.R_inv if is_float64 else None
-        summed.append(
-            formed[gm] is not None
-            if type(gm) in supports
-            else type(gm) in (*ONE_HOT_CODE_TYPES, DiscretizedSCOPGroupMatrix)
-        )
+        if type(gm) is DiscretizedSSPGroupMatrix or type(gm) is SupportCompressedSSPGroupMatrix:
+            if gm not in formed and gm.B_unique.dtype == gm.R_inv.dtype == np.float64:
+                formed[gm] = gm.B_unique @ gm.R_inv
+            summed.append(gm in formed)
+        else:
+            if factor_rows_fit(gm) and gm not in formed:
+                formed[gm] = FactorRows.project(gm)
+            summed.append(is_one_hot_group(gm) or type(gm) is DiscretizedSCOPGroupMatrix)
     weighted = None if all(summed) else rows * W[:, None]
     stops = np.cumsum([gm.shape[1] for gm in dm.group_matrices], dtype=np.intp)
 
     def fill(index: int) -> None:
         gm = dm.group_matrices[index]
         target = products[stops[index] - gm.shape[1] : stops[index]]
-        if type(gm) in ONE_HOT_CODE_TYPES:
+        if is_one_hot_group(gm):
             target[:] = _weighted_bincount_2d(_native(gm.codes), W, rows_ro, gm.n_levels + 1)[
                 : gm.n_levels
             ]
         elif summed[index]:
             binned = cast(Any, gm)
-            support = formed[gm] if type(gm) in supports else binned.B_scop_unique
+            support = binned.B_scop_unique if type(gm) is DiscretizedSCOPGroupMatrix else formed[gm]
             sums = _weighted_bincount_2d(_native(binned.bin_idx), W, rows_ro, binned.n_bins)
             target[:] = np.dot(support.T, sums)
         elif type(gm) is SparseSSPGroupMatrix:
@@ -1645,8 +1646,9 @@ def _bounded_transpose_products(
             target[:] = np.asarray(gm.M.T.dot(weighted))
         else:
             assert weighted is not None
+            reader = formed.get(gm, gm) if type(gm) is FactorSmoothGroupMatrix else gm
             for column in range(rows.shape[1]):
-                target[:, column] = gm.rmatvec(np.ascontiguousarray(weighted[:, column]))
+                target[:, column] = reader.rmatvec(np.ascontiguousarray(weighted[:, column]))
 
     pooled_passes(
         fill,
@@ -1773,18 +1775,26 @@ def anchored_dense_moments(
 def two_pass_centred_gram(
     first: NDArray, gram: NDArray, remainder: NDArray, sum_w: float
 ) -> NDArray:
-    """``sum W (x - a - l)(x - a - l)'`` from the moments about ``a``, symmetrized.
+    """Return the symmetric Gram about ``a + l`` given moments about ``a``.
 
     ``G - e l' - l e' + l l' sum W`` with ``e = sum W (x - a)``, ``G`` the
     moments about ``a`` and ``l`` the remainder (``e / sum W`` on a dense
     column, 0 elsewhere): Björck's correction of the corrected two-pass
     algorithm, which keeps the bound ``n u (1 + n^2 u^2 kappa^2)`` (Chan,
     Golub & LeVeque 1983, eq. 1.7 and Table 1). ``(l_j sum W) l_k`` keeps
-    every intermediate in range.
+    every intermediate in range. The same identity centres raw signed
+    moments in REML, with zero anchor and the fitted mean as ``l``.
     """
-    centred = gram - np.outer(first, remainder) - np.outer(remainder, first)
-    centred = centred + np.outer(sum_w * remainder, remainder)
-    return 0.5 * (centred + centred.T)
+    # Keep the caller's Gram intact. Reuse one outer-product buffer for
+    # the quadratic correction and then for the symmetric result.
+    work = np.outer(first, remainder)
+    centred = gram - work
+    centred -= work.T
+    np.multiply.outer(sum_w * remainder, remainder, out=work)
+    centred += work
+    np.add(centred, centred.T, out=work)
+    work *= 0.5
+    return work
 
 
 def dense_mean_pair(dm: DesignMatrix, W: NDArray, sum_w: float) -> tuple[NDArray, NDArray] | None:
@@ -1835,32 +1845,44 @@ def weighted_mean_pair(
     return np.where(dense, pair[0] + pair[1], mean), hi, lo
 
 
+def _positive_semidefinite_hessian(hessian: NDArray) -> NDArray:
+    """Remove negative eigenvalues introduced by round-off before rank selection.
+
+    Zero columns must stay zero. Scale the active block to unit diagonal
+    before rebuilding it, so a large penalty cannot set the rounding scale
+    of data entries and move the null space off the right-hand side.
+    """
+    if np.all(np.diag(hessian) != 0.0):
+        # Every column is active. Give LAPACK a disposable column-major
+        # copy without a full scan for zeros or an indexed gather.
+        active = np.s_[:, :]
+        trial = hessian.T.copy(order="F")
+    else:
+        columns = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
+        active = np.ix_(columns, columns)
+        trial = hessian[active].T
+
+    if not trial.size or dpotrf(trial, lower=1, clean=0, overwrite_a=1)[1] == 0:
+        return hessian
+    block = hessian[active]
+    scale = np.sqrt(np.abs(np.diag(block)))
+    scale[scale == 0.0] = 1.0
+    units = np.outer(scale, scale)
+    values, vectors = np.linalg.eigh(block / units)
+    if values[0] < 0.0:
+        rebuilt = (vectors * np.maximum(values, 0.0)) @ vectors.T
+        result = np.zeros_like(hessian)
+        result[active] = 0.5 * (rebuilt + rebuilt.T) * units
+        return result
+    return hessian
+
+
 def _attach_centered_penalty(
     sum_w, mean_x, mean_z, data_gram, rhs, penalty, *, mean_hi=None, mean_lo=None
 ):
     """Attach a fresh trial penalty using the same numerical checks on every path."""
     penalty_symmetric = 0.5 * (penalty + penalty.T)
-    hessian = data_gram + penalty_symmetric
-    # Both terms are PSD: project onto the PSD cone before rank work, omitting zero
-    # columns so round-off cannot create rank there. Scale columns to a unit diagonal
-    # first: beside a heavy penalty, an unscaled rebuild rounds at the largest entry's
-    # size and shifts data entries and the null space off the right-hand side.
-    active = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
-    # A symmetric matrix's transpose is column-major, letting LAPACK factor this copy in place.
-    trial = hessian[np.ix_(active, active)].T
-    if len(active) and dpotrf(trial, lower=1, clean=0, overwrite_a=1)[1] != 0:
-        active_hessian = hessian[np.ix_(active, active)]
-        scale = np.sqrt(np.abs(np.diag(active_hessian)))
-        scale[scale == 0.0] = 1.0
-        units = np.outer(scale, scale)
-        hessian_eigenvalues, hessian_eigenvectors = np.linalg.eigh(active_hessian / units)
-        if hessian_eigenvalues.size and hessian_eigenvalues[0] < 0.0:
-            active_hessian = (
-                hessian_eigenvectors * np.maximum(hessian_eigenvalues, 0.0)[None, :]
-            ) @ hessian_eigenvectors.T
-            active_hessian = 0.5 * (active_hessian + active_hessian.T) * units
-            hessian = np.zeros_like(hessian)
-            hessian[np.ix_(active, active)] = active_hessian
+    hessian = _positive_semidefinite_hessian(data_gram + penalty_symmetric)
     penalty_symmetric.setflags(write=False)
     hessian.setflags(write=False)
     return CenteredSystem(

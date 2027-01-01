@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 from superglm._blas_threads import release_for_serial_row_passes
 from superglm._group_matrix._block_queue import _side, block_cost, diagonal_cost
 from superglm._group_matrix._column_local_centering import (
+    ColumnRepair,
     recentred_about,
     recentred_gram_rows,
     recentred_products,
@@ -435,11 +436,7 @@ def _centered_signed_moments(moments, row_weights: NDArray, mean_x: NDArray) -> 
     if moments.xtw is None:
         raise RuntimeError("centered signed moments omitted X'W1")
     sum_weights = float(np.sum(row_weights, dtype=np.float64))
-    result = moments.gram
-    result = result - np.outer(moments.xtw, mean_x)
-    result = result - np.outer(mean_x, moments.xtw)
-    result = result + np.outer(sum_weights * mean_x, mean_x)
-    return 0.5 * (result + result.T)
+    return two_pass_centred_gram(moments.xtw, moments.gram, mean_x, sum_weights)
 
 
 def _centred_scale(geometry, pirls_result, sum_w: float | None, p: int) -> NDArray | None:
@@ -478,37 +475,6 @@ def _centred_scale(geometry, pirls_result, sum_w: float | None, p: int) -> NDArr
     return np.where(np.isfinite(scale), scale, 0.0)
 
 
-@dataclass(frozen=True)
-class _ColumnRepair:
-    """The moment design's columns the raw-moment certificate rejected, recentred about the fixed centre.
-
-    ``recentred`` and ``readers`` as ``recentred_about`` returns them,
-    ``kept`` the admitted columns.  Owner: one ``reml_w_correction`` call,
-    whose directions share ``formed``, the projections the readers form.
-    """
-
-    recentred: tuple
-    readers: list
-    kept: NDArray
-    formed: dict
-
-    def apply(
-        self, group_matrices, gram: NDArray, row_weights: NDArray, centre: NDArray
-    ) -> NDArray:
-        """``gram``, raw-moment centred, with the recentred columns' rows and columns formed again."""
-        recentred_gram_rows(
-            group_matrices,
-            self.readers,
-            row_weights,
-            gram,
-            centre,
-            self.kept,
-            self.recentred,
-            formed=self.formed,
-        )
-        return gram
-
-
 def _split_pays(split: _DenseSplit) -> bool:
     """Whether a signed Gram costs less through the dense split than through centred rows.
 
@@ -537,7 +503,7 @@ def _dense_split_signed_gram(
     row_weights: NDArray,
     centre_hi: NDArray,
     centre_lo: NDArray,
-    repair: _ColumnRepair | None = None,
+    repair: ColumnRepair | None = None,
     formed: dict | None = None,
 ) -> NDArray:
     """``X_c' diag(a) X_c`` beside dense columns, ``moments`` the bounded design's raw signed moments.
@@ -561,7 +527,7 @@ def _dense_split_signed_gram(
     centred_xtw = moments.xtw - mean_bounded * total
     recentred: tuple = ()
     if repair is not None:
-        bounded = repair.apply(split.bounded.group_matrices, bounded, row_weights, mean_bounded)
+        recentred_gram_rows(repair, row_weights, bounded, mean_bounded, supports=formed)
         recentred = repair.recentred
         for columns, products in recentred_products(recentred, row_weights):
             centred_xtw[columns] = products
@@ -1058,9 +1024,7 @@ def reml_w_correction(
     # ``|m_j| <= s_j`` and ``|a| <= rho W`` an entry lies within
     # ``6 gamma rho S s_j s_k``, the centred rows' bound up to the constant.
     # A rejected column is recentred (``recentred_about``), else centred rows.
-    repair: _ColumnRepair | None = None
-    # the bounded supports the cross blocks project, formed once for every direction
-    cross_supports: dict = {}
+    repair: ColumnRepair | None = None
     if structured_group_index is None and sum_w is not None and not stable_rows:
         moment_centre = mean_x if split is None else centre_hi[split.bounded_index]
         admitted = (
@@ -1072,11 +1036,8 @@ def reml_w_correction(
             )
         )
         if not admitted.all():
-            recentred = recentred_about(moment_dm, admitted, centre_weights(), sum_w, moment_centre)
-            if recentred is None:
-                stable_rows = True
-            else:
-                repair = _ColumnRepair(*recentred, np.flatnonzero(admitted), {})
+            repair = recentred_about(moment_dm, admitted, centre_weights(), sum_w, moment_centre)
+            stable_rows = repair is None
     batch_moments = (
         type(dm) is DesignMatrix
         and type(factor) is DenseHessianFactor
@@ -1085,6 +1046,9 @@ def reml_w_correction(
     )
     # Factors cannot change between these first-order directions.
     fixed_support = moment_dm.execution_plan._fixed_support_cache() if batch_moments else None
+    # A single live mapping lets column repair and the dense split reuse
+    # projections as the moment tasks populate them across directions.
+    projections = fixed_support.supports if fixed_support is not None else {}
     # Batch only where no direction keeps its own support projections, which
     # the memory budget below does not count.
     batch_moments = batch_moments and (
@@ -1112,12 +1076,12 @@ def reml_w_correction(
         if split is None:
             gram = _centered_signed_moments(moments, row_weights, mean_x)
             if repair is not None:
-                repair.apply(dm.group_matrices, gram, row_weights, mean_x)
+                recentred_gram_rows(repair, row_weights, gram, mean_x, supports=projections)
             return gram
         # a split is formed only beside the pair
         lo = cast(NDArray, centre_lo)
         return _dense_split_signed_gram(
-            split, moments, row_weights, centre_hi, lo, repair, cross_supports
+            split, moments, row_weights, centre_hi, lo, repair, projections
         )
 
     def flush_signed_grams() -> None:

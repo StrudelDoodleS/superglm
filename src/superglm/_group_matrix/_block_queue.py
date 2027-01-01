@@ -72,6 +72,7 @@ from ._group_matrix_algebra import (
     _runtime_group_matrix_types,
     _SharedEntries,
 )
+from ._group_matrix_core import FactorSmoothGroupMatrix
 
 # Work units are estimated multiply-adds and row visits.  A queue round trip
 # costs tens of microseconds, and starting a pool about a tenth of a
@@ -166,6 +167,12 @@ def block_cost(gm_i, gm_j, n: int) -> float:
 
 def diagonal_cost(gm, n: int) -> float:
     """Estimated work of a diagonal block."""
+    if type(gm) is FactorSmoothGroupMatrix:
+        # A row contributes to just one level's small Gram. Charging the
+        # square of the full interaction width also sends the REML weight
+        # derivatives beside a dense column to a full centred row pass.
+        k = max(gm.raw_width, gm.block_size)
+        return float(n * (1 + k + k * k) + 2 * gm.n_levels * k**3)
     r, m, p = _side(gm, n)
     return n * (1.0 + r) + float(m) * p * p
 
