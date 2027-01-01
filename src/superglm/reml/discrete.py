@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._fit_trace import TraceRun
+from superglm._group_matrix._kept_tables import keep_tables
 from superglm._lambda_box import LambdaBox, bound_pressure, glm_lambda_box
 from superglm._roundoff import NEWTON_EIGENVALUE_FLOOR
 from superglm._roundoff import gamma as _gamma
@@ -838,6 +839,7 @@ def optimize_discrete_reml_cached_w(
     )
     use_structured = structured_decision.use_structured
     record_auto_backend_decision(profile, direct_solve, structured_decision)
+    keep_tables(dm._structured_layout_cache)
 
     lambda_history: list[dict[str, float]] = [lambdas.copy()]
     # The REML objective at each candidate the loop scores, then at the final refit.

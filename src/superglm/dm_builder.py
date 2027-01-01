@@ -20,6 +20,7 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._binned_codes import carry_binned_codes, certify_binned_codes
 from superglm._group_matrix._group_matrix_discretized import SqueezedLevelCurveMatrix
 from superglm._group_matrix._group_matrix_kernels import _bincount_levels, _level_sums
+from superglm._group_matrix._kept_tables import share_kept_tables
 from superglm._group_matrix._level_partition import carry_level_support, certify_level_partitions
 from superglm._link_display import link_name
 from superglm._parallel import pooled_passes
@@ -1642,4 +1643,5 @@ def rebuild_design_matrix_with_lambdas(
     rebuilt._centered_pattern_plan = dm._centered_pattern_plan
     # RandomEffect matrices pass through unchanged, so their nesting tests do too.
     carry_nesting_cache(dm._structured_layout_cache, rebuilt._structured_layout_cache)
+    share_kept_tables(dm._structured_layout_cache, rebuilt._structured_layout_cache)
     return rebuilt

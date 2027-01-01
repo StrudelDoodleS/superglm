@@ -80,6 +80,8 @@ import numpy.random
 from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
+from ._kept_tables import release_kept_tables
+
 # Fixed row blocks of the leverage gather: the partition never depends on the worker count.
 _BLOCK_ROWS = 8192
 # Row blocks of the SuperLSS passes' gathers (``gather_jobs``, ``RowProducts``,
@@ -249,13 +251,14 @@ def lookup_plan(dm) -> LookupPlan | None:
 
 
 def release_lookup_plan(layout_cache: dict | None) -> None:
-    """Drop the design's plan once a fit has published its state.
+    """Drop the design's plan, and its kept joint tables, once a fit has published its state.
 
     The plan (an ``(T, n)`` index and the raw tables, about ``4 T n`` bytes)
     serves the fit's repeated passes; a later pass on the design rebuilds it.
     """
     if layout_cache is not None:
         layout_cache.pop(_CACHE_KEY, None)
+        release_kept_tables(layout_cache)
 
 
 def table_gram_plan(dm) -> LookupPlan | None:
