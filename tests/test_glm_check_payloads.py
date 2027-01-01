@@ -1200,7 +1200,7 @@ def test_a_prediction_at_the_training_mean_keeps_its_uncertainty():
 
 
 @pytest.mark.parametrize(("penalty", "unit"), [(1e-6, 1e8), (1e-9, 1e10)])
-def test_structured_draws_hold_each_predictions_variance(penalty, unit):
+def test_structured_draws_hold_each_predictions_variance(monkeypatch, penalty, unit):
     """A 300-level random effect barely penalised (``1e-6`` and ``1e-9`` against prior weights
     ``1e8`` and ``1e10``): the intercept's variance is ``1e12`` to ``1e17`` times a level's
     prediction's, the group mean's ``phi / (5 w)``. Three held-out rows of weight ``100 w`` have
@@ -1219,7 +1219,11 @@ def test_structured_draws_hold_each_predictions_variance(penalty, unit):
     model.fit_reml(X, y, sample_weight=np.full(1_500, unit))
     held = X.iloc[:3]
     rows = checks.glm_residual_rows(model, held, y[:3], sample_weight=np.full(3, 100.0 * unit))
+    # NEON: a draw reads residuals alone, so none counts the fit's parameters from its rows again
+    asked = []
+    monkeypatch.setattr("superglm.inference.information.edf_from_rows", asked.append)
     replicates = checks.glm_null_replicates(model, held, rows, n_draws=2_000, seed=33)
+    assert not asked
     within = np.sum((y - (np.bincount(g, y) / 5.0)[g]) ** 2) / 1_200.0
     reference = math.sqrt(1_200.0 / 1_198.0 * within * (1.0 / 100.0 + 1.0 / 5.0))
     spread = np.std(replicates.totals / (100.0 * unit), axis=0, ddof=1)
