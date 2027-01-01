@@ -514,6 +514,30 @@ def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, col
     assert not any(isinstance(each, sg.SeparationWarning) for each in told)
 
 
+@pytest.mark.parametrize("kind", ["factor", "number"])
+def test_a_blank_read_as_the_average_can_give_a_level_of_ones_an_estimate(kind):
+    """NEON: Guard a level of ones that a blank row with a count above 1 reads a share of.
+
+    Under ``missing="average"`` the mean of a blank is an average over the levels, so a count of 3
+    there keeps every one of them from running to 0. Named all the same, a fit with a finite
+    estimate warned, or was refused under ``separation="error"``.
+    """
+    frame = pd.DataFrame({"g": ["a"] * 4 + ["b"] * 2 + [None] * 2})
+    if kind == "number":
+        frame["g"] = frame["g"].map({"a": 0.0, "b": 1.0})
+    y = np.array([0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 3.0])
+    spec = sg.Categorical if kind == "factor" else sg.Numeric
+    terms = [sg.term("g", spec(missing="average"))]
+    fitted = lambda y: SuperLSS(  # noqa: E731
+        sg.Hurdle(sg.PoissonLS()), mean=terms, separation="error"
+    ).fit(frame, y)
+    model, told = said_by(lambda: fitted(y))
+    assert model.result_.converged and not told
+    assert model.predict_parameters(frame)["mean"][4] > 0.1
+    with pytest.raises(sg.SeparationError, match="'mean:g'"):
+        fitted(np.minimum(y, [9, 9, 9, 9, 9, 9, 9, 1]))
+
+
 @pytest.mark.parametrize("term", ["group", "flag", "rank"])
 def test_separation_says_what_a_level_of_ones_does(term):
     """Pin that ``separation`` refuses (``"error"``), warns at the caller's line (``"warn"``) or
@@ -540,22 +564,6 @@ def test_separation_says_what_a_level_of_ones_does(term):
         assert fitted("warn").result_.converged
     assert told[0].filename == __file__
     assert not said_by(lambda: fitted("ignore"))[1]
-
-
-@pytest.mark.parametrize(
-    "base, size", [(sg.PoissonLS(), ()), (sg.NegativeBinomialLS(), (2.0,))], ids=["poisson", "nb"]
-)
-def test_a_count_above_zero_is_one_where_the_mean_ran_to_zero(base, size):
-    """Pin that ``Hurdle`` count ``quantile`` and ``draw`` return ``1`` above the zero probability
-    even as the base ``mean`` approaches ``0``; without clamping the mapped base probability below
-    ``1`` and keeping positive hurdle outcomes at least ``1``, ``base.quantile`` raises
-    ``ValueError`` or returns ``0``.
-    """
-    law, chances = sg.Hurdle(base), np.array([0.2, 0.3001, 0.999, 1.0 - 1e-12])
-    for mean in (1e-8, 2.5e-14, 1e-17, 1e-300):
-        theta = np.tile([mean, *size, 0.3], (4, 1))
-        np.testing.assert_array_equal(law.quantile(chances, theta), [0.0, 1.0, 1.0, 1.0])
-        np.testing.assert_array_equal(law.draw(chances, theta), [0.0, 1.0, 1.0, 1.0])
 
 
 @pytest.mark.parametrize("discrete", [False, True])

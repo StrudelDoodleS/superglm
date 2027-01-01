@@ -68,7 +68,7 @@ from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features import interaction
 from superglm.features.driven_curves import driven_curves, predicted_on_driven
 from superglm.features.interaction import CategoricalInteraction
-from superglm.features.missing import BLOCK, numbers_of, valued
+from superglm.features.missing import BLOCK, blank_rows, numbers_of, reads_average, valued
 from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -1032,7 +1032,15 @@ def name_levels_of_ones(
     supplies interval uncertainty.
     """
     design, above = predictor.compiled, np.where(y > 0.0, weights, 0.0)
+    more = (y > 1.0) & (weights > 0.0)
+    # NEON: A blank read as the average reads a share of every level, and a count above 1 ties it.
+    tied = {
+        name
+        for name, spec in design.specs.items()
+        if reads_average(spec) and np.any(more & blank_rows(spec, frame.column_array(name)))
+    }
     found = _scan_design_cells(design, frame, y - 1.0, above, intercept=predictor.intercept)
+    found = [finding for finding in found if finding.term not in tied]
     named = "; ".join(f"'{predictor.name}:{f.term}' {_format_labels(f.labels)}" for f in found)
     message = (
         "Every positive count is 1 in these levels, cells, specials or values, so the data "

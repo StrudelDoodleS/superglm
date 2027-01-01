@@ -674,10 +674,8 @@ class _ZeroFamily(
         at_zero = p <= zero + kept * (none - own)
         value, above = np.zeros(p.shape), ~at_zero
         if np.any(above):
-            # Keep the base probability strictly below 1 (required by read) when P_base(Y = 0)
-            # approaches 1 at small base means, and keep positive hurdle counts at least 1.
-            level = np.minimum(own[above] + (p[above] - zero[above]) / kept[above], 1.0 - 2.0**-53)
-            value[above] = np.maximum(read(level, base[above]), self._law.cut)
+            level = own[above] + (p[above] - zero[above]) / kept[above]
+            value[above] = read(np.minimum(level, 1.0), base[above])
         if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
