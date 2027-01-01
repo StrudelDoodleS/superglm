@@ -688,6 +688,13 @@ def _actual_expected(
     several tables of the same rows can compute it once."""
     width = binning.n_groups
     weights = rows.weights
+    if endless := np.count_nonzero(~np.isfinite(mean)):
+        # NEON: wording of the message.
+        raise ValueError(
+            f"{endless} of {len(mean)} rows have no finite predicted mean (the fitted tail is too "
+            "heavy to have one), so there is no expected total to compare; calibration() and "
+            "scores() compare whole distributions"
+        )
 
     actual, exposure, _ = grouped_ratio(
         weights * rows.response, weights, binning.codes, n_groups=width

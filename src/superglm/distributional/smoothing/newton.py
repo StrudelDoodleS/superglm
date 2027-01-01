@@ -63,6 +63,7 @@ from superglm.distributional.smoothing.objective import (
 from superglm.distributional.smoothing.penalty_face import PenaltyFace
 from superglm.distributional.smoothing.penalty_geometry import _PenaltyEvaluationMemo
 from superglm.distributional.solver.chunks import ChunkSize
+from superglm.distributional.solver.curvature import CurvaturePolicyError
 from superglm.distributional.solver.solver import _DenseObservedReuseSession
 from superglm.distributional.timing import FitPhaseRecorder, measure_phase
 from superglm.reml.convergence import (
@@ -543,20 +544,26 @@ class _TrialFitter:
     ) -> tuple[DenseSolverResult, float | None]:
         """Fit at ``lambdas``; the objective is ``None`` unless the fit is stationary."""
         if self.face is None:
-            result = _fit_fixed_state(
-                self.family,
-                self.layout,
-                self.y,
-                self.likelihood_plan,
-                lambdas=lambdas,
-                face=None,
-                initial=initial,
-                config=self.config,
-                chunk_size=self.chunk_size,
-                phase_recorder=self.phase_recorder,
-                _reuse_session=self.reuse_session,
-                _reuse_source=reuse_source,
-            )
+            try:
+                result = _fit_fixed_state(
+                    self.family,
+                    self.layout,
+                    self.y,
+                    self.likelihood_plan,
+                    lambdas=lambdas,
+                    face=None,
+                    initial=initial,
+                    config=self.config,
+                    chunk_size=self.chunk_size,
+                    phase_recorder=self.phase_recorder,
+                    _reuse_session=self.reuse_session,
+                    _reuse_source=reuse_source,
+                )
+            except CurvaturePolicyError:
+                if reuse_source is None:
+                    raise
+                # NEON: A step this long ends where no curvature can be read: try a shorter one.
+                return reuse_source, None
         else:
             result = _fit_endpoint_authority_stationary(
                 self.family,

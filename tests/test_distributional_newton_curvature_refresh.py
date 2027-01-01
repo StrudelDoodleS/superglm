@@ -11,6 +11,7 @@ from benchmarks.c3_c1_complete_fit import gaussian_fragmented_fixture
 from superglm.distributional import GammaLS
 from superglm.distributional.smoothing import newton
 from superglm.distributional.smoothing.derivatives import LamlDerivativeError
+from superglm.distributional.solver.curvature import CurvaturePolicyError
 
 pytestmark = pytest.mark.usefixtures("scale_at_the_fitted_means")
 
@@ -999,3 +1000,22 @@ def test_a_derivative_free_step_that_rounds_onto_the_current_point_takes_the_exa
     )
     np.testing.assert_allclose(exact_passes, [[0.0, 0.0], [-0.02, -0.02]], rtol=0, atol=1e-15)
     assert outcome.kind == "stationary"
+
+
+def test_a_trial_step_whose_curvature_cannot_be_read_is_shortened(monkeypatch):
+    """NEON: A long step can predict coefficients so far off that no curvature can be read there. The
+    error ended the whole fit (a tied zero-inflated Tweedie whose mean had no effect)."""
+    real, trials = newton._fit_fixed_state, []
+
+    def unreadable_at_first(*args, **kwargs):
+        trials.append(kwargs["lambdas"])
+        if len(trials) == 1:
+            raise CurvaturePolicyError("nearest semidefinite curvature is materially indefinite")
+        return real(*args, **kwargs)
+
+    model, frame, y = _case("gamma")
+    expected = model.fit_reml(frame, y, outer="efs+newton").predict(frame)
+    monkeypatch.setattr(newton, "_fit_fixed_state", unreadable_at_first)
+    found = _case("gamma")[0].fit_reml(frame, y, outer="efs+newton").predict(frame)
+    assert len(trials) > 1
+    np.testing.assert_allclose(found, expected, rtol=1e-4)
