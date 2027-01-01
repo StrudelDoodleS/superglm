@@ -48,7 +48,9 @@ class Levels:
     each: ``information`` holds a square block a level, ``penalty`` and ``met`` a row a coefficient.
     ``centring`` (level's coefficient, other column) turns the levels into centred ones, as readers
     ask for them: a level's column less its mean times the intercept it is centred on. ``lever`` is
-    a row's entry in each of its level's columns where that is not 1 (``StackedRows``).
+    a row's entry in each of its level's columns where that is not 1 (``StackedRows``). ``effect``
+    says that the levels are a random effect's: where one cluster has all of a level's rows, its
+    penalty still holds it.
     """
 
     at: tuple[slice, ...]
@@ -58,6 +60,7 @@ class Levels:
     met: NDArray[np.float64]
     centring: NDArray[np.float64]
     lever: NDArray[np.float64] | None = None
+    effect: bool = False
 
     @property
     def count(self) -> int:

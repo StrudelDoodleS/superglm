@@ -174,11 +174,11 @@ class Mode:
         centring = np.zeros_like(met)
         centring[:, 0] = met[:, 0] / data[0, 0]
         own = met[:, :1, None], np.diag(penalty)[at][:, None], met[:, None], centring
-        levels = Levels((at,), code, *own)
+        effects = [type(matrix) is RandomEffectGroupMatrix for matrix in design.group_matrices]
+        levels = Levels((at,), code, *own, effect=effects[i])
         beside, centre = penalty[np.ix_(others_at, others_at)], kept["centre"]
         found = cls(others, centre, score, curvature, beta, data, data, beside, phi, levels)
         whole = found.told + beside
-        effects = [type(matrix) is RandomEffectGroupMatrix for matrix in design.group_matrices]
         if not effects[i] and repeated(whole, np.diag(data) + np.diag(beside)):
             return None
         if any(effects):
@@ -569,6 +569,6 @@ def _inverse(whole: NDArray[np.float64]) -> NDArray[np.float64]:
     """
     scale = over(np.ones(len(whole)), np.sqrt(np.maximum(np.diag(whole), 0.0)))
     values, axes = np.linalg.eigh(scale[:, None] * whole * scale)
-    seen = values > 1e-12 * max(float(values[-1]), 0.0)
+    seen = values > 1e-12 * np.max(values, initial=0.0)
     half = scale[:, None] * axes[:, seen] / np.sqrt(values[seen])
     return half @ half.T

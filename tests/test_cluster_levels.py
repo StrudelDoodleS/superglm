@@ -288,3 +288,41 @@ def test_a_random_effect_of_nothing_reads_as_when_carried(given, spread, monkeyp
     rtol = 1e-3 if spread and given is None else 1e-8
     mode, carried = _same(monkeypatch, make, frame, y, weight, rtol=rtol)
     assert len(mode.data) < len(carried.data)
+
+
+@pytest.mark.parametrize("term", [sg.cat, sg.re])
+def test_a_wide_factor_may_be_all_there_is(term, monkeypatch):
+    """NEON: Without a curve or an intercept no column is left beside the levels solved out."""
+    frame, y, weight = _book()
+    law = sg.GaussianLS()
+
+    def make():
+        its = {at: getattr(law, at)(term("name"), intercept=False) for at in ("location", "scale")}
+        return sg.SuperLSS(law, **its, cluster="label")
+
+    mode, _ = _same(monkeypatch, make, frame, y, weight)
+    assert len(mode.data) == 1
+
+
+@pytest.mark.parametrize("rows", [6, 20])
+def test_a_random_level_under_one_label_is_held_by_its_penalty(rows):
+    """NEON: Leaving the label out leaves such a level to its penalty, however little that weighs
+    beside the rows: it is not settled by one label, as a factor's would be. Labels with fewer rows
+    than columns, which are summed in another way, say the same."""
+    rng = np.random.default_rng(2)
+    label = np.repeat(np.arange(40), rows)
+    y = rng.standard_normal(40)[label] + rng.standard_normal(len(label))
+    name = np.where(label < 2, label, 2 + label % 6)
+    frame = pd.DataFrame({"label": label, "name": name, "row": rng.random(len(label))})
+    found = []
+    for given in (0.0, 1e-8):
+        name = sg.re("name", lambda_policy=LambdaPolicy.fixed(given))
+        model = sg.SuperGLM(family="gaussian", terms=[name, sg.s("row", k=8)], cluster="label")
+        found.append(_fit(model, frame, y))
+    assert all(m._shared_noise.alone.null.shape[1] == 0 for m in found)
+    dense = Dense(found[1], label, y, np.ones(len(y)))
+    back = np.eye(len(dense.B))
+    back[0, 1:] = -dense.centre
+    assert _apart(found[1]._shared_noise.scatter, back @ dense.left_out() @ back.T) < 1e-4
+    means = [m.predict_link(frame.iloc[[0, rows, 4 * rows]], se_fit=True)[1] for m in found]
+    np.testing.assert_allclose(means[0], means[1], rtol=1e-3)

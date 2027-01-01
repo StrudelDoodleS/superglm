@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
+from superglm.group_matrix import DenseGroupMatrix, DesignMatrix, RandomEffectGroupMatrix
 from superglm.reml.cluster_levels import Levels, repeated, term_taken_out, wide_terms
 from superglm.reml.cluster_mode import Mode, _inverse, _pieces, summed_rows
 
@@ -316,9 +316,10 @@ def _levels(
     ``data`` and ``penalty`` are over every column behind the mode's own intercept, and ``data`` is
     centred. A level's own columns are not: a row has one entry in each.
     """
-    at, means = [], []
+    at, means, effect = [], [], True
     for k, i in terms.items():
         state = design.states[k]
+        effect &= type(state.design.group_matrices[i]) is RandomEffectGroupMatrix
         own, code, _ = term_taken_out(state.design, i)
         start = 1 + design.slopes(state).start
         at.append(slice(start + own.start, start + own.stop))
@@ -347,4 +348,5 @@ def _levels(
         met[:, others].reshape(*columns.shape, len(others)),
         centring[:, others],
         lever,
+        effect,
     )

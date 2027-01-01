@@ -438,7 +438,7 @@ def _by_cluster(mode: Mode, clusters: Clusters, directions, leave_out) -> Iterat
     order = _by_level(mode, clusters)
     for some in _batches(padded, 8 * padded * (3 * width + each_way + 3 * padded)):
         if padded[some.stop - 1]:
-            yield _from_rows(mode, clusters, order, small[some], directions, leave_out)
+            yield from _from_rows(mode, clusters, order, small[some], directions, leave_out)
     met = _levels_met(mode, clusters, order)
     # Large clusters likewise by the levels they meet: one that meets them all is padded alone.
     large = np.flatnonzero(~few)[np.argsort(met[~few], kind="stable")]
@@ -492,11 +492,14 @@ def _levels_met(mode: Mode, clusters: Clusters, order) -> NDArray[np.int64]:
     return np.bincount(cluster[new], minlength=clusters.count)
 
 
-def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave_out) -> _Batch:
+def _from_rows(
+    mode: Mode, clusters: Clusters, order, members, directions, leave_out
+) -> Iterator[_Batch]:
     """Evaluate small clusters from zero-padded weighted rows and residuals.
 
     Rows have shape ``(cluster, row, column)`` and residuals ``(cluster, row)``, padded to the
-    largest cluster in the batch.
+    largest cluster in the batch. NEON: The change without a cluster that may settle a direction
+    alone comes from its sums, in a batch of its own: ``_from_sums`` alone says what is settled.
     """
     sizes = np.diff(clusters.start)[members]
     inside = np.arange(int(sizes.max(initial=0))) < sizes[:, None]
@@ -528,18 +531,18 @@ def _from_rows(mode: Mode, clusters: Clusters, order, members, directions, leave
         carried[:, part] = np.trace(square, axis1=1, axis2=2)
         absorbed[:, part] = np.sum(own * square, axis=(1, 2))
     if not leave_out:
-        return _Batch(shown, carried, absorbed)
-    system, alone = np.eye(own.shape[-1]) - own, None
+        yield _Batch(shown, carried, absorbed)
+        return
+    system = np.eye(own.shape[-1]) - own
     sole = _may_settle(system, np.trace(own, axis1=1, axis2=2))
-    kept = np.empty(r.shape)
+    kept = np.zeros(r.shape)
     kept[~sole] = np.linalg.solve(system[~sole], r[~sole, :, None])[..., 0]
-    if np.any(sole):
-        kept[sole], which, rest = _without(own[sole], r[sole])
-        at = np.flatnonzero(sole)[which]
-        change = np.einsum("gm,gmp->gp", rest, through[at])
-        alone = mode.every(change, level[at], pull[at] * rest[..., None])
     change = np.einsum("gm,gmp->gp", kept, through)
-    return _Batch(shown, carried, absorbed, change, level, pull * kept[..., None], alone)
+    yield _Batch(shown, carried, absorbed, change, level, pull * kept[..., None])
+    if np.any(sole):
+        sums = _sum_rows(mode, clusters, order, members[sole])
+        found, seen = _from_sums(mode, directions, sums, True), np.zeros((len(sums.score), 1))
+        yield replace(found, shown=seen, carried=seen, absorbed=seen)
 
 
 def _may_settle(system: NDArray[np.float64], trace: NDArray[np.float64]) -> NDArray[np.bool_]:
@@ -644,12 +647,14 @@ def _from_sums(
     if not leave_out:
         return _Batch(shown, carried, absorbed)
     # Re-eliminate the levels without the cluster, then remove the cluster from core. NEON: What the
-    # cluster alone settles of a level is left where the core puts it.
+    # cluster alone settles of a factor's level is left where the core puts it; a random effect's
+    # goes to what its penalty says, however little that weighs beside the rows.
     half = mode.levels.half[level]
     share, axes = eigh(np.swapaxes(half, 2, 3) @ curvature @ half)
-    settled = share > 1.0 - _LOST
-    half = half @ axes
-    left = half / np.where(settled, np.inf, 1.0 - share)[:, :, None] @ np.swapaxes(half, 2, 3)
+    rest, half = 1.0 - share, half @ axes
+    settled = (rest < _LOST) & (not mode.levels.effect)
+    weight = over(np.ones(rest.shape), np.where(settled, 0.0, rest))
+    left = half * weight[:, :, None] @ np.swapaxes(half, 2, 3)
     g, m, a = np.nonzero(settled)
     settled = level[g, m], half[g, m, :, a]
     now = products + turned @ times(left, met).reshape(flat)
