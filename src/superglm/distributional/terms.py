@@ -693,6 +693,16 @@ def _level_contrasts(
     return contrasts
 
 
+def _own_values(fitted: Any, parameter: str, term: Hashable, beta: NDArray) -> NDArray[np.float64]:
+    """NEON: Return ``term``'s coefficients in ``beta``, a factor's levels where they are reported."""
+    names = _all_blocks(fitted, parameter, term)
+    own = _coefficient_columns(
+        *(fitted.layout.term_slices[f"{parameter}:{name}"] for name in names)
+    )
+    there = _level_contrasts(fitted, parameter, term, own)
+    return beta[own] if there is None else beta @ there
+
+
 def _free_level_parent(fitted: Any, parameter: str, term: Hashable) -> str | None:
     """The feature that owns the block ``term`` (``_BESIDE``), or None for any other term.
 
@@ -1117,7 +1127,8 @@ def _reference_design(
 def _blank_contrast(
     fitted: Any, parameter: str, term: str, state: Any, spec: Any, robust: bool = False
 ) -> _BlankContrast:
-    """Build the contrast giving ``term``'s blank-row effect on its reporting scale."""
+    """Build the contrast giving ``term``'s blank-row effect on its reporting scale. NEON: a factor's
+    is read where its levels are, at the average of any numeric input with a slope for each."""
     from superglm.model.separated_levels import separated_labels
 
     names = _all_blocks(fitted, parameter, term)
@@ -1132,6 +1143,10 @@ def _blank_contrast(
         base = np.array(_level_inputs([spec], [spec._base_level], np.empty(0, dtype=object)))
         row = row - _own_columns(fitted, state, column, base, *blocks)[0]
         runs_off = spec._base_level in held
+    for average, block in average_slopes(fitted, parameter, term):
+        for at in np.flatnonzero([level == LEVEL for level in spec._non_base]):
+            # NEON: In front, as readers take the blank level's own column from the end.
+            columns, row = np.append(block.start + at, columns), np.append(average[at], row)
     rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])
     rows = DesignRows(rows, np.arange(len(row)), (), len(row))
     shown, own = ~_opened(fitted, columns, rows, robust=robust)
@@ -2372,7 +2387,8 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                     level = replace(level, se_log_relativity=None)
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
-            read[name], rows[name] = (spec, level, beta[contrast.columns]), row
+            read[name] = spec, level, _own_values(fitted, state.name, name, beta)
+            rows[name] = row
             alone += [name] if contrast.alone else []
         said = blank_notes(read, reach, counted=counted, alone=alone)
         notes |= {rows[name]: note for name, note in said.items()}
