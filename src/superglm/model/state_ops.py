@@ -350,11 +350,9 @@ _WIDEST_EXPANDED = 1_000
 def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
     """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
 
-    Forces the row route (``sharp=True``) on penalised fits — on the active constraint face when
-    one is recorded, else over the active slope columns — regardless of the fit's own rounding.
-    Both ``group_edf`` (keyed by active group name) and ``slope_edf`` read only the free design,
-    omitting any REML level-hold counts. Returns ``None`` when the design matrix was released,
-    the fit has no active slopes, or a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
+    Both ``group_edf`` and ``slope_edf`` read only the free design, omitting any REML level-hold
+    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, or
+    a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
     if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
@@ -375,10 +373,9 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
     """Return the fit's rank record re-formed at working weights ``W``, on its recorded face.
 
     The active constraint face and its binding rows are the fit's: a revision leaving every
-    constrained term's coefficients unchanged keeps the same binding rows. Each decomposition
-    (on and off the face), the EDF and the centre are formed at ``W`` as the fit forms them;
-    ``sharp=True`` forces the row route for EDF on penalised fits, and ``data_gram`` is stored
-    for the first inference pass at ``W`` to take.
+    constrained term's coefficients unchanged keeps the same binding rows. ``sharp=True`` forces
+    the row route for EDF on penalised fits, and ``data_gram`` is stored for the first inference
+    pass at ``W`` to take.
     """
     from superglm.solvers.centered_system import centered_penalty_factor, grouped_augmented_factor
     from superglm.solvers.irls_direct._finalise import _data_rows, _face_decomposition, _feature_edf
@@ -463,10 +460,8 @@ def _rank_centered_data_gram(X_active: DesignMatrix, W: NDArray) -> NDArray:
 def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
     """Return Wood's alternative EDF ``diag(2F - F^2)`` in the retained coefficient space.
 
-    Returns ``rank_info.feature_edf1`` when the solver recorded it (unpenalised fits,
-    through-the-penalty or row-factor reads, and proximal BCD without quadratic curvature)
-    without reading ``data_gram``. Otherwise forms ``2 * edf - diag(F^2)`` from ``data_gram``:
-    off a face with ``F = H^+ D``, and on an active constraint face ``Z`` with
+    Returns ``rank_info.feature_edf1`` when the solver recorded it. Otherwise forms it from
+    ``data_gram``: off a face with ``F = H^+ D``, and on an active constraint face ``Z`` with
     ``F = Z (Z' H Z)^+ (Z' D Z) Z'`` so ``edf1`` agrees with ``feature_edf`` per coefficient.
     """
     import scipy.linalg
@@ -493,7 +488,7 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
 
     if rank_info.face is None or rank_info.face_augmented is None:
         F = rank_info.augmented_inverse() @ data_gram
-    else:  # Read F = Z M Z' in face coordinates, matching feature_edf.
+    else:
         basis = sp.csr_array(rank_info.face)
         on_face = rank_info.face_augmented.pseudo_inverse() @ (basis.T @ data_gram @ basis)
         F = basis @ on_face @ basis.T
@@ -1175,8 +1170,7 @@ def fit_inference_info(model):
         edf1 : Wood's alternative EDF vector
         slope_edf : total slope EDF incl. held levels; absent on structured, SCOP and empty
             fits (sum ``edf``)
-        edf_rounding : rounding error in ``slope_edf``; absent on structured, SCOP and empty
-            fits (structured fits carry theirs on ``PIRLSResult.edf_rounding``)
+        edf_rounding : rounding error in ``slope_edf``; absent on structured, SCOP and empty fits
         group_edf_map : per-group summed EDF dict
     """
     info = _free_inference_info(model)

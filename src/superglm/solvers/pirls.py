@@ -415,9 +415,7 @@ class PIRLSResult:
     solver_phi: float | None = None
     # Ratio from ``dispersion.training_divisor`` used for ``phi``, or ``None`` for the classical divisor.
     pearson_divisor_ratio: float | None = None
-    # Rounding error carried by ``effective_df``; ``0.0`` where nothing is penalised (whole rank),
-    # without fit statistics, or on paths without quadratic EDF rounding (proximal BCD without
-    # curvature). Block-solved (structured) fits compute it via ``solve_rounding``.
+    # Rounding error carried by ``effective_df``.
     edf_rounding: float = 0.0
     # ``phi`` is the scale standard errors, intervals and Wald tests read (Pearson's
     # estimate, or 1 for a known scale). ``phi_likelihood`` is the scale densities read and

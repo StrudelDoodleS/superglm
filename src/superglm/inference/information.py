@@ -114,11 +114,8 @@ def counted_parameters(model, size: float | None = None) -> CountedParameters:
     """Return the parameter count for ``model``, including carried source estimates.
 
     When ``size`` (the observation count AICc divides by) is given and the fit's own EDF
-    rounding exceeds ``_AICC_PRECISION`` times ``|size - aic_df - 1|``, re-reads the slopes'
-    total from the training rows via :func:`edf_from_rows`, keeping the whole-number
-    non-slope part (intercept and held levels). If ``size`` is ``None`` or the rows cannot be
-    read (released design, intercept-only fit, or block-solved fit wider than
-    ``_WIDEST_EXPANDED``), keeps the fit's own count and rounding.
+    rounding leaves the spare room unsettled, re-reads the slopes' total from the training rows,
+    or keeps the fit's own count where :func:`edf_from_rows` cannot read them.
     """
     carried = fit_method.carried_estimates(model)
     family = () if scale_is_known(model._distribution) else ("dispersion",)
@@ -145,11 +142,7 @@ def counted_parameters(model, size: float | None = None) -> CountedParameters:
 
 
 def _unclear(rounding: float, counted: CountedParameters, size: float | None) -> bool:
-    """Return whether ``rounding`` leaves AICc's spare room on ``size`` observations unsettled.
-
-    ``size`` is the observation count AICc divides by (``None`` returns ``False``); when
-    ``True``, the caller re-reads the EDF carrying ``rounding`` from the training rows.
-    """
+    """Return whether ``rounding`` leaves AICc's spare room on ``size`` observations unsettled."""
     return size is not None and rounding > _AICC_PRECISION * abs(size - counted.aic_df - 1.0)
 
 
@@ -223,14 +216,10 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
     smoothing parameter not re-searched by ``target``, any estimated family size
     or power, the ``effective_df`` of terms moved into ``offset``, and the EDF
     ``rounding`` of held terms: a revision keeps the rounding of terms held
-    earlier, while moving terms into ``offset`` adds ``source``'s own
-    (``counted.rounding``). When moving terms leaves ``target``'s AICc spare
-    room on its ``likelihood_size`` unsettled (``_unclear``), re-reads
-    ``source``'s EDF via :func:`edf_from_rows` when available, updating the
-    moved groups' EDF (keeping the whole-number difference for any REML level
-    hold) and ``source``'s own rounding. Records empty estimates when
-    ``source`` is unfitted or ``y`` does not begin with ``source``'s training
-    responses.
+    earlier, while moving terms into ``offset`` adds ``source``'s own. When
+    moving terms leaves ``target``'s AICc spare room unsettled (``_unclear``),
+    re-reads ``source``'s EDF. Records empty estimates when ``source`` is
+    unfitted or ``y`` does not begin with ``source``'s training responses.
     """
     guard = getattr(source, "_fit_geometry_guard", None)
     others = y is not None and guard is not None and not guard.begins(y)
@@ -248,8 +237,6 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
         held = counted.held + sum(moved.values())
     shares = _held_shares(source, target, counted.smoothing, offset)
     family = tuple(name for name in counted.family if name in _PROFILED)
-    # A revision keeps the rounding of terms held earlier; moving terms into ``offset`` adds
-    # ``source``'s own (``counted.rounding``).
     earlier = fit_method.carried_estimates(source).get("rounding", 0.0)
     rounding = counted.rounding if offset else earlier
     carry = partial(fit_method.carry, target, smoothing=shares, family=family)

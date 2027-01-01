@@ -280,11 +280,7 @@ def _certified_data_rank(
 
 
 def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
-    """Return the compact QR factor ``R`` of ``W``-weighted rows centred on their means.
-
-    Centres rows on the error-free working-weighted mean pair from :func:`_centre_pair`, so
-    ``R'R`` is the centred data Gram (``D``, or ``Z'DZ`` for a :class:`ProjectedDesign`).
-    """
+    """Return the compact QR factor ``R`` of ``W``-weighted rows centred on their means."""
     center, center_lo = _centre_pair(design, W)
     return streamed_weighted_factor(
         iter_dense_chunks(design), W, center=center, center_lo=center_lo
