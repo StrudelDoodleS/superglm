@@ -251,13 +251,8 @@ class RowLoss:
     tails: bool = False
 
     @property
-    def has_third_derivative(self) -> bool:
-        """Whether ``l'''`` is not identically zero."""
-        return self.log_mean
-
-    @property
     def quadratic(self) -> bool:
-        """Whether ``l`` is quadratic in ``eta``, so that ``l''`` is the weight at every fit."""
+        """NEON: whether ``l`` is quadratic in ``eta``: ``l''`` is the weight, ``l'''`` is zero."""
         return not self.log_mean
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -267,10 +262,6 @@ class RowLoss:
     def off_scale(self, eta: NDArray, y: NDArray | None = None) -> NDArray[np.bool_]:
         """Rows whose reported mean is not the inverse link of ``eta``: not finite, or clipped."""
         return ~np.isfinite(eta) | (stabilize_eta(eta, self.link) != eta)
-
-    def _deviance(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
-        """The unit deviance of each row."""
-        return self.distribution.deviance_unit(y, mu)
 
     def slope(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         """NEON: ``l'`` of each row at unit weight."""
@@ -304,7 +295,10 @@ class RowLoss:
         on = w > 0.0
         if bool(np.any(self.off_scale(eta[on], y[on]))):
             return mean, deviance, slope, False
-        deviance[on] = w[on] * self._deviance(y[on], eta[on], mean[on])
+        if self.tails:
+            deviance[on] = tail_deviance(self.link, y[on], eta[on], w[on])
+        else:
+            deviance[on] = w[on] * self.distribution.deviance_unit(y[on], mean[on])
         slope[on] = 2.0 * w[on] * self.slope(y[on], eta[on], mean[on])
         return mean, deviance, slope, True
 
@@ -319,7 +313,6 @@ class ObservedRowLoss(RowLoss):
     (``clip_rows.tail_rows``), finite and smooth at every predictor.
     """
 
-    has_third_derivative = True
     quadratic = False
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -347,11 +340,6 @@ class ObservedRowLoss(RowLoss):
                 held = working_mean(self.distribution, self.link, eta)
                 off |= ((held > mean) & (y > 0.0)) | ((held < mean) & (y < 1.0))
         return off if outside is None else off | outside(eta)
-
-    def _deviance(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
-        if self.tails:
-            return tail_deviance(self.link, y, eta, np.ones(len(y)))
-        return super()._deviance(y, eta, mu)
 
     def slope(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
         if self.tails:

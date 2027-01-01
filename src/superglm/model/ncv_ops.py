@@ -470,14 +470,11 @@ def _fit_ncv_in_workspace(
         problem_of,
         reml_groups=reml_groups,
         penalties=penalties,
-        y=y,
-        sample_weight=sample_weight,
-        offset=offset,
+        published=published,
         X_ref=X_ref,
         y_ref=y_ref,
         sample_weight_ref=sample_weight_ref,
         offset_ref=offset_ref,
-        published=published,
     )
     result = _evaluate_published(model, outcome.result, problem_of(penalties), nb, terminal)
     result.pirls_result = model._solver_result
@@ -583,14 +580,8 @@ def _publish(
     *,
     reml_groups,
     penalties,
-    y,
-    sample_weight,
-    offset,
-    X_ref,
-    y_ref,
-    sample_weight_ref,
-    offset_ref,
     published: bool,
+    **refs,
 ) -> tuple[ModeFit, list]:
     """Fit the model at the search's smoothing and publish that fit as ``fit`` publishes one.
 
@@ -599,14 +590,15 @@ def _publish(
     runs on the model's configured route, from the search's last usable coefficients and by
     the same two-level rule (``engine.two_level``), so what is published is what the criterion
     scores.  A fit certified at either bar is published as converged, and any other as not
-    converged.  Returns the solve as the engine reads one, with the geometry it was made in,
-    and the penalty components in the rebuilt basis.
+    converged.  NEON: ``refs`` are the caller's own arrays, for ``_publish_fit_statistics``.
+    Returns the solve as the engine reads one, with the geometry it was made in, and the
+    penalty components in the rebuilt basis.
     """
     from superglm.model.base import rebuild_dm_with_lambdas
 
     lambdas = outcome.result.lambdas
     searched = model._dm.group_matrices
-    design = rebuild_dm_with_lambdas(model, lambdas, sample_weight)
+    design = rebuild_dm_with_lambdas(model, lambdas, model._fit_weights)
     model._dm = design
     penalties, _, _ = build_penalty_context(
         list(design.group_matrices), reml_groups, _reuse_raw_from=penalties
@@ -636,16 +628,7 @@ def _publish(
     model._result = result
     model._reml_lambdas = lambdas
     model._reml_penalties = penalties
-    _publish_fit_statistics(
-        model,
-        y,
-        sample_weight,
-        offset,
-        X_ref=X_ref,
-        y_ref=y_ref,
-        sample_weight_ref=sample_weight_ref,
-        offset_ref=offset_ref,
-    )
+    _publish_fit_statistics(model, problem.y, model._fit_weights, model._fit_offset, **refs)
     update_reml_r_inv(model, reml_groups, lambdas)
     runtime_canonicalize.canonicalize_fitted_model(model)
     _warn_unresolved_rows(model)
@@ -893,7 +876,6 @@ def ncv_diagnostics(model) -> dict[str, Any]:
     # stagnation at the limit of float64 (``engine.ModeFit.usable``).
     stagnated = "score_stagnated" if result.work.get("stagnated_fits", 0) else None
     coefficient_termination = result.terminal_refit_termination or stagnated
-    size = model._nb_profile_result
     # Revised coefficients are not the final fit's, whatever that fit's stop was.
     coefficients_converged = (
         coefficient_termination is None and result.termination_reason != "coefficients_revised"
@@ -912,7 +894,7 @@ def ncv_diagnostics(model) -> dict[str, Any]:
         "search_converged": search_converged,
         "coefficients_converged": coefficients_converged,
         "coefficient_termination": coefficient_termination,
-        "theta_converged": None if size is None else bool(size.converged),
+        "theta_converged": getattr(model._nb_profile_result, "converged", None),
         "heldout_available": result.heldout is not None,
         "heldout_failure": result.heldout_failure,
         "lambdas": dict(result.lambdas),

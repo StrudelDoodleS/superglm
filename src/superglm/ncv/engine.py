@@ -655,14 +655,10 @@ def _penalty_block(
     return columns, block
 
 
-def _penalty(problem: NCVProblem, lambdas: Mapping[str, float]) -> NDArray[np.float64]:
+def _penalty(problem: NCVProblem, lambdas: dict[str, float]) -> NDArray[np.float64]:
     """The slope penalty at ``lambdas``, as the solver builds it."""
     return build_penalty_matrix(
-        list(problem.dm.group_matrices),
-        problem.groups,
-        dict(lambdas),
-        problem.dm.p,
-        reml_penalties=problem.penalties,
+        list(problem.dm.group_matrices), problem.groups, lambdas, problem.dm.p, problem.penalties
     )
 
 
@@ -1043,7 +1039,8 @@ def _observed_mode(
     minimum, and ends the trial.
     """
     try:
-        built = build_observed_reml_geometry(
+        # NEON: a dense penalty gives a dense geometry; the type also covers the structured ones.
+        geometry: Any = build_observed_reml_geometry(
             dm=problem.dm,
             distribution=problem.distribution,
             link=problem.link,
@@ -1059,8 +1056,6 @@ def _observed_mode(
         )
     except ObservedGeometryInfeasibleError:
         raise _InfeasibleTrial("uncertified_mode") from None
-    # NEON: a dense penalty gives a dense geometry; its type also covers the structured ones.
-    geometry = cast(Any, built)
     observed = ModeFit(
         lambdas=fit.lambdas,
         result=replace(
@@ -1296,7 +1291,7 @@ class _Trial:
         cache = self.cache
         kept = cache is not None and bool(cache.afforded[k])
         held = cache is not None and k in cache.held
-        third = self.gradient and self.problem.loss.has_third_derivative
+        third = self.gradient and not self.problem.loss.quadratic
         return int(not held) + int(not kept or self.heldout) + int(third) >= 2
 
     def read(self, rows: NDArray[np.intp]) -> NDArray[np.float64]:
@@ -1524,10 +1519,9 @@ class _Trial:
         if self.work.kept_fits > KEPT_FITS:
             raise _InfeasibleTrial("leave_out_rank")
         problem, fit = self.problem, self.fit
-        weight, kept = self.curvature.copy(), problem.active.copy()
+        weight, rootless = self.curvature.copy(), problem.active & (self.curvature <= 0.0)
         weight[nb.drop(k)] = 0.0
-        kept[nb.drop(k)] = False
-        if np.any(weight[kept] <= 0.0):  # NEON: such a row has no square root to be a factor's row
+        if np.delete(rootless, nb.drop(k)).any():  # NEON: a kept row with no row in a factor
             raise _InfeasibleTrial("leave_out_rank")
         total = float(np.sum(weight))
         if not total > 0.0:
@@ -1623,7 +1617,7 @@ class _Trial:
         rows = int(np.count_nonzero(self.problem.active))
         if (
             self.gradient
-            and self.problem.loss.has_third_derivative
+            and not self.problem.loss.quadratic
             and 2 * pairs <= self.problem.width
             and serves_compact(rows, self.problem.width)
             and not self.design.has_tables
@@ -1748,7 +1742,7 @@ class _Trial:
         """``dV / d rho`` from ``q`` and ``M``, after every neighbourhood has added to them."""
         self.flush()
         self.flush_lean()
-        if self.problem.loss.has_third_derivative:
+        if not self.problem.loss.quadratic:
             self._third_pass()
         z, cross = self.apply_inverse(self.q), self.cross
         if self.coords is not None:
@@ -1850,17 +1844,19 @@ class _Stack:
 
 
 def _systems(
-    B: NDArray[np.float64], root: NDArray[np.float64], signed: NDArray[np.float64]
-) -> NDArray[np.float64]:
+    B: NDArray[np.float64], curvature: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """NEON: ``I - S |W|^(1/2) B |W|^(1/2)`` per member of a stack, ``S`` the signs of ``W``.
 
-    ``root`` is ``|W|^(1/2)`` and ``signed`` is ``S |W|^(1/2)``.  The eigenvalues are those of
-    ``H^-1 H_a``, real and positive where the leave-out Hessian is positive definite.
-    A row of zero weight has the identity's row and column, so it is in no system.
+    With it ``|W|^(1/2)`` and ``S |W|^(1/2)``.  The eigenvalues are those of ``H^-1 H_a``, real
+    and positive where the leave-out Hessian is positive definite.  A row of zero weight has
+    the identity's row and column, so it is in no system.
     """
+    root = np.sqrt(np.abs(curvature))
+    signed = np.sign(curvature) * root
     system = -(signed[:, :, None] * B * root[:, None, :])
     np.einsum("nii->ni", system)[...] += 1.0
-    return system
+    return system, root, signed
 
 
 def _dominant(system: NDArray[np.float64], level: float) -> NDArray[np.bool_]:
@@ -1906,9 +1902,7 @@ def _stack(
             B[pending, 0, 0], Y[pending, 0], sound[pending] = through
     else:
         B = np.matmul(Y, Z.transpose(0, 2, 1))
-        root = np.sqrt(np.abs(curvature))
-        system = _systems(B, root, np.sign(curvature) * root)
-        sound = _dominant(system, np.sqrt(size) * trial.unresolved)
+        sound = _dominant(_systems(B, curvature)[0], np.sqrt(size) * trial.unresolved)
     return _Stack(ks, rows, slots, Z, Y, B, sound & stacked)
 
 
@@ -1963,8 +1957,7 @@ def _lean_stack(
     at = rows[:, 0]
     curvature = trial.curvature[at]
     leverage = held[at]
-    known = np.abs(curvature) * bound + 2.0 * EPS
-    clear = 1.0 - curvature * leverage - known > trial.unresolved
+    clear = 1.0 - curvature * leverage - (np.abs(curvature) * bound + 2.0 * EPS) > trial.unresolved
     stacks = []
     if not clear.all():
         doubt = np.flatnonzero(~clear)
@@ -2042,9 +2035,7 @@ def _stacked(trial: _Trial, stack: _Stack) -> None:
     rows, B = stack.rows, stack.B
     Z, Y = cast(NDArray[np.float64], stack.Z), cast(NDArray[np.float64], stack.Y)
     curvature = trial.curvature[rows]
-    root = np.sqrt(np.abs(curvature))
-    signed = np.sign(curvature) * root
-    system = _systems(B, root, signed)
+    system, root, signed = _systems(B, curvature)
 
     def lift(residual: NDArray[np.float64]) -> NDArray[np.float64]:
         """``m`` with ``H_a^-1 Z' residual = Y' m`` per member, for residuals on its removed rows."""
@@ -2328,7 +2319,7 @@ def _factor_route(trial: _Trial, nb: Neighbourhoods, k: int, flagged: float | No
         return
     u = solve(r)
     trial.q += r + gram @ u
-    if trial.problem.loss.has_third_derivative:
+    if not trial.problem.loss.quadratic:
         trial.q += trial.third_inside(members, u, delta)
     trial.pair(u, delta)
 
