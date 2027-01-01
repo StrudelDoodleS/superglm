@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from functools import cache
 from math import comb
 from typing import Any
@@ -301,6 +301,25 @@ def mean_knot_interval(breaks: NDArray) -> float:
     """
     distinct = np.unique(breaks)
     return float((distinct[-1] - distinct[0]) / (distinct.size - 1))
+
+
+def knot_stiffness(specs: Iterable[Any]) -> float:
+    """NEON: How many times larger the knots of ``specs`` make a derivative penalty than as many
+    even ones, for the stiffest: one on the default knots.
+
+    On an interval of width ``h`` the penalty of order ``m``, in mean intervals ``hbar``, grows as
+    ``(hbar / h) ** (2 * m - 1)``: its narrowest one bounds it. To the nearest power of two, as the box's unit is. A difference
+    penalty is scaled to its size on even knots already (``_general_difference_penalty``).
+    """
+    stiffest = 0.0
+    for spec in specs:
+        spline = getattr(spec, "_basis_spline", spec)
+        even = getattr(spline, "_knot_strategy_actual", "uniform") == "uniform"
+        if not even and not getattr(spline, "_difference_penalty", None):
+            widths = np.diff(np.unique([spline._lo, *spline.fitted_base_knots, spline._hi]))
+            order = max(spline._m_orders)
+            stiffest = max(stiffest, (2 * order - 1) * np.log2(widths.mean() / widths.min()))
+    return 2.0 ** round(stiffest)
 
 
 def _collapsed(knots: NDArray, degree: int) -> bool:

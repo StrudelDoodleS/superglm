@@ -74,13 +74,18 @@ def information_unit(information: NDArray, size: float) -> float:
 
 @dataclass(frozen=True)
 class LambdaBox:
-    """``relative_bounds(LAMBDA_FLOOR, LAMBDA_CEILING, unit)``, the search box of one fit."""
+    """``relative_bounds(LAMBDA_FLOOR, LAMBDA_CEILING, unit)``, the search box of one fit.
+
+    NEON: its floor is over ``stiffness`` (``_spline_penalties.knot_stiffness``): it stands for a
+    size of ``lambda S``.
+    """
 
     unit: float = 1.0
+    stiffness: float = 1.0
 
     @property
     def floor(self) -> float:
-        return relative_bounds(LAMBDA_FLOOR, LAMBDA_CEILING, self.unit)[0]
+        return relative_bounds(LAMBDA_FLOOR, LAMBDA_CEILING, self.unit)[0] / self.stiffness
 
     @property
     def ceiling(self) -> float:
@@ -154,6 +159,7 @@ def glm_lambda_box(
     sample_weight: NDArray,
     offset: NDArray,
     weight_semantics: str,
+    stiffness: float = 1.0,
 ) -> LambdaBox:
     """The box of a SuperGLM fit: its Fisher working weights at the null fit.
 
@@ -173,7 +179,7 @@ def glm_lambda_box(
         weight_semantics=weight_semantics,
     )
     if eta is None:
-        return LambdaBox(information_unit(weights, size))
+        return LambdaBox(information_unit(weights, size), stiffness)
     from superglm._family_link import working_mean
 
     with np.errstate(all="ignore"):
@@ -184,7 +190,7 @@ def glm_lambda_box(
             eta=eta,
             sample_weight=weights,
         )
-    return LambdaBox(information_unit(information, size))
+    return LambdaBox(information_unit(information, size), stiffness)
 
 
 _REML_BOUND_LEAD = (
@@ -212,8 +218,7 @@ def bound_warning_message(
     for term, side, value, bound, unit in hits:
         which = "smallest" if side == "floor" else "largest"
         if unit is not None and (side == "floor" or unit >= 1.0):
-            relative = LAMBDA_FLOOR if side == "floor" else LAMBDA_CEILING
-            where = f"{relative:.0e} times this fit's information per row, {unit:.3g}"
+            where = f"{bound / unit:.0e} times this fit's information per row, {unit:.3g}"
         elif unit is not None:
             where = (
                 f"the fixed limit {LAMBDA_CEILING:.0e}, kept although this fit's "

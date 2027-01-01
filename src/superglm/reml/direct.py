@@ -318,6 +318,7 @@ def optimize_direct_reml(
     presolve: bool | None = None,
     level_hold=None,
     lambda_box: LambdaBox | None = None,
+    stiffness: float = 1.0,
     separation: str = "warn",
     end_out: dict | None = None,
 ) -> REMLResult:
@@ -339,7 +340,7 @@ def optimize_direct_reml(
     instead (#759), in fits that estimate every component.
 
     ``lambda_box`` is the search box (``_lambda_box``); None reads it from
-    the data, as every fit does.
+    the data, as every fit does. NEON: ``stiffness`` lowers its floor.
 
     ``discrete=False`` runs W(rho)-corrected direct REML; ``discrete=True``
     delegates to ``optimize_discrete_reml_cached_w``, the bam-style cached-W
@@ -375,6 +376,7 @@ def optimize_direct_reml(
             sample_weight=sample_weight,
             offset=offset_arr,
             weight_semantics=weight_semantics,
+            stiffness=stiffness,
         )
     )
     if discrete:

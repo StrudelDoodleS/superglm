@@ -63,6 +63,7 @@ from superglm.diagnostics.convergence import (
 )
 from superglm.diagnostics.separation import refuses_on_publication
 from superglm.distributions import resolve_distribution, scale_is_known
+from superglm.features._spline_penalties import knot_stiffness
 from superglm.features.interaction import declared_group_names
 from superglm.features.points import finds_points
 from superglm.links import resolve_link
@@ -463,6 +464,7 @@ def _fit_ncv_in_workspace(
         configured={name: value for name, value in lambdas.items() if name in estimated},
         start=start,
         trust_start=claimless,
+        stiffness=knot_stiffness(model._specs.values()),
         tol=tol,
         max_iter=max_iter,
     )

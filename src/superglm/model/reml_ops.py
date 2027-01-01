@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from superglm.features._spline_penalties import knot_stiffness
 from superglm.reml.direct import optimize_direct_reml
 from superglm.solvers.dispersion import model_weight_semantics
 
@@ -66,6 +67,7 @@ def model_optimize_direct_reml(
         trace_run=trace_run,
         warm_lambdas=warm_lambdas,
         level_hold=level_hold,
+        stiffness=knot_stiffness(model._specs.values()),
         # A Tweedie power search's candidate fits, the fits of an
         # estimated-theta NB2 alternation and screening candidates
         # (``cold_start``) keep the plain cold start.
