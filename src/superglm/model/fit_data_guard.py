@@ -66,6 +66,27 @@ def _frame_digest_matches(
     return True
 
 
+def _matches_frame(
+    guard, X: EagerFrame | FrameLike, *, include_index: bool, own_frame: bool
+) -> bool:
+    """NEON: Return whether ``X`` holds the columns whose digest ``guard`` recorded."""
+    try:
+        frame = as_eager_frame(X)
+        return bool(
+            frame.backend == guard.x_backend
+            and _frame_digest_matches(
+                frame,
+                guard.x_columns,
+                guard.x_digest,
+                guard.x_digest_scheme,
+                include_index=include_index,
+                own_frame=own_frame,
+            )
+        )
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _same_numeric_vector(value, snapshot: NDArray[np.float64]) -> bool:
     try:
         current = np.asarray(value, dtype=np.float64)
@@ -158,17 +179,9 @@ class FitGeometryGuard:
                 len(frame) == self.n_rows
                 and n_weights == self.n_rows
                 and n_offsets == self.n_rows
-                and frame.backend == self.x_backend
                 and weight_digest == self.weight_digest
                 and offset_digest == self.offset_digest
-                and _frame_digest_matches(
-                    frame,
-                    self.x_columns,
-                    self.x_digest,
-                    self.x_digest_scheme,
-                    include_index=False,
-                    own_frame=own_frame,
-                )
+                and _matches_frame(self, frame, include_index=False, own_frame=own_frame)
             )
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
             return False
@@ -203,26 +216,15 @@ class FitGeometryGuard:
     def matches_rows(self, X, y, *, own_frame: bool = False) -> bool:
         """NEON: Return whether ``X`` and ``y`` are the fitted rows in their order, whatever their index."""
         try:
-            frame = as_eager_frame(X)
-            return bool(
-                _numeric_vector_digest(y) == (self.n_rows, self.y_digest)
-                and frame.backend == self.x_backend
-                and _frame_digest_matches(
-                    frame,
-                    self.x_columns,
-                    self.x_digest,
-                    self.x_digest_scheme,
-                    include_index=False,
-                    own_frame=own_frame,
-                )
-            )
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+            same = _numeric_vector_digest(y) == (self.n_rows, self.y_digest)
+        except (TypeError, ValueError, OverflowError):
             return False
+        return same and _matches_frame(self, X, include_index=False, own_frame=own_frame)
 
     def matches_training(self, X, y, sample_weight, offset, *, own_frame: bool = False) -> bool:
         """Return whether all supplied rows reproduce the fitted training inputs."""
         given = self.records_vectors(y, sample_weight, offset)
-        return given and self.matches_rows(X, y, own_frame=own_frame)
+        return given and _matches_frame(self, X, include_index=False, own_frame=own_frame)
 
 
 @dataclass(frozen=True)
@@ -255,23 +257,6 @@ class FitDataGuard:
             x_digest_scheme=frame.digest_scheme,
         )
 
-    def _matches_frame(self, X: EagerFrame | FrameLike, *, own_frame: bool = False) -> bool:
-        try:
-            frame = as_eager_frame(X)
-            return bool(
-                frame.backend == self.x_backend
-                and _frame_digest_matches(
-                    frame,
-                    self.x_columns,
-                    self.x_digest,
-                    self.x_digest_scheme,
-                    include_index=True,
-                    own_frame=own_frame,
-                )
-            )
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
-            return False
-
     def matches(
         self,
         X,
@@ -294,7 +279,7 @@ class FitDataGuard:
             fit_offset is None or not _same_numeric_vector(offset, fit_offset)
         ):
             return False
-        if not self._matches_frame(X, own_frame=own_frame):
+        if not _matches_frame(self, X, include_index=True, own_frame=own_frame):
             return False
         return True
 
@@ -310,7 +295,7 @@ class FitDataGuard:
         """
         if not _same_numeric_vector(y, self.y_snapshot):
             return False
-        if not self._matches_frame(X, own_frame=own_frame):
+        if not _matches_frame(self, X, include_index=True, own_frame=own_frame):
             return False
         return True
 
