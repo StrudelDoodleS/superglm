@@ -76,9 +76,10 @@ header with `to_c()` (see [Score a fitted model in C](score-a-model-in-c.md)).
 For a fitted `SuperLSS`, see [Export rating tables for a distributional
 model](export-distributional-rating-tables.md).
 
-NEON: The tables work on every link. What a table holds, and how the numbers combine, depends on
-the link: see [Tables on every link](#tables-on-every-link). This section and the next one show a
-log link, where the numbers are factors.
+Rating tables work on every link (except `Binomial` on a log link). What each column holds and
+how tables combine depends on the link: see [Tables on every link](#tables-on-every-link). This
+section and the exact-smooth section below illustrate a log link, where tables hold
+multiplicative factors.
 
 For rating-table deployment, offsets are exported as an applied multiplier
 when the model was fitted with an offset. This is useful for policy-term
@@ -172,20 +173,23 @@ count, as a summary of the fitted exposure rather than something to rate from.
 
 ### Tables on every link
 
-NEON: The heading over the numbers says what they are. The workbook states the rule in cell `A4` on
-every link but the log. In code it is `payload.note`, and its short name is `payload.rule`.
+The value-column heading states what each block holds. On every link except a plain log link,
+cell `A4` of the workbook states the combining rule in words (`payload.note` in code, with its
+short name in `payload.rule`):
 
-| Link | NEON: the heading | NEON: the base | NEON: the rule | `payload.rule` |
+| Link | Column heading | Base (`C2`) | Combining rule | `payload.rule` |
 | --- | --- | --- | --- | --- |
-| log | `Relativity` | a factor | base × every factor | `identity` |
-| logit | `Odds ratio` | the odds | odds = base × every odds ratio; prediction = odds / (1 + odds) | `odds` |
-| identity | `Amount` | an amount | prediction = base + every amount | `sum` |
-| any other | `Amount` | an amount | sum = base + every amount; the prediction is the link's inverse of the sum | `inverse_of_sum` |
+| log | `Relativity` | base factor | `base × product of the relativities` | `identity` |
+| logit | `Odds ratio` | base odds | `odds = base × product of the odds ratios; Prediction = odds / (1 + odds)` | `odds` |
+| identity | `Amount` | base amount | `Prediction = base + the amount from each table` | `sum` |
+| any other | `Amount` | base amount | `sum = base + the amount from each table; Prediction = inverse(sum)` | `inverse_of_sum` |
 
-NEON: For the last row the sentence writes the inverse as a spreadsheet formula. A probit model says
-`Prediction = NORM.S.DIST(sum, TRUE)`, a square-root link `sum ^ 2`, an inverse link `1 / sum`.
+For links in the last row, cell `A4` writes the inverse as a spreadsheet formula — for example
+`Prediction = NORM.S.DIST(sum, TRUE)` for probit, `Prediction = sum ^ 2` for square root, and
+`Prediction = 1 / sum` for inverse — and notes any link-domain restriction or working-mean
+clipping interval.
 
-NEON: A yes/no model. The table of a model of plants that survived, with `soil` and `feed`:
+**Binary outcome (logit link).** A model of whether plants survived, given `soil` and `feed`:
 
 ```text
 base 0.736680
@@ -195,10 +199,11 @@ loam    2.105121
 sand    0.584688
 ```
 
-NEON: A plant in loam with a feed of 4 has odds 0.736680 × 2.105121 × 1.111795⁴ = 2.36949, so its
-chance is 2.36949 / 3.36949 = 0.703219, which is what `predict()` gives.
+For a plant in loam with `feed = 4`, the odds are
+`0.736680 × 2.105121 × 1.111795⁴ = 2.36949`, giving a predicted probability of
+`2.36949 / (1 + 2.36949) = 0.703219`, matching `model.predict()`.
 
-NEON: A Gaussian model. The height of the same plants in centimetres:
+**Continuous outcome (Gaussian identity link).** Plant height in centimetres on the same data:
 
 ```text
 base 39.462526
@@ -208,39 +213,48 @@ loam  10.279690
 sand  -6.863576
 ```
 
-NEON: The same plant is 39.462526 + 10.279690 + 1.801589 × 4 = 56.948572 cm high.
+For the same plant, the predicted height is
+`39.462526 + 10.279690 + 1.801589 × 4 = 56.948572` cm, matching `model.predict()`.
 
-NEON: What else changes where amounts add up:
+What else changes on additive links (where amounts add rather than multiply):
 
-- NEON: A number's row is a multiple, `Amount * feed`, not a power.
-- NEON: An exact curve is `amount = a + u*(b + u*(c + u*d))`, with no `exp`.
-- NEON: A `Piecewise` table has one column of numbers, and the line runs straight through `Amount`.
-- NEON: No effect is `0`, not `1`: the base level, `(any other level)` of a random effect, and a
-  blank in an interaction.
-- NEON: An offset adds. With no `offset_source` the block is called `Offset` and not
-  `Offset Multiplier`. The offset must be a multiple of a declared source, or one amount a level.
-- NEON: `band_max_error` is not read, because an amount has a unit, and a value you give is answered
-  with a warning. `band_se` alone limits `bin_strategy="exact"`; `n_bins` and the curve's own movement
-  limit the other strategies.
+- A `Numeric` row is linear (`amount = Amount * feed`), not a power.
+- An exact spline (`continuous_kind="ppform"`) evaluates `amount = a + u*(b + u*(c + u*d))`, with
+  no `exp`.
+- A `Piecewise` block has two columns (knot and `Amount`), and linear interpolation runs directly
+  on `Amount`.
+- No effect is `0`, not `1`: the base level, `(any other level)` of a random effect, and blank
+  entries in an interaction.
+- Offsets add. Without `offset_source`, the block is named `Offset` (not `Offset Multiplier`). A
+  declared source must map linearly (`amount = source × Amount` for `per_unit`) or have one
+  amount per discrete level.
+- `band_max_error` is ignored because amounts carry link-scale units rather than dimensionless
+  factor ratios; passing a non-default value emits a warning. Use `band_se` to limit
+  `bin_strategy="exact"`, and `n_bins` (with the curve's even-share splitting rule) for other
+  strategies.
 
-NEON: On a logit link an undeclared offset is looked up by its `Offset Multiplier`, which is
-`EXP(offset)`; the note above the block says so.
+On a logit link, an undeclared offset is keyed on `Offset Multiplier = EXP(offset)`, and the note
+above the block states that formula.
 
-NEON: The table of a surface (two numbers) is read at the nearest value on each axis, and halfway
-between two values at the lower one. That is so on every link; on a log link the workbook does not
-say it.
+A continuous interaction surface (`grid` block) is read at the nearest tabulated value on each
+numeric axis, taking the lower value halfway between two values. This applies on every link;
+log-link workbooks omit the note so their layout stays unchanged.
 
-NEON: Odds ratios and amounts are shown with eleven significant digits, as the base is
-(`1.0000000000E-08`), because they can be of any size.
+Ordinary `Odds ratio` and `Amount` columns format to six decimal places (`0.000000`). Per-unit
+columns and any `Odds ratio` or `Amount` column (or interaction block) containing a non-zero value
+below `0.001` switch to eleven significant digits (`0.0000000000E+00`, matching `Base` in `C2`)
+so small values do not display as zero. Column widths expand to fit formatted numbers.
 
-NEON: On every link but the log the impact sheet gives the change in the prediction in the
-prediction's own unit (`mean_abs_prediction_change`, `max_abs_prediction_change`), not as a
-percentage.
+On every link except a plain log link, the `Discretization Impact` sheet reports prediction
+changes in prediction units (`mean_abs_prediction_change`, `max_abs_prediction_change`) rather
+than as percentages.
 
-NEON: A level where no row says yes has an odds ratio close to 0, such as 0.000000001. It is where the
-fit stopped and not an estimate, and the note above the block names the level.
+On a binary logit model, a separated level where every response is 0 produces an odds ratio close
+to zero (such as `0.000000001`). That value is where the solver stopped rather than a finite
+estimate, and the note above the block names the affected level.
 
-NEON: A yes/no model on a **log** link has no tables. Fit it on the logit link.
+A `Binomial` model on a **log** link cannot be exported as rating tables; refit with
+`link="logit"` for an odds-ratio table.
 
 ### Exact Smooth Terms: `continuous_kind="ppform"`
 

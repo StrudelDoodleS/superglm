@@ -165,7 +165,8 @@ def extract_ppform(
             "cannot be exported as ppform."
         )
     residual = float(np.abs(basis @ coef - f_fit).max())
-    # NEON: a curve of amounts can be thousands high, and its rounding grows with it.
+    # Scale the exactness tolerance with curve magnitude so float64 round-off on large
+    # additive curves does not trigger a false refusal.
     tolerance = _EXACTNESS_TOLERANCE * max(1.0, float(np.abs(f_fit).max()))
     if not np.isfinite(residual) or residual > tolerance:
         raise PpformNotExactError(

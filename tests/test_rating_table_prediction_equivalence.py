@@ -1599,7 +1599,7 @@ def test_a_saturated_export_frame_stops_the_export():
 
 
 def test_a_binomial_model_cannot_be_exported_whatever_its_frame_looks_like():
-    """NEON: On a log link ``clip_mu`` bounds a binomial mean, so the family is refused, not the frame.
+    """Pin log-link Binomial refusal regardless of frame, else tables would bypass ``clip_mu``.
 
     ``clip_mu`` clamps a ``Binomial`` mean into [1e-7, 1 - 1e-7].  For the
     positive families the band is [1e-50, 1e50], which the eta clip already sits

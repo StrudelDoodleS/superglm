@@ -36,9 +36,10 @@ class RatingTables:
     """One revision's rating tables as the editor reads them, whichever model built them.
 
     ``blocks`` holds each table by its term key; ``write`` writes the workbook
-    to a path or buffer. ``lines`` says how a term's numbers combine (NEON: for a
-    SuperGLM on any link but the log). For a SuperLSS, ``reasons`` gives the
-    library's sentence for each term of a parameter it left out.
+    to a path or buffer. ``lines`` holds the combining rule shown above each
+    term's table (every ``SuperLSS`` parameter, and any ``SuperGLM`` whose link
+    is not a plain log link). For a ``SuperLSS``, ``reasons`` gives the
+    library's sentence for each term of an omitted parameter.
     """
 
     blocks: Mapping[str, Any]
@@ -61,7 +62,7 @@ def glm_rating_tables(payload) -> RatingTables:
             summary_sheet_name="Model Summary",
             impact_sheet_name="Discretization Impact",
         ),
-        # NEON: the rule of a log link is not written in its workbook either.
+        # Plain log-link workbooks omit the rule banner, so the preview omits it too.
         lines={name: payload.note for name in rated if payload.rule != "identity"},
     )
 

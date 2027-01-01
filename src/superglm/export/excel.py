@@ -56,14 +56,14 @@ def _main_effect_start_columns(blocks) -> list[int]:
     return starts
 
 
-# NEON: The rules of ``RatingTablePayload.rule`` whose numbers are relativities.
+# Payload rules whose blocks hold multiplicative relativities.
 _PRODUCT_RULES = {"identity", "floor_plus_product", "reciprocal"}
 
 _MAIN_EFFECT_TITLE_ROW = 5
 _MAIN_EFFECT_NOTE_ROW = 6
 _MAIN_EFFECT_HEADER_ROW = 7
 
-# NEON: A piecewise block's relativities and their logs are interpolated: twelve decimals.
+# Piecewise Relativity and log-value columns are interpolated directly: twelve decimal places.
 _PIECEWISE_NUMBER_FORMAT = "0.000000000000"
 
 # The ppform exact-form columns: coefficients are signed log-space numbers of unbounded
@@ -89,7 +89,8 @@ _PER_UNIT_KINDS = ("numeric", "offset_per_unit")
 # the format is scientific, not fixed-decimal. ``General`` is rejected because ECMA-376
 # s18.8.30 budgets it in display characters (leading zeros count) and then switches to
 # exponential with no pinned precision; ``0.0000000000E+00`` gives eleven significant
-# digits at every magnitude. NEON: Odds ratios and amounts have it too where one of them is small.
+# digits at every magnitude. Per-unit odds-ratio and amount columns, and any
+# odds-ratio or amount column containing a non-zero value below 0.001, share it.
 _BASE_RELATIVITY_CELL = "C2"
 _BASE_RELATIVITY_NUMBER_FORMAT = "0.0000000000E+00"
 
@@ -219,7 +220,7 @@ def _write_summary_sheet(ws, summary) -> None:
 def _write_dataframe(
     ws, df: pd.DataFrame, start_row: int, start_col: int, formats: Sequence[str | None] = ()
 ) -> int:
-    """NEON: Write ``df`` under its bold headings and return its last row; ``formats`` is one a column."""
+    """Write ``df`` with bold headers and per-column ``formats``, returning the last row index."""
     from openpyxl.styles import Font
 
     for c, column in enumerate(df.columns, start=start_col):
@@ -248,7 +249,7 @@ def _piecewise_interpolation_note(
     """
     table = table[[label != LEVEL for label in table.iloc[:, 0]]]
     knots = [float(value) for value in table.iloc[:, 0]]
-    # NEON: the line runs through the last column: the log of a factor, or the amount itself.
+    # Piecewise interpolation acts on the last column: the log factor, or Amount on additive links.
     value, line = table.columns[1], table.columns[-1]
     interpolate = f"Interpolate linearly on {line}"
     interpolate += f" (equivalently, geometrically on {value}). " if value != line else ". "
@@ -299,10 +300,10 @@ def _piecewise_interpolation_note(
 
 
 def _decimals_or_digits(values, per_unit: bool) -> str:
-    """NEON: Six decimals, or the base cell's digits for a number a unit or one below 0.001.
+    """Return six-decimal format, or eleven-digit scientific format when precision requires it.
 
-    Six decimals show fewer than four digits of such a number, and of one below 5e-7 none. A
-    number a unit is multiplied by large values.
+    Uses scientific format for per-unit columns (which scale with large inputs) and whenever any
+    non-zero value has magnitude below ``1e-3`` (where six decimals show fewer than four digits).
     """
     sizes = pd.DataFrame(values).apply(pd.to_numeric, errors="coerce").abs()
     small = ((sizes > 0.0) & (sizes < 1e-3)).any(axis=None)
@@ -310,12 +311,11 @@ def _decimals_or_digits(values, per_unit: bool) -> str:
 
 
 def _main_effect_number_format(block, column: str) -> str | None:
-    """The format one column of one block should carry, or ``None`` for plain.
+    """Return the Excel number format for one column of a main-effect block, or ``None``.
 
-    ``Relativity`` and ``Weight`` are recognised by name wherever they appear, so the lookup
-    half of a ppform block renders like the binned block it stands in for. Its other columns
-    are the exact form and get significant digits.
-    NEON: Odds ratios and amounts have the format of ``_decimals_or_digits``.
+    ``Relativity`` and ``Weight`` are matched by heading so the lookup columns of a ppform block
+    format like a binned block, while its polynomial coefficients use scientific notation.
+    ``Odds ratio`` and ``Amount`` columns use :func:`_decimals_or_digits`.
     """
     per_unit = block.kind in _PER_UNIT_KINDS
     if column in ("Odds ratio", "Amount"):
@@ -329,7 +329,7 @@ def _main_effect_number_format(block, column: str) -> str | None:
 
 
 def main_effect_formats(block) -> list[str | None]:
-    """NEON: The number format of each column of one block; its keys have none."""
+    """Return per-column Excel number formats for ``block``, with ``None`` for the key column."""
     return [None, *(_main_effect_number_format(block, name) for name in block.table.columns[1:])]
 
 
@@ -346,7 +346,10 @@ def _per_unit_offset_note(name: str, value: str) -> str:
     exists, since nothing is estimated and there is no extrapolation rule.
     """
     if value == "Amount":
-        return f"NEON: amount = {name} x Amount. Nothing here is estimated: the relation is exact."
+        return (
+            f"Multiply {name} by the Amount below: amount = {name} x Amount. "
+            "Nothing here is estimated: the relation is exact at any value, with no range limits."
+        )
     return (
         f"Multiply this risk's {name} by the {value} below: "
         f"factor = {name} x {value}. "
@@ -392,10 +395,10 @@ def _ppform_evaluation_note(
 
 
 def _block_note(block) -> str:
-    """NEON: What the sheet says above one block: how its kind is applied, then the block's own note.
+    """Return the note printed above ``block``: its kind-specific rule followed by ``block.note``.
 
-    The sheet does not carry ``RatingTableBlock.kind``, so a reader has to be told which
-    arithmetic a block takes.
+    Workbooks do not store ``RatingTableBlock.kind``, so this note tells readers how to evaluate
+    the block.
     """
     value, own = block.table.columns[1], block.note or ""
     if block.kind == "piecewise":
@@ -414,9 +417,9 @@ def _block_note(block) -> str:
 
 
 def _characters(cell) -> int:
-    """NEON: Return the length of ``cell`` as stored, or as its format shows it if that is longer.
+    """Return the greater of ``cell``'s stored text length and its formatted display width.
 
-    Excel shows ``########`` for a number that its column cannot hold.
+    Prevents Excel from displaying ``########`` when formatted numbers exceed the raw text length.
     """
     shown = stored = "" if cell.value is None else str(cell.value)
     whole, _, rest = cell.number_format.partition(".")
@@ -460,7 +463,7 @@ def _widen_block_key_columns(ws, main_effects) -> None:
 
 
 def _write_rating_blocks(ws, tables) -> None:
-    """NEON: Write the base, the main-effect blocks side by side from row 5 and the interactions below."""
+    """Write the base cell, side-by-side main effects from row 5, and interactions below them."""
     from openpyxl.styles import Font
 
     ws.freeze_panes = "A8"
@@ -501,9 +504,10 @@ def write_rating_table_workbook(
     summary_sheet_name: str,
     impact_sheet_name: str,
 ) -> None:
-    """Write an exported rating table to an Excel workbook.
+    """Write an exported rating-table payload to an Excel workbook.
 
-    NEON: The base is in ``C2``. On any link but the log, ``A4`` states the rule.
+    Writes the base value in ``C2`` and, on every link except a plain log link, prints the
+    combining rule in ``A4``.
     """
 
     from openpyxl import Workbook
@@ -547,8 +551,8 @@ def write_lss_rating_table_workbook(
     """Write a SuperLSS rating-table payload: one sheet per parameter, then a summary.
 
     A parameter's sheet holds its base in ``C2``, its floor in ``C3`` where the parameter is a
-    floor plus the product, and the sentence saying how the parameter follows from the product in
-    ``A4``; the blocks follow, laid out as on a SuperGLM sheet.
+    floor plus the product, and the sentence saying how the parameter follows from the base and
+    the blocks in ``A4``; the blocks follow, laid out as on a SuperGLM sheet.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Font

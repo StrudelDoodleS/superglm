@@ -90,12 +90,12 @@ class DisplayTransform:
 
     @property
     def adds(self) -> bool:
-        """NEON: Whether the shown values add up (any link but log and logit) and do not multiply."""
+        """Return whether displayed values add (any link except log, floored log and logit)."""
         return self.kind == "additive"
 
     @property
     def column(self) -> str:
-        """NEON: The heading over these values in a rating table: what one cell holds."""
+        """Rating-table value column heading: ``"Amount"``, ``"Odds ratio"`` or ``"Relativity"``."""
         return "Amount" if self.adds else "Odds ratio" if self.link == "logit" else "Relativity"
 
     @property
@@ -170,12 +170,15 @@ def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransf
 
 
 def shown_on(model) -> DisplayTransform:
-    """NEON: How a term of a fitted ``SuperGLM`` is shown: ``transform_for_link`` of its link."""
+    """Return the :class:`DisplayTransform` for a model's fitted link."""
     return transform_for_link(model._link)
 
 
 def _inverse_formula(link: Any) -> str:
-    """NEON: The link's inverse at ``sum`` as a spreadsheet formula; the link's name if it is not one of ours."""
+    """Return the inverse of ``link`` at ``sum`` as a spreadsheet formula.
+
+    Falls back to prose naming the link class for custom links outside the built-in set.
+    """
     from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
     from superglm.distributional.families.tweedie import BoundedPowerLink
 
@@ -194,31 +197,32 @@ def _inverse_formula(link: Any) -> str:
         links.InverseSquaredLink: "1 / SQRT(sum)",
         links.SqrtLink: "sum ^ 2",
         ZeroCloglogLink: "EXP(-EXP(sum))",
-    }.get(kind, f"the inverse of {kind.__name__} at sum")
+    }.get(kind, f"the inverse of {kind.__name__} applied to sum")
 
 
 def link_floor(link: Link) -> float:
-    """NEON: The floor ``c`` of a link whose inverse is ``c + exp(eta)``; 0 for a log link."""
+    """Return the shift ``c`` of a floored log link ``c + exp(eta)``, or ``0.0`` for a log link."""
     return float(getattr(link, "floor", link.inverse(np.zeros(1))[0] - 1.0))
 
 
 def table_rule(
     link: Link, quantity: str, held: tuple[float, float] | None = None
 ) -> tuple[str, str]:
-    """NEON: ``(name, sentence)``: how ``quantity`` follows from a base and one number a block.
+    """Return ``(rule, note)`` describing how ``quantity`` is computed from the rating tables.
 
-    NEON: The sentence is all a reader of the workbook needs: with no factor or odds ratio it writes
-    the link's inverse as a spreadsheet formula. ``held`` are the two ends the model keeps its
-    prediction between, or ``None``.
+    ``rule`` is one of ``"identity"``, ``"floor_plus_product"``, ``"odds"``, ``"sum"`` or
+    ``"inverse_of_sum"``. ``note`` states the calculation in order for a reader who has only the
+    workbook, using a spreadsheet formula for additive links with a non-identity inverse. When
+    ``held`` is given as ``(low, high)``, ``note`` appends the working-mean clipping interval.
     """
     from superglm.features.constraint import _fmt
 
     shown = transform_for_link(link)
     if shown.link == "identity":
-        name, said = "sum", f"{quantity} = base + every amount."
+        name, said = "sum", f"{quantity} = base + the amount from each table."
     elif shown.adds:
         name = "inverse_of_sum"
-        said = f"sum = base + every amount; {quantity} = {_inverse_formula(link)}."
+        said = f"sum = base + the amount from each table; {quantity} = {_inverse_formula(link)}."
     elif shown.link == "logit":
         name = "odds"
         said = f"odds = base x product of the odds ratios; {quantity} = odds / (1 + odds)."
@@ -230,7 +234,10 @@ def table_rule(
     else:
         name, said = "identity", f"{quantity} = base x product of the relativities."
     if links.declared_eta_domain(link) is not None:
-        said += f" The sum must be {links.eta_domain_text(link)}; elsewhere the model has no value."
+        said += (
+            f" The sum must be {links.eta_domain_text(link)}; "
+            "outside that range the model gives no value."
+        )
     if held is not None:
-        said += " The model holds it between {!r} and {!r}.".format(*map(float, held))
+        said += " Clip the result to between {!r} and {!r}.".format(*map(float, held))
     return name, said

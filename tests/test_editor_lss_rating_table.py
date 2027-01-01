@@ -297,6 +297,6 @@ def test_rating_table_of_an_additive_parameter_holds_amounts_and_states_the_rule
     block = next(each for each in table.main_effects if each.name == "age")
     assert location["available"] is True and location["columns"][1] == "Amount"
     assert [row[1] for row in location["rows"]] == block.table["Amount"].tolist()
-    assert location["note"].startswith("Location = base + every amount.")
+    assert location["note"].startswith("Location = base + the amount from each table.")
     # The scale, on a floored log link, keeps its table.
     assert scale["available"] is True and scale["rows"]

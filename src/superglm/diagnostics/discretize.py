@@ -50,8 +50,9 @@ class DiscretizationResult:
         mass under the prior one -- and is reported for display rather than
         reinterpreted as a count under either reading. A bin with no row of
         positive weight, which ``bin_strategy="uniform"`` can leave, has the
-        fitted curve's relativity inside it. NEON: On a link where terms add up
-        ``relativity`` is the amount itself, as ``log_relativity`` is.
+        fitted curve's relativity inside it. On an additive link (any link other
+        than log, floored log and logit), ``relativity`` holds the link-scale
+        amount itself, identical to ``log_relativity``.
     interaction_tables : dict[str, DataFrame]
         Per-INTERACTION grids, one row per grid cell, with two axis-value
         columns named for the parents -- suffixed ``(axis 1)``/``(axis 2)``
@@ -85,8 +86,10 @@ class DiscretizationResult:
         Comparison metrics between original and discretized predictions. Joint
         over everything discretized in the call, main effects and interactions
         alike, since that is the prediction a consumer of the whole table gets.
-        NEON: the change in the prediction is given as a percentage (``..._pct``) and in the
-        prediction's own unit (``mean_abs_prediction_change``, ``max_abs_prediction_change``).
+        Prediction changes are reported both as percentages
+        (``mean_abs_prediction_change_pct``, ``max_abs_prediction_change_pct``)
+        and in prediction units (``mean_abs_prediction_change``,
+        ``max_abs_prediction_change``).
     band_diagnostics : dict[str, dict[str, float]]
         Per main effect banded with ``bin_strategy="exact"``: ``bands``,
         ``tolerance_factor`` (1.0 unless ``n_bins`` forced a wider limit),
@@ -105,8 +108,10 @@ class DiscretizationResult:
         positive weight, and when a level was dropped, the main effect's
         curve, which is that level's total.  The worst and mean are taken
         over all of those curves.  The covariate's entries share one
-        ``bands`` and one ``tolerance_factor``. NEON: On a link where terms add up
-        (any but log and logit) the worst and mean error are amounts on the link's scale.
+        ``bands`` and one ``tolerance_factor``. On an additive link (any link
+        other than log, floored log and logit), ``worst_error`` and
+        ``mean_error`` are absolute errors on the link scale rather than
+        relative factor errors.
     """
 
     tables: dict[str, pd.DataFrame]
@@ -386,12 +391,13 @@ def _positive_finite(name: str, value) -> float:
 
 
 def say_max_error_unread(model, band_max_error: float) -> None:
-    """NEON: Warn that a ``band_max_error`` other than the default is not read where terms add up."""
+    """Warn when a non-default ``band_max_error`` is supplied on an additive link."""
     if shown_on(model).adds and band_max_error != 0.10:
         warn_caller(
-            f"NEON: band_max_error={band_max_error:g} is not read on this link: terms add up, and a "
-            "share of an amount has no meaning. band_se limits the bands of bin_strategy='exact'; "
-            "n_bins and the curve's own movement limit the others."
+            f"band_max_error={band_max_error:g} is ignored on this link: terms combine "
+            "additively, so a relative factor tolerance does not apply. Control rating bands "
+            "with band_se for bin_strategy='exact' or n_bins for other strategies, and omit "
+            "band_max_error to silence this warning."
         )
 
 
@@ -707,7 +713,7 @@ def _joint_exact_bands(
         errors.append(np.zeros((len(values), 1)))
     all_curves = np.hstack(curves)
     all_errors = np.hstack(errors)
-    # NEON: a relative error is one of a factor or odds ratio; an amount keeps its error limit alone.
+    # A relative factor limit applies on multiplicative links; additive links use band_se alone.
     adds = shown_on(model).adds
     # A band_se near the largest double overflows once SE passes 1; that inf is
     # above the finite relative cap, so the minimum is the cap either way.
@@ -970,10 +976,10 @@ def _grid_log_surface(
     used exactly where it is the only thing left, and a caller who supplied a
     factor the log contradicts is still refused.
 
-    NEON: With ``amounts`` the workbook prints the log surface itself, so it is
-    read directly where there is one. Otherwise ``log_relativity`` is not part
-    of the grid contract, and a field that will not even normalise is treated as
-    absent rather than allowed to refuse an interaction the exporter accepts.
+    When ``amounts`` is true, the workbook prints ``log_relativity`` directly
+    whenever the grid provides it. Otherwise ``log_relativity`` is outside the
+    grid contract, so a copy that fails orientation is treated as absent rather
+    than refusing an interaction the exporter accepts.
     """
     if amounts and "log_relativity" in grid:
         return orient_grid_surface(name, axis1, axis2, grid["log_relativity"])
@@ -1140,8 +1146,8 @@ def rating_edges(
         curves = _curves_on_bands(model, covariate, ends.on_curve(inside.ravel()))
         moves = np.ptp(curves.reshape(*inside.shape, -1), axis=0)
         if limit is None:
-            # NEON: amounts have a unit, so the share of the curve's own movement limits them. A
-            # move in the second half of the curve's digits is rounding, which halving never ends.
+            # Additive curves carry link-scale units, so only the even-share rule limits splits;
+            # the sqrt(eps) threshold keeps float64 rounding on flat curves from splitting forever.
             rounding = np.sqrt(np.finfo(np.float64).eps) * np.abs(curves).max()
             least = rounding if shown_on(model).adds else np.log1p(band_max_error)
             limit = np.maximum(least, _STARVED * moves.sum(axis=0) / n_bins)
@@ -1598,9 +1604,11 @@ def discretization_impact(
         the curve. Under other strategies: the relative curve variation across a
         band above which the band is split, provided it also exceeds four times
         an even share of the curve's total variation over ``n_bins``.
-        NEON: It is a relative error of a factor or an odds ratio. On any other link terms add
-        up and have a unit, so it is not read, and a value other than the default warns:
-        ``band_se`` alone limits ``"exact"``, and the even share alone splits a band.
+        Applies only to multiplicative links (log, floored log and logit). On
+        additive links, terms carry link-scale units so this option is ignored
+        (passing a non-default value emits a warning): ``band_se`` alone limits
+        ``"exact"`` banding, and the even-share rule alone splits bands under
+        other strategies.
 
     Returns
     -------
@@ -1638,7 +1646,7 @@ def discretization_impact(
     from superglm.model import base
 
     shown, tail_rows = shown_on(model), pair_of(model._distribution, model._link).tail_rows
-    if _scores is None:  # NEON: the export says it itself, once.
+    if _scores is None:  # Rating-table export warns once up front before sweeping.
         say_max_error_unread(model, band_max_error)
     plan = base._prediction_plan(model)
     terms_by_name = {term["name"]: term for term in plan["features"]}
@@ -1660,7 +1668,7 @@ def discretization_impact(
     def _grid_for(name: str) -> dict | None:
         if name not in grids:
             ispec = model._interaction_specs[name]
-            # NEON: a surface is rebuilt with the exp of its amounts beside them, which nothing reads.
+            # Surface reconstruction evaluates exp(log_relativity), which additive tables ignore.
             with np.errstate(over="ignore" if shown.adds else None):
                 grids[name] = _grid_reconstruction(
                     ispec, _interaction_beta(name), n_bins, grid_nodes(model, ispec, n_bins)
@@ -1756,9 +1764,9 @@ def discretization_impact(
             scored(interaction_terms[name])
 
     def means(eta: NDArray) -> tuple[NDArray, NDArray, NDArray[np.bool_]]:
-        """NEON: ``predict``'s means at ``eta``, those a likelihood is scored on, and the rows with none."""
+        """Return ``(predicted_mean, deviance_mean, missing_mask)`` at ``eta``."""
         scored_on, missing = base._response_mean_and_missing(model, eta)
-        # NEON: a yes/no model is scored on a clipped mean, and predict clips nothing.
+        # On tail-preserving binary links, deviance uses clipped means while predict() does not.
         read = base.predicted_mean(model, eta, warn=False) if tail_rows else scored_on
         return read, scored_on, missing
 

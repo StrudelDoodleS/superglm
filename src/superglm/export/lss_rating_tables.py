@@ -9,9 +9,9 @@ multiplies the quantity the editor shows, and ``rule`` says how the model's para
 the product: ``identity``, ``floor_plus_product`` or ``reciprocal`` (negative-binomial theta, whose
 table is the overdispersion ``1 / theta`` so a larger factor always means more variance).
 
-NEON: On a logit link the tables hold odds ratios (rule ``odds``). On any other link they hold
-amounts that add up: rule ``sum`` on an identity link, ``inverse_of_sum`` where the link's inverse
-turns the sum into the parameter (``_link_display.table_rule``).
+On a logit link the tables hold odds ratios (rule ``odds``). On any other link they hold
+additive link-scale amounts: rule ``sum`` on an identity link, and ``inverse_of_sum`` where
+the link's inverse maps the sum to the parameter (``_link_display.table_rule``).
 
 The blocks reuse the SuperGLM export's generic pieces.  A spline is its exact piecewise
 polynomial, a categorical is one factor per level read against its reference level, a numeric
@@ -172,14 +172,14 @@ _NOTES = {
 class ParameterRatingTable:
     """One parameter's table set: a base, one block per term, interaction blocks, the offset block.
 
-    ``rule`` says how the model's parameter follows from ``base_relativity`` times one relativity
-    per block: ``"identity"`` (the parameter is the product), ``"floor_plus_product"`` (the
-    parameter is ``floor`` plus the product) or ``"reciprocal"`` (the parameter is one over the
-    product). NEON: Three rules are for other links: ``"odds"`` (the product is the odds), ``"sum"``
-    (the base plus every amount is the parameter) and ``"inverse_of_sum"`` (the link's inverse of
-    that sum is). ``base_relativity`` is the base of the rule and ``note`` states it.
-    ``floor`` is zero unless the rule is ``"floor_plus_product"``. ``label`` is the
-    family's display name for the parameter (falling back to the capitalised parameter name).
+    ``rule`` specifies how the model parameter follows from ``base_relativity`` and one entry
+    per block: ``"identity"`` (product of relativities), ``"floor_plus_product"`` (``floor``
+    plus that product), ``"reciprocal"`` (one over that product), ``"odds"`` (product of odds
+    ratios converted via ``odds / (1 + odds)``), ``"sum"`` (base plus all amounts) or
+    ``"inverse_of_sum"`` (the link's inverse applied to that sum). ``base_relativity`` holds the
+    base of that rule and ``note`` states the rule in words. ``floor`` is zero unless ``rule``
+    is ``"floor_plus_product"``. ``label`` is the family's display name for the parameter
+    (falling back to the capitalised parameter name).
     """
 
     parameter: str
@@ -277,7 +277,7 @@ def _parameter_table(
     floor = link_floor(state.link) if product else 0.0
     key = (family, parameter)
     sign = -1.0 if product and key in _RECIPROCAL else 1.0
-    # NEON: with no factor to take one over, the parameter is tabulated as itself.
+    # Reciprocal tabulation is for plain log links only; otherwise tabulate the parameter itself.
     itself = key in _RECIPROCAL and not product
     if sign < 0 and floor != 0.0:
         raise ValueError("its link has a floor, so one over the parameter is not a product.")
@@ -454,7 +454,7 @@ def _constant_sentence(fitted, parameter: str) -> str:
     )
 
 
-# NEON: an ``exp`` outside float64's range is refused by name, or is one no table of amounts reads.
+# Suppress NumPy exp warnings: out-of-range factors are refused by name; additive tables ignore exp.
 @np.errstate(over="ignore", under="ignore")
 def build_lss_rating_table_payload(
     model,
@@ -471,21 +471,21 @@ def build_lss_rating_table_payload(
     sit in columns.  ``offsets`` is what ``predict_parameters`` takes, a dict of link-scale arrays
     keyed by parameter, and is needed for exactly the offsets ``predict_parameters`` needs it for.
 
-    The contract is per row and per parameter: ``base_relativity`` times one relativity per
-    block, interaction and offset blocks included, gives the quantity the table is for, and
-    ``rule`` turns that into the model's parameter. NEON: Where the numbers are amounts the base and
-    the blocks add up instead.  It reproduces ``predict_parameters`` to
+    The contract is per row and per parameter: on multiplicative links, ``base_relativity``
+    times one value per block (including interaction and offset blocks) gives the intermediate
+    quantity and ``rule`` maps it to the model parameter; on additive links, ``base_relativity``
+    and one amount per block sum instead.  It reproduces ``predict_parameters`` to
     round-off wherever the linear predictor stays inside float64's exponent range.  The tables
     follow the coefficients the model predicts with, so a hand-edited model is tabulated as
     edited, and a term repaired after the fit (``SuperLSS.apply_shape_postfit``) as repaired,
     with a note saying so; a note also names each ``Constraint.postfit`` rule whose curve still
     breaks it.
 
-    NEON: A parameter with no terms on a link that is not a log or a floored log is left out, with a
-    sentence in ``omitted`` that gives its value; so is one holding a term that has
+    A constant parameter (no terms and no offset) on any link other than log or floored log is
+    omitted, with its value reported in ``omitted``; so is any parameter containing a term with
     no exact table (a ``Polynomial`` or ``Piecewise`` term, a surface interaction, a
     spline-by-categorical interaction, a ``FactorSmooth``, or a grouped categorical). A
-    A ``Categorical`` exports its fitted levels (and interaction headings) as text
+    ``Categorical`` exports its fitted levels (and interaction headings) as text
     (``str(level)``); a ``RandomEffect`` keeps its raw values (converting worksheet-unsafe
     values via ``as_cell``) with a trailing ``ANY_OTHER`` row of no effect for unlisted levels
     (omitted under ``unseen="error"``). Any factor whose exported keys collide (including a

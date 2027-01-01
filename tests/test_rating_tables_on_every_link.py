@@ -1,7 +1,7 @@
-"""NEON: Rating tables on every link: a reader that knows only what is written applies them to new rows.
+"""Rating tables across every link, verified by an independent sheet-only reader.
 
-NEON: The reader below gets the blocks, their notes and the sentence of the rule, never the model.
-It works the sentence out as a spreadsheet would.
+The reader below receives only the exported blocks, their notes and the combining-rule
+sentence (never the fitted model), evaluating the rule as a spreadsheet would.
 """
 
 import functools
@@ -49,7 +49,7 @@ PAIRS = [
 ]
 HEADINGS = {"log": "Relativity", "logit": "Odds ratio"}
 FAMILIES = {"tweedie": sg.families.tweedie(1.5), "nb": sg.families.nb2(4.0)}
-# NEON: The middle and the size of the linear predictor, which an inverse or square-root link keeps above 0.
+# Linear-predictor centre and spread per link, keeping inverse and square-root predictors positive.
 SCALE = {"identity": (5000.0, 2000.0), "sqrt": (3.0, 0.5), "inverse": (2.0, 0.3)}
 INVERSE = {
     "identity": lambda eta: eta,
@@ -110,7 +110,7 @@ def blanked(X, seed=5):
 
 
 def _row(table, column):
-    """NEON: The row of each value: its own, a band's, the blank one or the one for any other level."""
+    """Return the table row index for each value (direct key, interval band, blank or unseen)."""
     keys = list(table.iloc[:, 0])
     places = {key: place for place, key in enumerate(keys)}
     if any(isinstance(key, str) and re.match(r"^\[.*[\])]$", key) for key in keys):
@@ -133,7 +133,7 @@ def _bounds(table):
 
 
 def _main(block, X, offset):
-    """NEON: What one block adds to the sum, or multiplies the product by, on each row."""
+    """Evaluate one main-effect block on ``X`` and ``offset`` as a per-row factor or amount."""
     table = block.table
     heading, name = table.columns[1], block.name
     values, adds = table[heading].to_numpy(float), heading == "Amount"
@@ -167,7 +167,7 @@ def _main(block, X, offset):
 
 
 def _pair(block, X):
-    """NEON: The same for an interaction block: a cell, or the value of one step of a number."""
+    """Evaluate one interaction block on ``X`` as a per-row factor or amount."""
     table = block.table
     first, second = block.name.split(":")[:2]
     if block.per is not None:
@@ -189,14 +189,14 @@ def _pair(block, X):
 
 
 def _worked_out(sentence, base, values, adds):
-    """NEON: The prediction by the sentence of the rule, each of its steps worked out as it is written."""
-    sentence, _, held = sentence.partition(" The model holds it between ")
+    """Evaluate the workbook's rule sentence step by step from ``base`` and block ``values``."""
+    sentence, _, held = sentence.partition(" Clip the result to between ")
     sentence = sentence.partition(" The sum must be ")[0].removesuffix(".")
     known = {"base": base, "EXP": np.exp, "NORM": ndtr, "SQRT": np.sqrt, "ATAN": np.arctan}
     known["PI"] = lambda: math.pi
     for step in sentence.split("; "):
         name, formula = step.split(" = ")
-        if formula == "base + every amount":
+        if formula == "base + the amount from each table":
             assert adds
             last = base + sum(values)
         elif formula.startswith("base x product of the "):
@@ -248,7 +248,7 @@ SHAPES = {
         export=dict(continuous_kind="ppform"),
         kinds={"continuous_ppform", "categorical", "offset_per_unit", "cells"},
     ),
-    # NEON: Every band holds one whole number and every node of the surface is one.
+    # Integer covariates give one rating band per integer and grid nodes at integers.
     "banded curves": dict(
         features=lambda: {
             "age": sg.Spline(k=7),
@@ -306,6 +306,10 @@ def test_the_tables_applied_by_hand_are_predict(family, link, shape, centering):
     assert {block.kind for block in blocks} == SHAPES[shape]["kinds"]
     heading = HEADINGS.get(link, "Amount")
     assert {block.table.columns[1] for block in payload.main_effects} == {heading}
+    # The note on a term that shrinks its levels names what a blank lacks as its column does.
+    lacks = re.findall(r"Blanks have no (\w+)", " ".join(block.note or "" for block in blocks))
+    shrinks = shape in ("levels", "a surface and a curve per level")
+    assert lacks == ["amount" if heading == "Amount" else "factor"] * shrinks
 
     new = rows(400, 9)
     if shape == "levels":
@@ -394,7 +398,7 @@ def workbook(model, path, *args, **settings):
     [
         ("binomial", "logit", "Prediction = odds / (1 + odds)"),
         ("binomial", "probit", "Prediction = NORM.S.DIST(sum, TRUE)"),
-        ("gaussian", "identity", "Prediction = base + every amount."),
+        ("gaussian", "identity", "Prediction = base + the amount from each table."),
         ("gamma", "inverse", "Prediction = 1 / sum. The sum must be above zero"),
     ],
 )
@@ -405,7 +409,7 @@ def test_the_workbook_states_the_rule_and_names_its_numbers(tmp_path, family, li
         "Rating Tables"
     ]
     payload = model.rating_table_payload(X, y, offset=offset, impact_bins=())
-    # NEON: A workbook keeps 15 or 16 digits of a number.
+    # OpenXML serialises IEEE float64 values to 15–16 significant decimal digits.
     assert sheet["C2"].value == pytest.approx(payload.base_relativity, rel=1e-14)
     assert sheet["A4"].value == payload.note and said in payload.note
 
@@ -432,7 +436,7 @@ def test_the_parameter_sheets_state_their_rules(tmp_path):
     book = workbook(model, tmp_path / "t.xlsx", X, offsets={"skew": offset})
     link = model.family.parameters[2].default_link
     formula = f"Skew = {link.lower!r} + {link.upper - link.lower:.15g} / (1 + EXP(-sum))."
-    assert book["Skew"]["A4"].value == f"sum = base + every amount; {formula}"
+    assert book["Skew"]["A4"].value == f"sum = base + the amount from each table; {formula}"
     assert "Amount" in [cell.value for cell in book["Skew"][7]]
     header, first, *rest = book["Summary"].iter_rows(values_only=True)
     rows_of = {row[1]: dict(zip(header, row, strict=True)) for row in (first, *rest) if row[1]}
@@ -464,7 +468,7 @@ def test_a_named_offset_has_its_own_table(family, link, kind):
         assert block.name == ("Offset" if adds else "Offset Multiplier")
         sheet = payload.discretization_impact.set_index(["feature", "n_bins"])
         change = sheet.loc[block.name, "max_abs_prediction_change"]
-        # NEON: Forty bands over amounts from 50 to 450 move no row by more than a band's width.
+        # Across amounts from 50 to 450, forty bands keep the worst error well below five bands.
         assert 0 < change[40] < change[5] < (200.0 if adds else 1.0)
     if kind != "binned":
         assert block.table.shape[1] == 3  # an offset may be called what the numbers are called
@@ -481,7 +485,7 @@ def test_the_impact_sheet_is_what_the_tables_move_the_prediction_by(family, link
     features = {"dens": sg.Spline(k=8), "fuel": sg.Categorical(base="first")}
     model = sg.SuperGLM(family, link, selection_penalty=0.0, features=features).fit_reml(X, y)
     with warnings.catch_warnings():
-        # NEON: A count too small widens the limit and warns; the exported one does not.
+        # The smaller sweep count widens its limit and warns; the exported count must not.
         warnings.filterwarnings("error", message=f".*in {n_bins} bands")
         payload = model.rating_table_payload(
             X, y, n_bins=n_bins, impact_bins=(10,), bin_strategy=strategy
@@ -544,7 +548,7 @@ def test_the_editor_shows_the_new_columns():
     finally:
         widget.close()
     assert shown["available"] and shown["columns"] == ["area", "Amount", "Weight"]
-    assert "Prediction = base + every amount." in shown["note"]
+    assert "Prediction = base + the amount from each table." in shown["note"]
     assert load_workbook(io.BytesIO(data))["Rating Tables"]["A4"].value in shown["note"]
 
 
@@ -641,7 +645,7 @@ def test_a_tail_is_measured_as_predict_reads_it(link):
         result = model.discretization_impact(X, y, **settings)
         want = model.predict(X, offset=offset)
         scored = response_mean(model, model._predict_eta_raw_exact(X, offset))
-    # NEON: A likelihood clips a mean at 1 - 1e-7, and predict does not.
+    # Deviance clips binary means at 1 - 1e-7, whereas predict() leaves tails unclipped.
     assert want.max() > 1.0 - 1e-7 > scored.max() - 1e-15
     given = read(payload, X, offset)
     np.testing.assert_array_equal(result.original_predictions, want)
@@ -693,7 +697,10 @@ def test_a_small_number_can_be_read_off_the_sheet(tmp_path, family, link):
 
 @pytest.mark.parametrize(("family", "link"), [("gaussian", "identity"), ("binomial", "logit")])
 def test_ordinary_numbers_are_shown_in_decimals(tmp_path, family, link):
-    """NEON: Pin 1.491825 for an odds ratio, which the base cell's format shows as 1.4918246976E+00."""
+    """Pin six-decimal format for ordinary tables and scientific format for per-unit columns.
+
+    Without this, ordinary odds ratios and amounts render in scientific notation, not decimals.
+    """
     X, rng = rows(900, 1), np.random.default_rng(3)
     y = 1.0 * (rng.random(900) < np.where(X.area == "B", 0.5, 0.3))
     features = {"area": sg.Categorical(base="first"), "year": sg.Numeric()}
@@ -704,7 +711,7 @@ def test_ordinary_numbers_are_shown_in_decimals(tmp_path, family, link):
 
 
 def test_an_amount_in_the_millions_fits_its_column(tmp_path):
-    """NEON: Guard against ``########``, which Excel shows for a number wider than its column."""
+    """Pin column width on million-scale formatted amounts so Excel does not show ``########``."""
     X = pd.DataFrame({"region": ["A", "B"] * 32})
     y = np.tile([2_000_001.0, 1_000_001.0, 1_999_999.0, 999_999.0], 16)
     features = {"region": sg.Categorical(base="A")}
@@ -743,7 +750,10 @@ def test_the_sheet_says_how_to_look_up_a_surface_and_an_offset(tmp_path, family,
         assert any("Offset Multiplier = EXP(offset)" in note for note in said) == (link == "logit")
         title = next(cell.row for cell in sheet["A"] if cell.value == "age:hour")
         note = sheet.cell(title + 1, 1).value
-        assert "nearest value on its axis" in note and "halfway at the lower one" in note
+        assert (
+            "nearest tabulated value" in note
+            and "halfway between two values, use the lower one" in note
+        )
 
 
 @pytest.mark.parametrize(("family", "link"), PAIRS)
@@ -770,7 +780,7 @@ def test_a_relative_limit_on_amounts_is_answered_once_and_nothing_goes_through_e
                 warnings.simplefilter("always")
                 call(X, y, n_bins=20, **given)
             assert len(caught) == times, [str(each.message) for each in caught]
-            assert all("band_max_error=0.01 is not read" in str(each.message) for each in caught)
+            assert all("band_max_error=0.01 is ignored" in str(each.message) for each in caught)
     result = model.discretization_impact(X, y, n_bins=20)
     for table in (*result.tables.values(), *result.interaction_tables.values()):
         assert (
