@@ -140,7 +140,7 @@ export const drawnShare = (law) => 1 - law.zero - (law.one ?? 0);
  * Suffix appended to "How likely each amount is" when the curve omits point masses.
  * @param {{scale: string}} axis
  */
-export const drawnPart = (axis) => (axis.scale === "linear" ? ", strictly between 0 and 1" : ", given a claim");
+export const drawnPart = (axis) => (axis.scale === "linear" ? ", strictly between 0 and 1" : ", among amounts above zero");
 
 const ETA_CV_MAX = Math.log(GAMMA_CV_MAX);
 // The smallest normal float64, 2^-1022.

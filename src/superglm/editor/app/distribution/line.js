@@ -21,6 +21,7 @@
  */
 
 import { niceTicks } from "../chart/fan.js";
+import { withUnit } from "../format.js";
 
 /** @typedef {"amount" | "percentile"} LineMode */
 /** @typedef {{ok: true, mode: LineMode, value: number} | {ok: false, hint: string}} LineParse */
@@ -182,8 +183,8 @@ export function formatChance(p, style) {
 }
 
 /**
- * An amount to three significant figures, grouped in thousands, behind the unit with no space; a
- * negative amount's minus sign stands before the unit, as "−£1,200". With `resolution`, the power
+ * An amount to three significant figures, grouped in thousands, with its unit (`withUnit`); a
+ * negative amount's minus sign stands before a currency, as "−£1,200". With `resolution`, the power
  * of ten a linear axis is read to (`axisResolution`), it keeps every figure down to that one, so
  * two amounts the axis tells apart never read alike.
  * @param {number} v
@@ -197,7 +198,7 @@ export function formatAmount(v, unit, resolution = 0) {
     ? Math.floor(Math.log10(size)) - Math.round(Math.log10(resolution)) + 1
     : SIGNIFICANT;
   const text = amountFormat(Math.min(MOST_SIGNIFICANT, Math.max(SIGNIFICANT, resolved))).format(size);
-  return `${v < 0 ? MINUS : ""}${unit ?? ""}${text}`;
+  return `${v < 0 ? MINUS : ""}${withUnit(text, unit)}`;
 }
 
 const ORDINAL_SUFFIX = ["th", "st", "nd", "rd"];

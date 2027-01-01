@@ -256,7 +256,7 @@ def test_levels_are_capped_at_twelve_by_exposure():
     assert kept != by_count, "the fixture must tell exposure from row count"
 
     assert panel["kind"] == "levels"
-    assert panel["cap_note"] == "Showing the 12 levels with the most exposure of 15."
+    assert panel["cap_note"] == "Showing the 12 levels with the greatest total weight of 15."
     assert [row["level"] for row in panel["rows"]] == kept
     assert [row["label"] for row in panel["rows"]] == kept
     assert all(row["x"] is None for row in panel["rows"])

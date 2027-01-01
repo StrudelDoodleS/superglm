@@ -18,17 +18,20 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.special import expit, ndtr
-from scipy.stats import nbinom, norm
+from scipy.stats import nbinom, norm, poisson
 
 from superglm.distributional.families import (
+    ZIP,
     GammaLS,
     GaussianLS,
     GeneralizedGammaLSS,
     GeneralizedParetoLSS,
+    Hurdle,
     LogLogisticLSS,
     LogNormalLS,
     LomaxLSS,
     NegativeBinomialLS,
+    PoissonLS,
     TweedieLSS,
     TwoPieceLogNormalLSS,
     TwoPieceNormalLSS,
@@ -41,6 +44,7 @@ from superglm.editor.lss.laws import (
     TOLERANCE,
     U_LIMIT,
     amount_scale,
+    count_groups,
     count_tables,
     draws_amounts,
     draws_counts,
@@ -507,6 +511,58 @@ def test_counts_sum_to_one():
         assert tail + math.fsum(table["pmf"][:index]) == pytest.approx(1.0, abs=1e-15)
     assert table["sf"][0] == 1.0
     json.dumps(table, allow_nan=False)
+
+
+_COUNT_FAMILIES = {
+    "poisson": (PoissonLS(), (), lambda m: poisson(m)),
+    "negative binomial": (NegativeBinomialLS(), (20.0,), lambda m: nbinom(20.0, 20.0 / (20.0 + m))),
+}
+
+
+@pytest.mark.parametrize("name", _COUNT_FAMILIES)
+@pytest.mark.parametrize("mean", [20.0, 177.0, 5000.0, 1e9])
+def test_high_counts_are_drawn_in_round_groups_that_hold_nearly_all_the_chance(name, mean):
+    """Bars of one count each reached 12 and showed nothing of a law whose average is 177."""
+    family, others, law = _COUNT_FAMILIES[name]
+    edges, chance = count_groups(family, np.array([[mean, *others]]))
+    (width,) = set(np.diff(edges).tolist())
+    assert width / 10.0 ** math.floor(math.log10(width)) in (1.0, 2.0, 5.0)
+    assert np.all(edges % width == 0.0) and 8 <= len(edges) - 1 <= 21
+    assert 1.0 - chance.sum() <= 2.0e-4
+    expected = np.diff(law(mean).cdf(edges - 1.0))
+    np.testing.assert_allclose(chance[0], expected, rtol=1e-6, atol=1e-12)
+
+
+def test_low_counts_need_no_groups_and_one_high_row_groups_them_all():
+    family = NegativeBinomialLS()
+    low, high, lost = [0.05, 1.0], [177.0, 20.0], [np.nan, np.nan]
+    assert count_groups(family, np.array([low, [1.5, 1.0], lost])) is None
+    edges, chance = count_groups(family, np.array([low, high, lost]))
+    assert edges[0] == 0.0 and edges[-1] > 177.0
+    np.testing.assert_allclose(chance.sum(axis=1), [1.0, 1.0, 0.0], rtol=2e-4)
+
+
+def test_a_row_whose_parameters_describe_no_law_has_no_table_moments_or_groups():
+    """A hurdle's overall mean is above its chance of a count above 0; 0.5 beside 0.8 is no law."""
+    family = Hurdle(PoissonLS(), parametrisation="mean")
+    theta = np.array([[0.5, 0.2], [177.0, 0.2]])
+    assert count_tables(family, theta)[0] == {"pmf": [], "sf": []}
+    assert law_moments(family, theta, scale="linear")[0]["mean"] is None
+    lost = np.full((1, 2), np.nan)
+    assert (
+        count_tables(family, lost) == [{"pmf": [], "sf": []}] and count_groups(family, lost) is None
+    )
+    _, chance = count_groups(family, theta)
+    assert not chance[0].any() and chance[1].sum() == pytest.approx(1.0, abs=2e-4)
+
+
+def test_a_zero_inflated_law_keeps_its_zeros_in_the_first_group():
+    family = ZIP()
+    theta = np.array([[150.0, 0.25]])
+    edges, chance = count_groups(family, theta)
+    zero = float(family.cdf(np.zeros(1), theta)[0])
+    assert edges[0] == 0.0 and zero > 0.2
+    assert chance[0, 0] == pytest.approx(zero, rel=1e-9)
 
 
 def test_infinite_moments_are_named():

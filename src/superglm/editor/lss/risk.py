@@ -12,9 +12,11 @@ them, as it does for the distribution panel.
 Each risk, and the reference risk, also carries its natural parameters and its
 mean and spread (``laws.law_moments``), fitted and edited. A family the browser
 has no maths for (``panel.fast_path``) gives each risk its ``law``: a table of
-its amounts (``laws.law_tables``) or of its counts (``laws.count_tables``). A
-family with no distribution function is ``unavailable``, with the reason, and
-still carries every risk's predictors, values and moves. A tabulated risk the
+its amounts (``laws.law_tables``) or of its counts (``laws.count_tables``).
+Counts too high for a bar each come in groups, whatever the family
+(``laws.count_groups``). A family with no distribution function is
+``unavailable``, with the reason, and still carries every risk's predictors,
+values and moves. A tabulated risk the
 family refuses, or whose amounts float64 cannot tell apart, has an empty table, and
 one whose parameters cannot be formed has none; the browser draws the others. A
 model of amounts with no risk to draw is refused, saying whether an edit or a value
@@ -51,6 +53,7 @@ from superglm.editor.lss.laws import (
     TOLERANCE,
     Scale,
     amount_scale,
+    count_groups,
     count_tables,
     draws_counts,
     law_moments,
@@ -262,6 +265,10 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
                 law["fitted"] = None
             if law is not None and law["edited"] is not None and not shown_formed[1 + index]:
                 law["edited"] = None
+    groups = None
+    if counts:
+        both = theta[own] if edited_theta is None else np.vstack([theta[own], edited_theta[own]])
+        groups = count_groups(family, both)
     axis = None
     if amounts:
         axis = drawn_axis(
@@ -323,6 +330,13 @@ def risk_payload(session: Any, risks: list[Mapping], *, edited: Any) -> dict[str
             )
         ],
         "amount_axis": axis,
+        "count_groups": None
+        if groups is None
+        else {
+            "edges": groups[0].tolist(),
+            "fitted": groups[1][:n].tolist(),
+            "edited": None if edited_theta is None else groups[1][n:].tolist(),
+        },
         "accuracy_note": note,
     }
 

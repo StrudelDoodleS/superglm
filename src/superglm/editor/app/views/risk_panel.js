@@ -26,7 +26,7 @@ import { drawnPart, drawnShare, meanAboveZero, medianAboveZero } from "../distri
 import { formatAmount, formatChance, parseLine, parseOneInN } from "../distribution/line.js";
 import { exceedanceChance, splicedLaw } from "../distribution/splice.js";
 import { momentOf, tabulatedCountLaw, tabulatedLaw } from "../distribution/tabulated.js";
-import { fmtCount, fmtSignificant } from "../format.js";
+import { fmtCount, fmtSignificant, withUnit } from "../format.js";
 import { amountAt, axisLabels, axisResolution, axisTicks, fromAxis, roundedAmount, toAxis } from "../chart/amount_axis.js";
 import { niceStep } from "../chart/fan.js";
 import { el, patchChildren } from "../chart/svg.js";
@@ -89,6 +89,8 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  * @property {string | null} empty  the reason the view draws nothing, or null
  * @property {RiskCurve[]} curves  the risks with a distribution to draw
  * @property {CountCurve[] | null} counts  the risks of a model of counts, which has no curves
+ * @property {number[] | null} [countEdges]  the count each group of counts starts at, and the one
+ *   past the last, where the plot's bars are groups
  * @property {RiskId} selected  the risk the plots fill and the walk ends at
  * @property {LineModel} line
  * @property {RiskAxis | null} axis
@@ -205,7 +207,8 @@ function countLawOf(reply, risk, which) {
 /** @param {number} second @param {number} first */
 function ratioText(second, first) {
   const ratio = second / first;
-  return Number.isFinite(ratio) && first > 0 ? `×${fmtSignificant(ratio, 3)}` : "";
+  if (!(Number.isFinite(ratio) && first > 0)) return "";
+  return ratio > 0 && ratio < 0.001 ? "×<0.001" : `×${fmtSignificant(ratio, 3)}`;
 }
 
 /**
@@ -272,13 +275,12 @@ export function lineColumn(line, state, at, fixed = FIXED_PERCENTILES) {
 /**
  * The table's columns for a law of amounts: the mean, fixed points of the law, the line, and the
  * spread, which is the CV on a log10 axis and the standard deviation on a linear one; and the
- * chance of no claim where the law has one (`atom`). The mean and the spread are the server's. A
- * side with no law reads "—". On a linear axis, `ends` adds one column per point-mass
- * endpoint (0 and/or 1).
- * @param {LineModel} line @param {LineState} state @param {boolean} atom @param {RiskAxis} axis @param {number[]} ends
+ * chance of exactly 0 or 1 where a law has one (`ends`). The mean and the spread are the server's. A
+ * side with no law reads "—".
+ * @param {LineModel} line @param {LineState} state @param {RiskAxis} axis @param {number[]} ends
  * @returns {AmountColumn[]}
  */
-function amountColumns(line, state, atom, axis, ends) {
+function amountColumns(line, state, axis, ends) {
   const resolution = axisResolution(axis);
   const amount = orDash((v) => formatAmount(v, null, resolution));
   /** @param {string} label @param {string} title @param {number} p */
@@ -290,14 +292,6 @@ function amountColumns(line, state, atom, axis, ends) {
       read: (/** @type {{law: Law}} */ { law }) => (end ? law.one ?? 0 : law.zero),
       show: (/** @type {number} */ p) => formatChance(p, state.style),
     })),
-    ...(atom && axis.scale !== "linear"
-      ? [{
-        label: "No claim",
-        title: "The chance of an amount of exactly zero.",
-        read: (/** @type {{law: Law}} */ { law }) => law.zero,
-        show: (/** @type {number} */ p) => formatChance(p, state.style),
-      }]
-      : []),
     at("Median", "Half of amounts fall below it.", 0.5),
     at("90th", "The 90th percentile: 9 amounts in 10 fall below it.", 0.9),
     at("99th", "The 99th percentile: 99 amounts in 100 fall below it.", 0.99),
@@ -399,7 +393,7 @@ export function amountTicks(axis, plotWidth, unit) {
 /** @param {number} v @param {string | null} unit */
 function compactAmount(v, unit) {
   const [scaled, suffix] = v >= 1e6 ? [v / 1e6, "m"] : v >= 1e3 ? [v / 1e3, "k"] : [v, ""];
-  return `${unit ?? ""}${Number(scaled.toPrecision(3))}${suffix}`;
+  return withUnit(`${Number(scaled.toPrecision(3))}${suffix}`, unit);
 }
 
 // The percentiles a splice's table always reads.
@@ -438,7 +432,7 @@ export function spliceLaw(facts, pieces) {
 }
 
 /** An amount in the line under the table: its unit, and every whole digit. @param {number} v @param {string | null} unit */
-const wholeAmount = (v, unit) => `${unit ?? ""}${fmtCount(v)}`;
+const wholeAmount = (v, unit) => withUnit(fmtCount(v), unit);
 
 /**
  * The line under a splice's table: observed against expected inside the layer over the split's
@@ -586,12 +580,14 @@ export function riskModel(reply, state, selected, layer = null) {
   const chosen = selected !== undefined && ids.includes(selected) ? selected : ids[0] ?? "a";
   const unplacedLine = () => lineModel(lineSource(reply, reply.amount_axis), state);
   if (reply.kind === "counts") {
+    const groups = reply.count_groups ?? null;
     const moved = risks.map((risk) => !sameEta(risk.eta.edited, risk.eta.fitted));
     const counts = risks.map((risk, i) => ({
       id: ids[i],
       name: nameOf(ids[i]),
       inForce: countLawOf(reply, risk, "edited"),
       original: moved[i] ? countLawOf(reply, risk, "fitted") : null,
+      grouped: groups && { inForce: (groups.edited ?? groups.fitted)[i], original: moved[i] ? groups.fitted[i] : null },
     }));
     const sides = risks.map((risk, i) => ({
       id: ids[i],
@@ -599,8 +595,8 @@ export function riskModel(reply, state, selected, layer = null) {
       original: moved[i] ? { law: counts[i].original, natural: risk.natural.fitted } : null,
     }));
     return {
-      empty: null, curves: [], counts, selected: chosen, line: unplacedLine(), axis: null, unit,
-      table: tableOf(sides, countColumns(reply, state.style), null), spreadNote: null, splice: null,
+      empty: null, curves: [], counts, countEdges: groups?.edges ?? null, selected: chosen, line: unplacedLine(), axis: null, unit,
+      table: tableOf(sides, countColumns(reply, state.style), unit), spreadNote: null, splice: null,
       undrawnNote: undrawnText(counts.map((curve, i) => ({ id: curve.id, lost: curve.inForce === null, byEdit: moved[i] && curve.original !== null }))),
     };
   }
@@ -627,7 +623,7 @@ export function riskModel(reply, state, selected, layer = null) {
   if (!curves.length) throw new RangeError("riskModel: no risk has a distribution to draw");
   const axis = plotAxis(curves, reply.amount_axis);
   const line = lineModel(lineSource(reply, axis), state);
-  const ends = axis.scale === "linear" ? [0, 1].filter((end) => curves.some(({ law }) => (end ? law.one : law.zero))) : [];
+  const ends = axis.scale === "linear" ? [0, 1].filter((end) => curves.some(({ law }) => (end ? law.one : law.zero))) : reply.atom ? [0] : [];
   const sides = risks.map((risk, i) => ({
     id: ids[i],
     inForce: { law: laws[i].law, moments: risk.moments.edited },
@@ -641,7 +637,7 @@ export function riskModel(reply, state, selected, layer = null) {
     line,
     axis,
     unit,
-    table: tableOf(sides, amountColumns(line, state, reply.atom, axis, ends), unit),
+    table: tableOf(sides, amountColumns(line, state, axis, ends), unit),
     spreadNote: curves.some((curve) => curve.spreadPinned) ? SPREAD_NOTE : null,
     undrawnNote: undrawnText(laws.map(({ law, original }, i) => ({ id: ids[i], lost: law === null, byEdit: original !== null }))),
     splice: null,
@@ -1297,7 +1293,7 @@ function syncRows(nodes, reply, profiles) {
   const ids = profiles.risks.map((risk) => risk.id);
   // A splice's risk has no walk, and one the page cannot draw has no curve to fill.
   const does = !isSpliceRisk(reply)
-    ? "fill its curve and walk to it"
+    ? "highlight it and walk to it"
     : reply.kind === "unavailable"
       ? "select it; this splice's curves are not drawn"
       : "select it, to fill its curve and mark its median and mean";
@@ -1490,7 +1486,7 @@ function drawPlots(nodes, model, state, width, height) {
   // above zero, as the curve is. A selected risk with no distribution has no marks.
   const resolution = axisResolution(axis);
   const { curve: chosen, chosen: isChosen } = sampled[sampled.length - 1];
-  const claim = axis.scale === "linear" ? (drawnShare(chosen.law) < 1 ? " strictly between 0 and 1" : "") : chosen.law.zero > 0 ? " claim" : "";
+  const among = axis.scale === "linear" ? (drawnShare(chosen.law) < 1 ? " strictly between 0 and 1" : "") : chosen.law.zero > 0 ? " non-zero amount" : "";
   for (const [value, mark] of /** @type {Array<[number, string]>} */ (isChosen ? [
     [medianAboveZero(chosen.law), "median"], [meanAboveZero(chosen.law), "mean"],
   ] : [])) {
@@ -1501,7 +1497,7 @@ function drawPlots(nodes, model, state, width, height) {
     const node = mark === "median"
       ? add(next, "circle", { cx: x, cy: y, r: 4, class: "risk-point", "data-risk": chosen.id })
       : add(next, "path", { d: DIAMOND, transform: `translate(${x.toFixed(1)},${y.toFixed(1)})`, class: "risk-point", "data-risk": chosen.id });
-    add(node, "title", {}, `${chosen.name}: ${mark}${claim} ${formatAmount(value, model.unit, resolution)}`);
+    add(node, "title", {}, `${chosen.name}: ${mark}${among} ${formatAmount(value, model.unit, resolution)}`);
   }
 
   // The line, and where each risk meets it on the chance plot.
@@ -1645,7 +1641,7 @@ export function renderRiskPanel(root, view, handlers) {
   const width = Math.max(360, Math.round(view.width || nodes.plotsHost.clientWidth || 560));
   const height = Math.max(340, Math.round(view.height || nodes.plotsHost.clientHeight || 406));
   if (model.counts) {
-    drawCounts(nodes.plots, model.counts, { style: view.line.style, width, height, floor: CHANCE_FLOOR, selected: model.selected });
+    drawCounts(nodes.plots, model.counts, { style: view.line.style, width, height, floor: CHANCE_FLOOR, selected: model.selected, edges: model.countEdges, unit: model.unit });
     nodes.drag = () => null;
   } else {
     try {

@@ -785,7 +785,8 @@ def _reliability_pin_bodies(calm, halved) -> dict:
 def test_mean_and_exceedance_bodies_are_stage_a2_bodies(calm, halved):
     """Pins Mean and Exceedance reliability's bodies to those before the speed-up (9f90b02e7):
     numbers to ``64 u`` times the size of the list they sit in, flags and counts exactly. The
-    speed-up forms each design and each window boundary once; it draws the same numbers."""
+    speed-up forms each design and each window boundary once; it draws the same numbers. The
+    four upper limits of a chance that ran past 1 are pinned at 1, where they now end."""
     pinned = json.loads(RELIABILITY_PIN_FIXTURE.read_text(encoding="utf-8"))
     _assert_pinned(json.loads(json.dumps(_reliability_pin_bodies(calm, halved))), pinned)
 

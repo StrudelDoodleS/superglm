@@ -36,6 +36,9 @@ import { TABLE_PROBABILITY_MIN } from "../../src/superglm/editor/app/distributio
 import { lawOf } from "../../src/superglm/editor/app/distribution/families.js";
 import { nbPmf, nbSf } from "../../src/superglm/editor/app/distribution/math.js";
 import { formatAmount, formatChance } from "../../src/superglm/editor/app/distribution/line.js";
+import { axisLabel } from "../../src/superglm/editor/app/chart/amount_axis.js";
+import { decadeLabel } from "../../src/superglm/editor/app/chart/ridges.js";
+import { neutralCopy } from "./neutral_copy.js";
 import { LINK_NOT_DRAWN, exceedanceChance, splicedLaw } from "../../src/superglm/editor/app/distribution/splice.js";
 import {
   layerCheckText,
@@ -451,7 +454,7 @@ function countsReply({ edited, second } = {}) {
 const OVERDISPERSION = "Overdispersion (1/θ): variance = mean + mean²/θ.";
 const LN2 = Math.log(2);
 
-test("a model of counts reads each risk's chance of a number of claims or more", () => {
+test("a model of counts reads each risk's chance of a count or more", () => {
   const model = riskModel(countsReply({ second: [-2, 0] }), { ...LINE, style: "percent" });
   const cells = tableCells(model);
   const [a, b] = [{ mean: Math.exp(-3), theta: 2 }, { mean: Math.exp(-2), theta: 1 }];
@@ -461,12 +464,14 @@ test("a model of counts reads each risk's chance of a number of claims or more",
   assert.deepEqual(model.counts?.map((curve) => [curve.id, curve.inForce?.mean, curve.inForce?.pmf(2), curve.original]), [
     ["a", a.mean, nbPmf(2, a.mean, a.theta), null], ["b", b.mean, nbPmf(2, b.mean, b.theta), null],
   ]);
-  assert.deepEqual(model.table.columns.map((column) => column.label), ["Mean", "No claim", "1 or more", "2 or more", "3 or more", "Overdispersion"]);
+  assert.deepEqual(model.table.columns.map((column) => column.label), ["Mean", "Exactly 0", "1 or more", "2 or more", "3 or more", "Overdispersion"]);
   assert.equal(model.table.columns[5].title, OVERDISPERSION);
   assert.equal(model.table.unit, null);
   assert.equal(cells.A.Mean, Math.exp(-3).toPrecision(3));
-  assert.equal(cells.B["No claim"], `${(100 * nbPmf(0, b.mean, b.theta)).toFixed(1)}%`);
+  assert.equal(cells.B["Exactly 0"], `${(100 * nbPmf(0, b.mean, b.theta)).toFixed(1)}%`);
   assert.equal(cells["B ÷ A"]["2 or more"], `×${(nbSf(2, b.mean, b.theta) / nbSf(2, a.mean, a.theta)).toPrecision(3)}`);
+  // Risk B's mean of exp(6) leaves it next to no chance of zero beside A's.
+  assert.equal(tableCells(riskModel(countsReply({ second: [6, 3] }), LINE))["B ÷ A"]["Exactly 0"], "×<0.001");
   // theta 2 against theta 1: the overdispersion 1/theta doubles.
   assert.deepEqual([cells.A.Overdispersion, cells.B.Overdispersion, cells["B ÷ A"].Overdispersion], ["0.500", "1.00", "×2.00"]);
   // The chances of none and of one or more are the whole of it.
@@ -480,6 +485,14 @@ test("an edited model of counts is read beside the original, and in 1 in N where
   assert.equal(original?.mean, Math.exp(-3));
   assert.equal(original?.sf(1), nbSf(1, Math.exp(-3), 2));
   assert.match(tableCells(model).A["1 or more"], /^1 in /);
+});
+
+test("a currency stands before its figure and any other unit after it", () => {
+  for (const [unit, text] of [["€", "−€1,200"], ["US$", "−US$1,200"], ["GBP", "−GBP1,200"], ["RPM", "−1,200 RPM"], ["kg", "−1,200 kg"], ["°C", "−1,200 °C"], [null, "−1,200"]]) {
+    assert.equal(formatAmount(-1200, unit), text);
+  }
+  const axis = { scale: /** @type {const} */ ("linear"), min: 0, max: 4000, clipped_below: false };
+  assert.deepEqual([axisLabel(axis, 0, "kg"), axisLabel(axis, 2000, "kg"), decadeLabel(3, "kg"), decadeLabel(3, "£")], ["0 kg", "2k kg", "1k kg", "£1k"]);
 });
 
 test("the count plot reaches the last count some risk gives a chance above its floor, within its limits", () => {
@@ -652,7 +665,7 @@ test("a real-line risk heads its spread SD", () => {
   }), { mode: "amount", value: -20, style: "percent" });
   const sd = model.table.columns[model.table.columns.length - 1];
   assert.deepEqual([sd.label, sd.title], ["SD", "The standard deviation."]);
-  assert.ok(!model.table.columns.some((column) => column.label === "No claim"));
+  assert.ok(!model.table.columns.some((column) => column.label === "Exactly 0"));
   const cells = tableCells(model).A;
   assert.deepEqual([cells.Mean, cells.Median, cells.SD, cells["Above −20"]], ["−20", "−20", "90.7", "50.0%"]);
   assert.equal(cells["90th"], NUMBER.format(-20 + 50 * Math.log(9)));
@@ -711,6 +724,55 @@ test("an off-path count family draws its tabulated bars", () => {
   assert.equal(model.counts?.[1].inForce, null);
   assert.equal(countReach([/** @type {NonNullable<typeof model.counts>} */ (model.counts)[0].inForce].flatMap((law) => (law ? [law] : [])), -4), 5);
   assert.match(String(model.undrawnNote), /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
+});
+
+test("counts too high for a bar each are drawn in the server's groups, in the model's unit and no trade's words", (t) => {
+  // The groups given here stand for both models' laws; the plot read no further than 3 before.
+  const given = countsReply({ edited: [Math.log(180), LN2] });
+  const groups = { edges: [0, 100, 200, 300], fitted: [[0.2, 0.7, 0.1]], edited: [[0, 0.6, 0.4]] };
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const nothing = () => {};
+  const handlers = {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+  };
+  /** @param {RiskResponse} reply */
+  const drawn = (reply) => {
+    const root = /** @type {any} */ (dom.document.createElement("div"));
+    riskPanel.renderRiskPanel(root, {
+      reply, loading: false, message: null, retry: false,
+      profiles: { risks: [{ id: "a", values: reply.risks[0].values }], selected: "a" }, line: { ...LINE, style: "percent" }, width: 700, height: 420,
+    }, handlers);
+    const svg = root.querySelector(".risk-plots");
+    return { svg, texts: svg.querySelectorAll("text").map((/** @type {any} */ node) => node.textContent), hovers: svg.querySelectorAll(".risk-count-bar title").map((/** @type {any} */ node) => node.textContent) };
+  };
+  const { svg, texts, hovers } = drawn({ ...given, amount_unit: "rides", count_groups: groups });
+  assert.deepEqual(hovers, ["Risk A: 60.0% chance of 100 to 199 rides", "Risk A: 40.0% chance of 200 to 299 rides"]);
+  // The original's chance of each group is marked, the first too, where the edit leaves no bar.
+  const marks = svg.querySelectorAll(".risk-line-original").map((/** @type {any} */ node) => Number(node.getAttribute("y1")));
+  const at = (/** @type {number} */ p) => 30 + (Math.log10(p) / -4) * (420 - 44 - 30);
+  assert.deepEqual(marks.map(Math.round), [0.2, 0.7, 0.1].map((p) => Math.round(at(p))));
+  assert.equal(svg.querySelector(".risk-line-original title").textContent, "Risk A, original: 20.0% chance of 0 to 99 rides");
+  assert.equal(svg.getAttribute("aria-label"), "How likely each range of counts is for Risk A, from 0 to 299: the table beside it holds the means");
+
+  // An edit that leaves the risk no law still shows where the original's chances were.
+  const lost = { ...countsReply(), count_groups: { ...groups, edited: [[0, 0, 0]] } };
+  Object.assign(lost.risks[0], { eta: { fitted: [-3, LN2], edited: [1000, LN2] }, natural: { ...lost.risks[0].natural, edited: null } });
+  assert.equal(drawn(lost).svg.querySelectorAll(".risk-line-original").length, 3);
+
+  // Twenty groups are too narrow for a chance over each: every second bar carries one.
+  const twenty = Array.from({ length: 20 }, () => 0.05);
+  const narrow = drawn({ ...countsReply(), count_groups: { edges: Array.from({ length: 21 }, (_, i) => 20 * i), fitted: [twenty], edited: null } });
+  assert.deepEqual([narrow.hovers.length, narrow.texts.filter((/** @type {string} */ text) => text === "5.0%").length], [20, 10]);
+  for (const text of ["0", "100", "200", "300", "rides", "How likely each range of counts is"]) assert.ok(texts.includes(text), text);
+
+  // A small average keeps a bar per count, named under it.
+  const few = drawn({ ...countsReply(), count_groups: null });
+  assert.equal(few.hovers[2], `Risk A: ${formatChance(nbPmf(2, Math.exp(-3), 2), "percent")} chance of 2`);
+  for (const text of ["0", "1", "2", "3", "count", "How likely each count is"]) assert.ok(few.texts.includes(text), text);
+  const titles = [countsReply(), tweedieReply()].flatMap((reply) => riskModel(reply, LINE).table.columns.flatMap(({ label, title }) => [label, title]));
+  assert.deepEqual(neutralCopy([...texts, ...hovers, ...few.texts, ...few.hovers, ...titles].join(" ")), []);
 });
 
 test("a negative binomial risk whose parameters cannot be formed is left out, and the others are drawn", (t) => {
@@ -1116,7 +1178,7 @@ test("an additive parameter's step reads as the amount added, its value the serv
 });
 
 // ---------------------------------------------------------------------------------------------
-// A Tweedie: a chance of no claim, and a power no feature moves
+// A Tweedie: a chance of zero, and a power no feature moves
 
 const WALLS = /** @type {const} */ ({ kind: "bounded_logit", lower: 1.05, upper: 1.95 });
 
@@ -1152,16 +1214,16 @@ function tweedieReply(second) {
   ([mean, dispersion, power]) => ({ mean, spread: Math.sqrt(dispersion * mean ** (power - 2)) }));
 }
 
-test("a Tweedie risk reads its chance of no claim, and its CV from mean, dispersion and power", () => {
+test("a Tweedie risk reads its chance of zero, and its CV from mean, dispersion and power", () => {
   const model = riskModel(tweedieReply(), LINE);
   const law = lawOf("tweedie", [LN(100), LN(20), 0], [LOG, LOG, WALLS]);
   const cells = tableCells(model).A;
 
-  // Compound Poisson: the chance of no claim is exp(-mean^(2-p) / (dispersion (2-p))).
+  // Compound Poisson: the chance of zero is exp(-mean^(2-p) / (dispersion (2-p))).
   assert.ok(Math.abs(law.zero - Math.exp(-(100 ** 0.5) / (20 * 0.5))) < 1e-12);
-  assert.deepEqual(model.table.columns.map((column) => column.label).slice(0, 3), ["Mean", "No claim", "Median"]);
+  assert.deepEqual(model.table.columns.map((column) => column.label).slice(0, 3), ["Mean", "Exactly 0", "Median"]);
   assert.equal(cells.Mean, "100");
-  assert.equal(cells["No claim"], `${(100 * law.zero).toFixed(1)}%`);
+  assert.equal(cells["Exactly 0"], `${(100 * law.zero).toFixed(1)}%`);
   // Variance = dispersion x mean^power, so CV = sqrt(20 x 100^-0.5).
   assert.equal(cells.CV, Math.sqrt(20 / 10).toFixed(2));
   // The plots start from the amounts above zero, and so does the line the tab opens with.
@@ -1181,7 +1243,7 @@ test("a Tweedie's walk has no column for its constant power", () => {
   assert.deepEqual(model.end.values.map((value) => value.text), ["€150", "30.0"]);
 });
 
-test("a Tweedie's curve is its density given a claim, so its area is one whatever its chance of a claim", () => {
+test("a Tweedie's curve is its density above zero, so its area is one whatever its chance of zero", () => {
   const axis = /** @type {const} */ ({ scale: "log10", min: -3, max: 5, clipped_below: false });
   for (const eta of [[LN(100), LN(20), 0], [LN(400), LN(60), 0]]) {
     const law = lawOf("tweedie", eta, [LOG, LOG, WALLS]);
@@ -1190,7 +1252,7 @@ test("a Tweedie's curve is its density given a claim, so its area is one whateve
     const area = sampled.density.reduce((sum, d) => sum + d * step, 0);
     assert.ok(law.zero > 0.05 && law.zero < 0.95);
     assert.ok(Math.abs(area - 1) < 2e-3, `area ${area} at chance of zero ${law.zero}`);
-    // The chance plot is not conditional: it starts from the chance of any claim.
+    // The chance plot is not conditional: it starts from the chance of any amount above zero.
     assert.ok(Math.abs(10 ** sampled.chance[0] - (1 - law.zero)) < 1e-3);
   }
 });

@@ -622,6 +622,27 @@ def test_an_off_path_count_family_is_tabulated():
     )
 
 
+def test_high_counts_come_in_groups_under_both_models():
+    """Every risk's chance of each group is its own negative binomial's, fitted and edited."""
+    rng = np.random.default_rng(20270101)
+    X = pd.DataFrame({"age": rng.uniform(20.0, 70.0, 300)})
+    y = rng.negative_binomial(20.0, 20.0 / (20.0 + 150.0 * np.exp(0.01 * (X["age"] - 45.0))))
+    family = NegativeBinomialLS()
+    model = SuperLSS(family, family.mean(s("age", k=6)), family.theta())
+    session = open_case(FitCase(model.fit(X, y, lambdas=1.0), X, y, None, None))
+    risks = [{"age": 30.0}, {"age": 60.0}]
+    assert _risks(session, risks)["count_groups"]["edited"] is None
+    _shift(session, "mean:age", 0.5)
+    payload = _risks(session, risks)
+    groups = json.loads(json.dumps(payload["count_groups"], allow_nan=False))
+    edges = np.array(groups["edges"])
+    for which in ("fitted", "edited"):
+        for risk, chance in zip(payload["risks"], groups[which], strict=True):
+            mean, theta = risk["natural"][which]
+            below = stats.nbinom.cdf(edges - 1.0, theta, theta / (theta + mean))
+            np.testing.assert_allclose(chance, np.diff(below), rtol=1e-6, atol=1e-12)
+
+
 def test_an_atom_family_off_its_fast_path_is_tabulated():
     # The browser's Tweedie maths reads a plain log link on the mean, not a floored one.
     case = scalar_family_case("TweedieLSS", (LowerBoundedLogLink(0.01),))

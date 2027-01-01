@@ -6,6 +6,7 @@
  * number of decades raised the lower end. Every function here is pure.
  */
 
+import { withUnit } from "../format.js";
 import { niceStep, niceTicks } from "./fan.js";
 import { decadeLabel, decadeTicks, powerOfTen } from "./ridges.js";
 
@@ -139,12 +140,12 @@ export function axisLabel(axis, t, unit, step, largest) {
   if (axis.scale === "log10") return decadeLabel(t, unit);
   const size = Math.abs(t);
   if (needsPowers(largest ?? size, step)) {
-    return size === 0 ? `${unit ?? ""}0` : `${t < 0 ? MINUS : ""}${unit ?? ""}${scientific(size, step)}`;
+    return size === 0 ? withUnit("0", unit) : `${t < 0 ? MINUS : ""}${withUnit(scientific(size, step), unit)}`;
   }
   const [divisor, suffix] = compactOf(largest ?? size, step);
   const text = digitsIn(size, divisor, step);
-  if (Number(text) === 0) return `${unit ?? ""}0`;
-  return `${t < 0 ? MINUS : ""}${unit ?? ""}${text}${suffix}`;
+  if (Number(text) === 0) return withUnit("0", unit);
+  return `${t < 0 ? MINUS : ""}${withUnit(`${text}${suffix}`, unit)}`;
 }
 
 /**

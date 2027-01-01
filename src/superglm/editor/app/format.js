@@ -36,6 +36,19 @@ export function fmtCount(value) {
   return COUNT_FORMATTER.format(value);
 }
 
+/** @type {ReadonlySet<string>} the currencies' codes, such as GBP */
+const CURRENCIES = new Set(Intl.supportedValuesOf?.("currency"));
+
+/**
+ * A figure with its unit: a currency's sign or code, or a unit given with a space at its end,
+ * stands before it (£1,200, kr 1,200); any other unit stands after it (1,200 kg).
+ * @param {string} text @param {string | null | undefined} unit
+ */
+export function withUnit(text, unit) {
+  if (!unit) return text;
+  return /(\p{Sc}|\s)$/u.test(unit) || CURRENCIES.has(unit) ? `${unit}${text}` : `${text} ${unit}`;
+}
+
 // `toLocaleString` with options builds a formatter on every call; a check plot names a count in
 // every point's readout, each time it is drawn.
 const COUNT_FORMATTER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });

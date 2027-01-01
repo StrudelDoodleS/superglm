@@ -627,6 +627,12 @@
  * @typedef {{pmf:number[], sf:number[]}} RiskCountTable
  */
 /**
+ * Counts in groups (editor/lss/laws.py `count_groups`): group i holds the counts from edges[i] to
+ * edges[i + 1] - 1. `fitted[r]` is risks[r]'s chance of each group under the opened model, and
+ * `edited[r]` under the edited one; `edited` is null where nothing is edited.
+ * @typedef {{edges:number[], fitted:number[][], edited:number[][]|null}} RiskCountGroups
+ */
+/**
  * What a risk, or the reference risk, is under the fitted and the edited model, besides its
  * predictors: its natural parameters in `parameters` order and its moments, each null where the
  * model's parameters cannot be formed for it.
@@ -670,6 +676,7 @@
  * @property {{fitted:number[], edited:number[]} & RiskDescription} reference
  * @property {RiskRow[]} risks
  * @property {DistributionAxis|null} amount_axis
+ * @property {RiskCountGroups|null} [count_groups] for counts too high for a bar each
  * @property {string|null} accuracy_note what to make of readouts the tables could not hold to
  *   the printed precision
  */

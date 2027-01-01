@@ -1438,8 +1438,8 @@ A SuperLSS session has an **Explain** tab. It reads the model for single risks. 
 family with a distribution function; for a family without one it says so in place of the plots.
 Each row at the top is a risk: a value for every feature, starting at the reference risk, which
 has every number at its training median and every level at its most frequent. Every offset is at
-zero, for a training row drawn at random too, so a model whose offset is log exposure is read at
-one unit of exposure.
+zero, for a training row drawn at random too, so a model whose offset is the log of a duration or
+size is read at one unit.
 
 - **The plus button** adds a risk, a training row drawn at random, up to eight. A risk keeps its
   letter and colour until it is removed.
@@ -1474,15 +1474,17 @@ row, so with more the page scrolls, and the plots keep a height that stays reada
 the plus button and the copy icon are off. A number outside the range of the training rows is
 accepted and its box turns orange: the model has no data there and extrapolates.
 
-A Tweedie model has a chance of no claim. The table gives it for each risk; the upper plot covers
-the amounts above zero as a density given a claim, so every curve has an area of one, and the
-lower plot is the chance for the whole policy, so it starts at the chance of a claim. Its walk covers the mean and the dispersion, because the power is one constant for
-the model.
+A Tweedie model has a chance of exactly zero. The table gives it for each risk; the upper plot
+draws the density among amounts above zero, so every curve has an area of one, and the lower plot
+is the chance for the whole distribution, so it starts at the chance of an amount above zero. Its
+walk covers the mean and the dispersion, because the power is one constant for the model.
 
-A negative binomial model has counts, not amounts: the plot is a bar per number of claims for each
-risk, for one unit of exposure, on a scale that keeps the rare counts in view, and the table reads the mean, the chance of no claim and of one,
-two and three or more, and the overdispersion. For a log-normal, the CV's multipliers in the walk
-act on σ, the standard deviation of the log amount, above its floor. The labels are in
+A negative binomial model has counts, not amounts: the plot is a bar per count for each risk, with
+any offset at zero, on a scale that keeps the rare counts in view, and the table reads the mean,
+the chance of exactly zero and of one, two and three or more, and the overdispersion. Where
+counts run past 12, the bars group them into ranges of equal width, leaving out at most 1 chance
+in 10,000 at each end. For a log-normal, the CV's multipliers in the walk act on σ, the standard
+deviation of the log amount, above its floor. The labels are in
 [What the editor calls each parameter](../how-to/fit-a-distributional-model.md#what-the-editor-calls-each-parameter).
 
 ## A Splice

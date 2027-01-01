@@ -682,6 +682,13 @@ def test_the_band_is_the_envelope_of_binomial_redraws_at_the_fitted_chances(book
     assert result.band_scale == pytest.approx(scale, rel=1e-12, abs=0)
 
 
+def test_the_band_of_few_rows_stays_between_0_and_1(splice):
+    """A share is a chance, so its band ends at 0 and 1 however few rows a step holds."""
+    X, y = _book(n=60, seed=3)
+    steps = sg.chance_above(splice, X, y, redraws=39).steps
+    assert steps["band_lower"].tolist() == [0.0, 0.0, 0.0] and (steps["band_upper"] <= 1.0).all()
+
+
 def test_rows_with_nothing_above_leave_the_band_in_every_step(book, splice):
     X, y = book
     # A value equal to the threshold belongs to the body, so no row is above it.
