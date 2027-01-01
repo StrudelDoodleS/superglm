@@ -1197,14 +1197,14 @@ def _add_selection_local_curvature(
         )
 
 
-def _selected_penalty_rows(gms, groups, active, lambda2, components, penalty, beta):
+def _selected_penalty_rows(gms, groups, active, lambda2, penalty, beta):
     """The active smooth roots and the selection curvature on the fitted coefficients."""
     from functools import cache
 
     from superglm.inference.covariance import declared_penalty_factor
     from superglm.solvers.centered_system import penalty_factor
 
-    smooth = declared_penalty_factor(gms, groups, active, lambda2, components)
+    smooth = declared_penalty_factor(gms, groups, active, lambda2, None)
     if (
         smooth is None
         or type(penalty) not in (Ridge, GroupLasso, GroupElasticNet)
@@ -2379,9 +2379,7 @@ def _fit_pirls_inner(
     # The certificates centre their rows exactly as the Gram did: a dense
     # column about its exact pair (issue #430), so both decide the same rank.
     centre, centre_lo = centered.centre_pair()
-    penalty_rows = _selected_penalty_rows(
-        gms, groups, selected_groups, lambda2, None, penalty, beta
-    )
+    penalty_rows = _selected_penalty_rows(gms, groups, selected_groups, lambda2, penalty, beta)
     data_rows = partial(
         grouped_weighted_factor, selected_dm, W_final, center=centre, center_lo=centre_lo
     )

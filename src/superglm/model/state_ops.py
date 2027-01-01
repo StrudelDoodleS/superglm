@@ -183,9 +183,12 @@ def fitted_quadratic_penalty(
     from superglm.solvers.centered_system import penalty_factor
     from superglm.solvers.pirls import _add_selection_local_curvature
 
+    smoothing = scale_penalties(fitted_lambda2(model), exponent)
+    terms = model._dm.group_matrices, model._groups, active_groups, smoothing
+    components = getattr(model, "_reml_penalties", None)
+    smooth = _active_penalty_matrix(*terms, reml_penalties=components)
     by_name = {group.name: group for group in model._groups}
-    width = sum(group.size for group in active_groups)
-    curvature = np.zeros((width, width))
+    curvature = np.zeros_like(smooth)
     _add_selection_local_curvature(
         curvature=curvature,
         penalty=fitted_penalty(model),
@@ -194,16 +197,13 @@ def fitted_quadratic_penalty(
         active_groups=active_groups,
     )
     curvature = np.ldexp(curvature, exponent)
-    smoothing = scale_penalties(fitted_lambda2(model), exponent)
-    terms = model._dm.group_matrices, model._groups, active_groups, smoothing
-    components = getattr(model, "_reml_penalties", None)
 
     @cache
     def root() -> NDArray:
-        smooth = _active_penalty_root(*terms, reml_penalties=components)
-        return np.vstack((smooth, penalty_factor(curvature)))
+        rows = _active_penalty_root(*terms, reml_penalties=components)
+        return np.vstack((rows, penalty_factor(curvature)))
 
-    return _active_penalty_matrix(*terms, reml_penalties=components) + curvature, root
+    return smooth + curvature, root
 
 
 def _legacy_rank_state(model, solver, W: NDArray):

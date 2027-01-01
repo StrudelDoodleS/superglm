@@ -1790,8 +1790,7 @@ def clone_without_features(
     named = getattr(new_penalty, "features", None)
     if named:
         # Strip dropped terms, interactions and groups; unknown names stay and raise on fit.
-        crossed = {n for n, s in model._interaction_specs.items() if drop & set(s.parent_names)}
-        gone = drop | crossed
+        gone = drop | {n for n, s in model._interaction_specs.items() if drop & set(s.parent_names)}
         gone |= {g.name for g in model._groups or () if g.feature_name in gone}
         new_penalty.features = named - gone
         if not new_penalty.features:
