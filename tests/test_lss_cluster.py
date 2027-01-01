@@ -113,6 +113,33 @@ def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
     np.testing.assert_allclose(its[1], own[1], rtol=1e-8)
 
 
+@pytest.mark.parametrize("law", [sg.GammaLS(), sg.GaussianLS()], ids=["gamma", "gaussian"])
+def test_columns_that_never_change_leave_the_errors_alone(law):
+    """Pin that constant columns with ``cluster=`` leave standard errors as in a fit without them.
+
+    The constant columns themselves get zero standard error; without zeroing rounding-only centred
+    columns in ``StackedRows.gram``, the intercept standard error reaches 1e14 to 1e15 and
+    link-prediction standard errors become rounding noise. Twelve values are tested because the
+    curvature-weighted mean rounds back to the constant for some.
+    """
+    frame, y = _book(rows=20)
+    y, first = (np.exp(y) if isinstance(law, sg.GammaLS) else y), law.parameters[0].name
+    values = [3.0, 0.1, 2024.0, 1e-5, 7.3, -0.37, 1e6, 0.3, 11.7, 1.1, 5.6, 123.4]
+    frame = frame.assign(**{f"still{i}": value for i, value in enumerate(values)})
+    still = [sg.term(f"still{i}", sg.Numeric()) for i in range(len(values))]
+    with_them, without = (
+        sg.SuperLSS(law, **{first: [sg.term("row", sg.Numeric()), *more]}, cluster="label").fit(
+            frame, y
+        )
+        for more in (still, [])
+    )
+    found, wanted = (np.sqrt(np.diag(m.covariance_)) for m in (with_them, without))
+    np.testing.assert_allclose(found[[0, 1, -1]], wanted, rtol=1e-6)
+    assert not np.any(found[2:-1])
+    shown, right = (m.predict_link(frame, se_fit=True)[1][first] for m in (with_them, without))
+    np.testing.assert_allclose(shown, right, rtol=1e-6)
+
+
 def test_offsets_and_the_unit_of_the_response_move_with_the_fit():
     """Pin invariance to a mean offset and equivariance under rescaling the response by 1e6."""
     frame, y, model, _ = _fitted()

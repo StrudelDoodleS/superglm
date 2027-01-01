@@ -224,6 +224,12 @@ class StackedRows(DesignMatrix):
         found += found[:, at] @ less
         if np.any(np.diag(whole) > _CENTRED_AFTER * np.diag(found)):
             found = sum((rows.T @ rows for rows in self.pieces()), np.zeros_like(whole))
+        # A constant column's curvature-weighted mean can differ from its value by rounding,
+        # leaving a centred norm within ``self.n * eps`` of the uncentred one. Left non-zero on an
+        # unpenalised column, ``_inverse`` scales it to unit diagonal, multiplying the intercept
+        # standard error by roughly ``1 / eps`` and leaving prediction standard errors as noise.
+        still = np.diag(found) <= (self.n * np.finfo(np.float64).eps) ** 2 * np.diag(whole)
+        found[still], found[:, still] = 0.0, 0.0
         return 0.5 * (found + found.T)
 
     def toarray(self) -> NDArray[np.float64]:
