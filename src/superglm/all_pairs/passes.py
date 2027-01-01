@@ -62,7 +62,7 @@ class Threads:
     def dense(self, size: int) -> Iterator[None]:
         """Let BLAS use the threads for matrices of ``size`` rows, where that is quicker.
 
-        Only inside :meth:`pool`, and while no other fit in the process needs BLAS on one thread.
+        NEON: only inside :meth:`pool`, and while no other fit in the process needs BLAS on one thread.
         """
         if self.count == 1 or size < DENSE_SIZE:
             yield
@@ -263,7 +263,7 @@ def _read_in_rounds(layout: Layout, margins, tables: dict, out, blocks: RowBlock
 
 
 def row_pieces(rows: int) -> list[slice]:
-    """The rows cut into pieces of :data:`PIECE`."""
+    """NEON: the rows cut into pieces of :data:`PIECE`."""
     return [slice(start, min(start + PIECE, rows)) for start in range(0, rows, PIECE)]
 
 

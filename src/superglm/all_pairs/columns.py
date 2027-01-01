@@ -20,8 +20,8 @@ class PairColumns:
 
     A code of -1 is a level not seen when the columns were coded: the row adds nothing to that
     column's pairs. ``shares`` and ``commonest`` are indexed by level, column after column
-    from ``offsets``; ``scale`` is upper triangular, and 0 leaves a pair out. ``counted`` flags the
-    rows of positive weight.
+    from ``offsets``; ``scale`` is upper triangular, and 0 leaves a pair out. NEON: ``counted``
+    flags the rows of positive weight.
     """
 
     codes: NDArray[np.int32]

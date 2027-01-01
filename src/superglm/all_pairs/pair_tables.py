@@ -74,7 +74,7 @@ def fill_tables(
     rows, partner_start, partner_count, partners, column, lead, run_start, runs, bundle, base,
     tables, work,
 ):  # fmt: skip
-    """Sum the row blocks into the tables of one bundle's levels with the later columns' paired with them.
+    """NEON: sum the row blocks into the tables of one bundle's levels with those of their later pairs.
 
     ``base`` is the table block that ``tables[0]`` stands for. ``work`` has a block for each
     level and then for each joint key, as ``partners`` names them.
@@ -111,7 +111,7 @@ def fill_tables(
 
 @njit(cache=True, nogil=True)
 def _levels_in(levels, place, end, low, high):
-    """Where the levels from ``low`` up to ``high`` stand in the ascending ``levels[place:end]``."""
+    """NEON: where the levels from ``low`` up to ``high`` stand in the ascending ``levels[place:end]``."""
     while place < end and levels[place] < low:
         place += 1
     last = place
@@ -258,7 +258,7 @@ def _split_values(
 ):  # fmt: skip
     """Values of a pair's coefficients ``pair``, split into constant, margins and table entries.
 
-    Level ``k`` of column ``c`` stands at ``lead[l] - base + k`` in the table row of level ``l``.
+    NEON: level ``k`` of column ``c`` stands at ``lead[l] - base + k`` in the table row of level ``l``.
     """
     low, rows, cells = first[c], first[a + 1] - first[a], first[c + 1] - first[c]
     wide, work = cells + 1, np.empty((1, BLOCK))

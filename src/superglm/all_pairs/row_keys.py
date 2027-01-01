@@ -85,7 +85,7 @@ class RowKeys:
 def row_keys(codes, table: LevelTable, counted=slice(None)) -> RowKeys:
     """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles.
 
-    The rows ``counted`` alone decide which combinations of levels become keys.
+    NEON: the rows ``counted`` alone decide which combinations of levels become keys.
     """
     joint = np.empty((len(codes), len(table.bundles) - 1), np.int32, order="F")
     held = [_joint_codes(codes, table, b, joint[:, b], counted) for b in range(joint.shape[1])]

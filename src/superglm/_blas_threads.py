@@ -40,8 +40,8 @@ _narrow_kernels = 0
 # policy, so the registration records the limit it was made at and is
 # re-made when the wanted limit changes.
 _pooled_sections = 0
-# The thread that opened each of them, and the dense kernels in progress that asked for more than
-# one thread (``dense_blas_threads``): the thread that asked, its own fits' scopes and the count.
+# NEON: the thread that opened each of them, and the dense kernels in progress that asked for more
+# than one thread (``dense_blas_threads``): the thread that asked, its own fits' scopes and the count.
 _section_threads: list[int] = []
 _dense_kernels: list[tuple[int, int, int]] = []
 _registration = None
@@ -92,10 +92,10 @@ def _settle(limit: int, *, narrow: bool = False) -> None:
     narrow kernel runs.  The registration is made only on the transition into the
     cap, when the pools are at the process's own state, and undone on the transition
     out.  A narrow kernel or a pooled section wants one thread; otherwise a fit
-    wants ``limit``.  A dense kernel has the threads it asked for while nothing but its
-    own thread's pooled section and fits wants a cap.  Under an explicit integer policy a pooled section can want a
+    wants ``limit``.  Under an explicit integer policy a pooled section can want a
     different limit from the one registered; the registration is then undone and
-    made again at the wanted limit.
+    made again at the wanted limit.  NEON: a dense kernel has the threads it asked
+    for while only its own thread's pooled section and fits want a cap.
     """
     global _registration, _registration_limit
     alone = [
@@ -246,7 +246,7 @@ def pooled_blas_threads():
     when the last overlapping section exits (``_settle``).
     """
     global _pooled_sections
-    opener = threading.get_ident()  # a generator's section can be closed by another thread
+    opener = threading.get_ident()  # NEON: a generator's section can be closed by another thread
     with _scope_lock:
         _pooled_sections += 1
         _section_threads.append(opener)

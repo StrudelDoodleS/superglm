@@ -183,7 +183,7 @@ class ProjectedProfile:
 
         What they take lies between its value in the stored space and the whole. The probes' mean
         counts by its precision against that range, so noise larger than the range leaves the
-        space's value, and a term with no range left is not corrected.
+        space's value. NEON: a term with no range left is not corrected.
         """
         least, turned = np.empty(len(edf) - 1), self.small.solved @ self.vectors
         for j, (at, part) in enumerate(self.fixed.parts):

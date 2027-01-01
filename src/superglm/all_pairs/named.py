@@ -5,7 +5,7 @@
 penalties' ranks and the unpenalised directions. ``Smoothing.at`` factors ``A = X'WX + S`` for one
 set of smoothing values.
 
-Method: two penalties on the same columns are diagonalised together once (Newcomb 1961, *Quart.
+Method: NEON: two penalties on the same columns are diagonalised together once (Newcomb 1961, *Quart.
 Appl. Math.* 19, 144-146), so that ``S`` is a sum of two diagonal matrices at every pair of
 smoothing values, however far apart. Three or more have no such basis and are factored each time.
 
@@ -39,6 +39,9 @@ class NamedDesign(Protocol):
     """NEON: the named terms' design matrix ``X``, reached only through three products.
 
     Facts: ``designs`` has one for columns' level effects, one for dense columns and a stack of them.
+    NEON: the solver sees the columns through ``X'WX`` only, whose rounding hides what two unpenalised
+    columns differ by when it is less than about 1e-7 of their size. Decide their rank on the rows
+    first, and leave out what depends on the others.
     """
 
     size: int
@@ -178,8 +181,8 @@ class _Group:
         self.null, inside = vectors[:, : width - self.rank], vectors[:, width - self.rank :]
         self._shares = None
         if len(members) == 2:
-            # In the coordinates ``turn`` the balanced sum is the identity, of which the first penalty
-            # holds a share in each direction. The ranks say how many shares are exactly 0 and 1.
+            # NEON: in the coordinates ``turn`` the balanced sum is the identity, of which the first
+            # penalty holds a share in each direction. The ranks say how many shares are exactly 0 and 1.
             turn = inside / np.sqrt(values[width - self.rank :])
             share = np.clip(np.linalg.eigvalsh(turn.T @ blocks[0] @ turn / sizes[0]), 0.0, 1.0)
             first, second = (penalty.rank for _, penalty in members)
@@ -252,8 +255,12 @@ class Smoothing:
         """The least-squares coefficients on the unpenalised columns, from ``X'Wy``."""
         return self._free @ (self._free.T @ right)
 
+    @property
+    def lowest(self) -> NDArray:
+        return self.unit / SMOOTHING_RANGE
+
     def clip(self, lambdas: NDArray) -> NDArray:
-        return np.clip(lambdas, self.unit / SMOOTHING_RANGE, self.unit * SMOOTHING_RANGE)
+        return np.clip(lambdas, self.lowest, self.unit * SMOOTHING_RANGE)
 
     def matrix(self, lambdas: NDArray) -> NDArray:
         """``A = X'WX + S``."""

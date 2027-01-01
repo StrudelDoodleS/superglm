@@ -37,7 +37,7 @@ _CURVATURE_FLOOR, _LONGEST = 0.1, 4.0
 #: took up to 3 factorisations more.
 _FAR, _SMALL_GAIN = 0.01, 0.1
 _LEARNT = 0.01  # a log parameter that moved by less says nothing of its curvature
-#: A penalty whose energy over the scale is less than this share of its effective coefficients has
+#: NEON: a penalty whose energy over the scale is less than this share of its effective coefficients has
 #: effects of next to nothing. Its likelihood rises all the way to infinity, though no step there
 #: moves a fitted value, so it goes there at once. On eight tables with a smoothing value a column
 #: this took the 83 factorisations of a share of zero; 0.001 took 86 and 0.1 took 90.
@@ -114,7 +114,7 @@ def _step(data: Data, point: Point, stiffer: NDArray) -> NDArray:
 
 
 def _without_effect(point: Point) -> NDArray:
-    """Which named penalties hold effective coefficients but next to no effect."""
+    """NEON: which named penalties hold effective coefficients but next to no effect."""
     return point.energy[:-1] < _NO_EFFECT * point.scale * point.edf[:-1]
 
 

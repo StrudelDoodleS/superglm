@@ -1,4 +1,4 @@
-"""Working numbers of the uncommon levels, and where each pair of them sits in the pair tables.
+"""NEON: working numbers of the uncommon levels, and where each pair of them sits in the pair tables.
 
 :func:`level_table` builds the :class:`LevelTable` that the lists of keys (``row_keys``) and the
 passes over the tables (``pair_tables``) go by. Pairs left out take no room in the tables.
@@ -19,7 +19,7 @@ class LevelTable:
     """Working numbers of the uncommon levels, and where a pair of them sits in the tables.
 
     Columns are in working order, bundle by bundle. ``numbers[c]`` maps a code plus one to its
-    working number, -1 for the commonest level. Level ``l`` of column ``c`` has one table row, over
+    working number, -1 for the commonest level. NEON: level ``l`` of column ``c`` has one table row, over
     the levels of the later columns it is paired with: ``(l, k)``, ``k`` a level of column ``d``, is
     block ``lead[l] + shift[c, d] + k``, and column ``c``'s rows are blocks ``cells[c]`` to
     ``cells[c + 1]``; bundle ``b``'s start at ``tables[b]``. ``runs`` lists ``(first level, last
@@ -35,7 +35,7 @@ class LevelTable:
     first: NDArray[np.int64]
     unseen: NDArray[np.int64]
     share: NDArray[np.float64]
-    column: NDArray[np.int64]  # of each level
+    column: NDArray[np.int64]  # NEON: of each level
     lead: NDArray[np.int64]
     shift: NDArray[np.int64]
     run_start: NDArray[np.int64]
@@ -54,12 +54,12 @@ def level_table(columns: PairColumns, bundles: list[list[int]], unseen) -> Level
     first = np.concatenate(([0], np.cumsum(sizes)))
     column = np.repeat(np.arange(len(order)), sizes)
     kept = np.triu((columns.scale + columns.scale.T)[np.ix_(order, order)] > 0.0, 1)
-    widths = kept @ sizes  # of each column's table rows
+    widths = kept @ sizes  # NEON: of each column's table rows
     shift = np.cumsum(kept * sizes, axis=1) - kept * sizes - first[:-1]
     cells = np.concatenate(([0], np.cumsum(sizes * widths)))
     within = np.arange(first[-1]) - first[column]
     largest = (kept * np.outer(sizes + 1, sizes + 1)).max(axis=1, initial=0)
-    # A run opens at a column that is kept after one that is not, and closes before the next such.
+    # NEON: a run opens at a column kept after one that is not, and closes before the next that is not.
     step = np.diff(np.pad(kept.astype(np.int64), ((0, 0), (1, 1))), axis=1)
     (owner, opens), closes = np.nonzero(step > 0), np.nonzero(step < 0)[1]
     share, numbers = np.zeros(first[-1] + len(order)), []

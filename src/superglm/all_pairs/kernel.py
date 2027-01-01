@@ -49,7 +49,7 @@ class PairKernel:
         self.visited = len(self._layout.keys.partners)
 
     def work(self, counted: NDArray) -> tuple[int, int]:
-        """``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
+        """NEON: ``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
         if counted.all():
             return self.entries, self.visited
         entries = _pairs_of_uncommon_levels(self.columns, self.columns.codes[counted])
