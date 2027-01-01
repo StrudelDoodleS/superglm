@@ -4,11 +4,15 @@ The counts are those of 1 January 2027 on these made-up tables, with one call or
 the rounding of other BLAS builds. A change that raises one has made every whole fit dearer.
 """
 
+import runpy
+import sys
+
 import numpy as np
 import pytest
+from benchmarks import all_pairs_cost
 from benchmarks.all_pairs_cost import made_up_response, made_up_table
 
-from superglm.all_pairs import climb, designs, krylov, named, reml
+from superglm.all_pairs import climb, named, passes, reml
 from superglm.all_pairs.columns import pair_columns
 from superglm.all_pairs.designs import DenseColumns, LevelEffects, StackedDesign
 from superglm.all_pairs.kernel import PairKernel
@@ -27,6 +31,12 @@ def factorisations(monkeypatch):
 
     monkeypatch.setattr(named, "lower_factor", counted)
     return sizes
+
+
+def test_the_benchmark_loads_where_there_is_no_resource_module(monkeypatch):
+    """Windows has none, and this file reads the benchmark's made-up table."""
+    monkeypatch.setitem(sys.modules, "resource", None)
+    assert callable(runpy.run_path(all_pairs_cost.__file__)["made_up_table"])
 
 
 def level_ridges(levels, each):
@@ -77,8 +87,7 @@ def test_work_counts(factorisations, solved, rows, columns, each, calls, factors
 
 def test_a_whole_fit_has_the_same_bits_on_several_threads(monkeypatch):
     """Every pass over the rows is cut into the same pieces, however many threads share them."""
-    monkeypatch.setattr(krylov, "_PIECE", 700)
-    monkeypatch.setattr(designs, "PIECE", 300)
+    monkeypatch.setattr(passes, "PIECE", 300)
     codes, levels = made_up_table(4000, columns=20)
     response, coded = made_up_response(codes, levels), pair_columns(codes, levels)
     fits = []

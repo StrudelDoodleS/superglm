@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.climb import MOST_STEPS, Climb
 from superglm.all_pairs.krylov import SPACE_FLOOR, PairSpace
 from superglm.all_pairs.profile import Point
@@ -32,8 +33,6 @@ _LEFT_OUT = 1.0
 #: the same kernel calls and shrinkage. 0.1 saved 25% and moved the shrinkage by 0.1%, and 1 saved 40%
 #: and moved it by up to 2%.
 _MET = 0.01
-#: Vectors the kernel takes at a time: fewer cost it as much (``kernel.PairKernel``).
-_AT_A_TIME = 16
 #: Blocks of the space held before it is compressed to half: 3 kB a row with 15 probes. The tables
 #: above took 3 to 8 blocks, wide ones of 100,000 rows 15; pairs that explain nearly everything more.
 _BLOCKS = 24
@@ -229,7 +228,7 @@ class _Search:
         clear = int(np.sum(values > max(SPACE_FLOOR * values[-1], _MET)))
         clear = clear if check else max(clear, 1)
         needed = 2 * first + max(int(np.sum(values > _LEFT_OUT)), 1)
-        room = _AT_A_TIME * -(-needed // _AT_A_TIME) - 2 * first
+        room = BLOCK * -(-needed // BLOCK) - 2 * first  # a part-full block costs the kernel as much
         kept = slice(len(values) - min(room, clear), None)
         block = scale @ (vectors[:, kept] / np.sqrt(values[kept]))
         core = None

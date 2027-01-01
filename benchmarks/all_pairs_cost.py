@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import resource
 import time
 
 import numpy as np
@@ -191,6 +190,8 @@ def whole_fit(rows: int, columns: int, threads: int, ridges: str, effects: int, 
 
 
 def main() -> None:
+    import resource  # Unix only, and the tests read this module's table on every platform
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--part", choices=["kernel", "fit"], default="kernel")
     parser.add_argument("--rows", type=int, default=100_000)

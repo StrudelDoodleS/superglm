@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from superglm.all_pairs import designs
+from superglm.all_pairs import passes
 from superglm.all_pairs.columns import pair_columns
 from superglm.all_pairs.designs import DenseColumns, LevelEffects, StackedDesign
 
@@ -60,7 +60,7 @@ def test_level_effects_match_indicators(chosen, unseen, threads):
 @pytest.mark.parametrize("piece", [61, 100_000])
 def test_stacked_blocks_match_their_explicit_columns(monkeypatch, piece):
     """A dense block wider than the 16 columns expanded at a time, own effects, and a second set."""
-    monkeypatch.setattr(designs, "PIECE", piece)  # the rows in one piece, and in twelve
+    monkeypatch.setattr(passes, "PIECE", piece)  # the rows in one piece, and in twelve
     columns = coded_columns()
     dense = np.random.default_rng(1).normal(size=(700, 19))
     parts = [
@@ -73,7 +73,7 @@ def test_stacked_blocks_match_their_explicit_columns(monkeypatch, piece):
 
 
 def test_level_effects_have_the_same_bits_for_any_number_of_threads(monkeypatch):
-    monkeypatch.setattr(designs, "PIECE", 50)
+    monkeypatch.setattr(passes, "PIECE", 50)
     columns = coded_columns()
     rng = np.random.default_rng(0)
     weights, values = rng.gamma(2.0, size=700), rng.normal(size=(700, 20))

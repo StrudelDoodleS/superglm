@@ -6,7 +6,7 @@ side. Each is a ``named.NamedDesign`` over the same rows.
 
 Method: a row lists its uncommon levels only (``level_lists``). A column's commonest level is what
 its other levels leave of the row's own total, so it costs nothing a row. Sums over rows are
-formed a piece of :data:`PIECE` rows at a time and added in order, so they do not depend on the
+formed a piece of ``passes.PIECE`` rows at a time and added in order, so they do not depend on the
 number of threads.
 """
 
@@ -21,17 +21,13 @@ from superglm.all_pairs import level_lists
 from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.columns import PairColumns
 from superglm.all_pairs.named import NamedDesign
-from superglm.all_pairs.passes import Threads, aligned_blocks
-
-#: Rows in one thread's piece of a sum. The rounding of a sum follows it, so it is not a setting.
-PIECE = 1 << 13
+from superglm.all_pairs.passes import Threads, aligned_blocks, row_pieces
 
 
 def _by_pieces(threads: Threads, job: Callable[[slice], object], rows: int) -> list:
     """``job`` for each piece of the rows, in order."""
-    pieces = [slice(start, min(start + PIECE, rows)) for start in range(0, rows, PIECE)]
     with threads.pool():
-        return threads.each(job, pieces)
+        return threads.each(job, row_pieces(rows))
 
 
 class LevelEffects:

@@ -23,15 +23,13 @@ from numpy.typing import NDArray
 
 from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.named import NamedDesign
-from superglm.all_pairs.passes import Threads, aligned_blocks
+from superglm.all_pairs.passes import Threads, aligned_blocks, row_pieces
 
 #: Rows taken at a time, so that a chunk stays in a core's own cache: 512 to 4,096 rows took the same.
 #: A residual is formed in single precision, 30 ms against 49 with 100,000 rows and 168 vectors. The
 #: small matrices are not: theirs would take 15 ms and not 39, but errors of 5e-8 moved the shrinkage
 #: by 2e-6 when the rows were shuffled, and lost "no pairs" where it is right.
 _CHUNK = 2048
-#: Rows in one thread's piece of a pass. The rounding of a sum follows it, so it is not a setting.
-_PIECE = 8192
 #: Directions of the space whose scaled eigenvalue is a smaller share of the largest are left out of
 #: the projected fit: single-precision images carry a rounding of 2**-24, about 6e-8.
 SPACE_FLOOR = 1e-7
@@ -94,9 +92,7 @@ class PairSpace:
         def piece(rows):
             return _summed(job(at) for at in _chunks(rows))
 
-        rows = len(self.root)
-        pieces = [slice(i, min(i + _PIECE, rows)) for i in range(0, rows, _PIECE)]
-        return _summed(self._threads.each(piece, pieces))
+        return _summed(self._threads.each(piece, row_pieces(len(self.root))))
 
     def product(self, rows: NDArray) -> NDArray:
         """``Z Z' rows``, counted."""

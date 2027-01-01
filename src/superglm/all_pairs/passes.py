@@ -28,6 +28,8 @@ from superglm.all_pairs.row_keys import LevelTable, RowKeys
 # 127 with a quarter and an eighth of the values, and about the same with fewer tables.
 TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 18
 _LINE = 64  # bytes in a cache line
+#: Rows in one thread's piece of a pass. The rounding of a sum follows it, so it is not a setting.
+PIECE = 1 << 13
 #: Rows of a matrix from which BLAS may use the threads. On 8 of them a factor and its triangular
 #: inverse took 153 ms against 320 on one at 3,000 rows. At 1,200 they took 17 against 30 on their own,
 #: but far longer than one thread beside other work, whose cores the waiting threads of BLAS take.
@@ -251,6 +253,11 @@ def _read_in_rounds(layout: Layout, margins, tables: dict, out, blocks: RowBlock
             threads.each(write, pieces[start:stop])
             lists = keys.rows, keys.row_start, first, last, blocks.visit
             threads.each(partial(pair_tables.add_values, out, values, *lists), range(threads.count))
+
+
+def row_pieces(rows: int) -> list[slice]:
+    """The rows cut into pieces of :data:`PIECE`."""
+    return [slice(start, min(start + PIECE, rows)) for start in range(0, rows, PIECE)]
 
 
 def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:

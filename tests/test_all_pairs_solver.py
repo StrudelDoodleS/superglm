@@ -15,7 +15,7 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
-from superglm.all_pairs import direct, iterative, krylov
+from superglm.all_pairs import direct, iterative, krylov, passes
 from superglm.all_pairs.reml import Penalty, fit_pairs
 
 
@@ -819,8 +819,8 @@ def test_chunks_of_rows_and_named_columns_change_nothing(monkeypatch, route):
     kernel = ExplicitKernel(data.codes, weights=data.weights)
     whole = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
     monkeypatch.setattr(krylov, "_CHUNK", 61)
-    monkeypatch.setattr(krylov, "_PIECE", 250)
-    monkeypatch.setattr(direct, "_NAMED_BLOCK", 3)
+    monkeypatch.setattr(passes, "PIECE", 250)
+    monkeypatch.setattr(direct, "BLOCK", 3)
     parts = fit_pairs(ExplicitNamed(data.X), data.penalties, kernel, data.y, **settings)
     assert parts.products == whole.products
     assert parts.shrinkage == pytest.approx(whole.shrinkage, rel=1e-6)

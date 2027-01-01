@@ -22,10 +22,9 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 from scipy.linalg import cho_solve, eigh
 
+from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.named import NamedDesign, Smoothing, against, lower_factor
 from superglm.all_pairs.profile import Point
-
-_NAMED_BLOCK = 16  # named columns expanded to rows at a time
 
 # Predicted seconds on one core, set on whole fits of made-up tables on 31 December 2026 and 1
 # January 2027 (a busy server, so good to about a third). Exact against iterative, by rows and pair
@@ -194,10 +193,10 @@ class DirectPairs:
         del gram
         cross = np.empty((contrasts.size, named.size))
         nothing = np.empty((0, 0))
-        for start in range(0, named.size, _NAMED_BLOCK):
-            block = np.eye(named.size)[:, start : start + _NAMED_BLOCK]
+        for start in range(0, named.size, BLOCK):
+            block = np.eye(named.size)[:, start : start + BLOCK]
             raw = contrasts.add_rows(weights, named.multiply(block), nothing)
-            cross[:, start : start + _NAMED_BLOCK] = contrasts.contrast(raw)
+            cross[:, start : start + BLOCK] = contrasts.contrast(raw)
         values, self.vectors = eigh(outer, overwrite_a=True, check_finite=False, driver="evd")
         self.values = np.maximum(values, 0.0)
         self.named = cross.T @ self.vectors  # X'WZ
