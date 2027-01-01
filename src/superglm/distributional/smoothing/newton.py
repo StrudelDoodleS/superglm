@@ -543,30 +543,9 @@ class _TrialFitter:
         reuse_source: DenseSolverResult,
     ) -> tuple[DenseSolverResult, float | None]:
         """Fit at ``lambdas``; the objective is ``None`` unless the fit is stationary."""
-        if self.face is None:
-            try:
-                result = _fit_fixed_state(
-                    self.family,
-                    self.layout,
-                    self.y,
-                    self.likelihood_plan,
-                    lambdas=lambdas,
-                    face=None,
-                    initial=initial,
-                    config=self.config,
-                    chunk_size=self.chunk_size,
-                    phase_recorder=self.phase_recorder,
-                    _reuse_session=self.reuse_session,
-                    _reuse_source=reuse_source,
-                )
-            except CurvaturePolicyError:
-                # NEON: A step this long ends where no curvature can be read: the accepted fit
-                # stands, with no work of its own, and the caller tries a shorter step.
-                curvature = replace(reuse_source.terminal_curvature, fallback_count=0)
-                idle = {"iterations": 0, "history": (), "backtracking_steps": 0}
-                return replace(reuse_source, terminal_curvature=curvature, **idle), None
-        else:
-            result = _fit_endpoint_authority_stationary(
+        fit_once = _fit_fixed_state if self.face is None else _fit_endpoint_authority_stationary
+        try:
+            result = fit_once(
                 self.family,
                 self.layout,
                 self.y,
@@ -580,6 +559,12 @@ class _TrialFitter:
                 _reuse_session=self.reuse_session,
                 _reuse_source=reuse_source,
             )
+        except CurvaturePolicyError:
+            # NEON: A step this long ends where no curvature can be read: the accepted fit
+            # stands, with no work of its own, and the caller tries a shorter step.
+            curvature = replace(reuse_source.terminal_curvature, fallback_count=0)
+            idle = {"iterations": 0, "history": (), "backtracking_steps": 0}
+            return replace(reuse_source, terminal_curvature=curvature, **idle), None
         stationary = result.converged and (
             self.face is None or _assessment_is_numerically_stationary(result, self.tolerance)
         )
