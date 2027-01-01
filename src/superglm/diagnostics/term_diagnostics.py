@@ -272,7 +272,7 @@ def term_drop_diagnostics(
 
 
 def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
-    """NEON: Return the ``drop1()`` table with the changes of AIC and BIC."""
+    """Return the ``drop1()`` table with ``delta_aic`` and ``delta_bic`` columns."""
     from superglm.diagnostics.separation import disclosure_scope
     from superglm.inference._term_model_ops import drop1
 

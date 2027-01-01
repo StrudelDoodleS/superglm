@@ -669,9 +669,12 @@ def test_the_fit_rows_carry_the_attenuation_note_and_held_out_rows_do_not(poisso
 
 
 def test_the_fits_own_rows_read_without_its_weights_say_so(poisson_fit):
-    """NEON: Without the weights of the fit, its own rows give the slope the error of rows of weight 1."""
+    """Pin that ``offset_check()`` warns when training rows omit the fitted ``sample_weight``.
+
+    Without the warning, the free-slope check silently computes standard errors for unit weights.
+    """
     glm, X, y, o, w = poisson_fit
-    with pytest.warns(UserWarning, match="read without the sample_weight it was fitted with"):
+    with pytest.warns(UserWarning, match="evaluated without the sample_weight it was fitted with"):
         glm.offset_check(X, y, offset=o)
 
 

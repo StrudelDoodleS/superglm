@@ -26,11 +26,11 @@ def warn_caller(message: str | Warning, category: type[Warning] = UserWarning) -
 
 
 def warn_left_out(names: str) -> None:
-    """NEON: Warn that the rows of the fit are read without ``names``, what it was fitted with."""
-    # NEON: wording of the message; score_test_zi() and dispersion_test() take no weights.
+    """Warn that the fit's rows are evaluated without ``names`` from the fit."""
     warn_caller(
-        f"these are the rows the model was fitted on, read without the {names} it was fitted with, "
-        f"so the numbers are not the fit's; pass {names} where the method takes it"
+        f"These are the rows the model was fitted on, evaluated without the {names} it was "
+        f"fitted with, so the resulting numbers ignore {names} and will not match the fit. "
+        f"Pass {names} where supported by this call."
     )
 
 

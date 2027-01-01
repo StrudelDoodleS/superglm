@@ -716,7 +716,7 @@ class TestDrop1FractionalEdf:
 
 
 def _claims(used, **fit):
-    """NEON: A Poisson model of ``strong`` and ``noise`` and its rows, with what each is fitted with."""
+    """Return a fitted Poisson model of ``strong`` and ``noise``, ``X``, ``y`` and fit vectors."""
     rng = np.random.default_rng(3)
     X = pd.DataFrame({"strong": rng.standard_normal(600), "noise": rng.standard_normal(600)})
     years = rng.uniform(0.1, 1.0, 600)
@@ -731,8 +731,11 @@ def _claims(used, **fit):
 
 @pytest.mark.parametrize("used", [["sample_weight"], ["offset"], ["sample_weight", "offset"]])
 def test_weights_and_offset_left_out_are_those_of_the_fit(used):
-    """NEON: Taken as 1 and 0 they gave every term a p-value of 0 without a word, as the full
-    model's deviance was weighted and the reduced ones' were not."""
+    """Pin that omitted ``sample_weight`` and ``offset`` are reused on the training rows.
+
+    Without reuse, comparing the fitted full deviance against unweighted or unshifted reduced
+    fits gives even a noise term a silent p-value of 0.
+    """
     model, X, y, rows = _claims(used=used)
     assert model.drop1(X, y).set_index("feature")["p_value"]["noise"] > 0.05
     for check in (model.drop1, model.term_drop_diagnostics):
@@ -740,8 +743,11 @@ def test_weights_and_offset_left_out_are_those_of_the_fit(used):
 
 
 def test_a_model_saved_before_fits_recorded_their_rows_is_compared_too():
-    """NEON: Release 0.14 saved no record of the rows' weights and offset, so the full model is fitted
-    again; reading the record without asking stopped with an ``AttributeError``."""
+    """Pin that ``drop1()`` refits the full model when ``_fit_geometry_guard`` is absent.
+
+    Without guarding the lookup on pickles from release 0.14 or earlier, ``drop1()`` raises
+    ``AttributeError``.
+    """
     model, X, y, _ = _claims(used=["sample_weight"])
     table = model.drop1(X, y)
     assert table.set_index("feature")["p_value"]["noise"] > 0.05
@@ -750,8 +756,12 @@ def test_a_model_saved_before_fits_recorded_their_rows_is_compared_too():
 
 
 def test_a_fit_that_released_its_weights_is_compared_without_them():
-    """NEON: The full model is then fitted without them too, and the table says so once. Other rows,
-    weights and columns are in ``test_the_drop_table_compares_fits_of_the_same_data_only``."""
+    """Pin that ``drop1()`` warns once and compares unweighted fits if ``sample_weight`` is gone.
+
+    Without refitting the full model, the weighted full deviance is compared against unweighted
+    reduced fits. Changed rows, ``sample_weight`` and columns are covered by
+    ``test_the_drop_table_compares_fits_of_the_same_data_only``.
+    """
     model, X, y, _ = _claims(used=["sample_weight"], retain_fit_state=False)
     with pytest.warns(UserWarning, match="fitted with sample_weight") as said:
         table = model.drop1(X, y)

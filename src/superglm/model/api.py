@@ -2216,10 +2216,13 @@ class SuperGLM:
     ) -> pd.DataFrame:
         """Drop-one deviance analysis for each feature.
 
-        NEON: Left out, ``sample_weight`` and ``offset`` are the fit's own if ``X`` and ``y`` are
-        its rows, in their order. On other rows, weights or offset than the fit's, the full model is
-        fitted on them too, at the fit's smoothing, so that every comparison is of two fits of the
-        same data.
+        When ``sample_weight`` or ``offset`` is omitted, the fitted values are
+        reused if ``X`` and ``y`` match the training rows in order (regardless
+        of index) and the fit retained them. Otherwise, or whenever ``X``,
+        ``y``, ``sample_weight`` or ``offset`` differs from the fit, the full
+        model is refitted on the supplied data at the fit's smoothing so every
+        test compares two fits on the same data, with a warning if a fitted
+        ``sample_weight`` or ``offset`` could not be reused.
 
         At zero fitted dispersion, a zero deviance change has statistic zero
         and p-value one; a non-zero deviance change is undefined and raises.
@@ -2276,8 +2279,9 @@ class SuperGLM:
         for that level, and under ``"warn"`` it fits with a
         :class:`SeparationWarning`.
 
-        NEON: The refit does not take the fit's ``sample_weight`` or ``offset`` by itself: without
-        them it is unweighted or without an offset, and warns if the rows are the fit's.
+        ``sample_weight`` and ``offset`` are not reused from the original fit:
+        omitting either refits without it and emits a warning if ``X`` and ``y``
+        match the training rows.
         """
         with self._parallel_scope():
             return explain_ops.refit_unpenalised(
@@ -3657,8 +3661,9 @@ class SuperGLM:
         sample_weight : array-like, optional
             Training or refit observation weights.
         offset : array-like, optional
-            Training or refit linear-predictor offset. NEON: For ``mode="refit"`` both are the
-            fit's own if left out (:meth:`drop1`).
+            Training or refit linear-predictor offset. In ``mode="refit"``,
+            omitted ``sample_weight`` and ``offset`` are reused from the fit
+            when ``X`` and ``y`` match the training rows (see :meth:`drop1`).
         mode : {"refit", "holdout"}, default "refit"
             ``"refit"`` calls :meth:`drop1` and appends ``delta_aic`` and
             ``delta_bic`` (how far AIC and BIC change when each term is dropped;
@@ -3671,9 +3676,10 @@ class SuperGLM:
             term's smoothing share leaves with it. On claim amounts that vary
             more than the family allows (noted by :meth:`summary`),
             ``delta_aic`` favours keeping terms that do nothing; use ``p_value``
-            or ``cross_validate`` instead. NEON: On data other than the fit's both
-            compare with the full model fitted on that data, as :meth:`drop1`
-            does. Refuses models with a random effect or a
+            or ``cross_validate`` instead. When ``X``, ``y``, ``sample_weight``
+            or ``offset`` differs from the fit, both columns compare against the
+            full model refitted on the supplied data, as :meth:`drop1` does.
+            Refuses models with a random effect or a
             curve per level (:class:`NotImplementedError`). After a hand edit
             both columns are populated, except that ``delta_aic`` is ``NaN``
             for models edited in an earlier release.

@@ -532,22 +532,25 @@ class TestTermImportanceUnits:
 @pytest.mark.parametrize("held", [True, False])
 @pytest.mark.parametrize("left_out", ["sample_weight", "offset"])
 def test_the_fits_own_rows_read_without_its_weights_or_offset_say_so(mixed_data, left_out, held):
-    """NEON: Without the exposure of the fit, its own rows read as rows of exposure 1: a negative share of
-    deviance explained and a zero-inflation p-value of 0.002 for 0.88, without a word."""
+    """Pin that evaluating training rows without fitted ``sample_weight`` or ``offset`` warns.
+
+    Without the warning, training rows are silently scored at unit weight or zero offset,
+    distorting deviance explained and goodness-of-fit p-values.
+    """
     X, y, _ = mixed_data
     given = {left_out: np.random.default_rng(0).uniform(0.2, 1.0, len(y))}
     terms = {"strong": Spline(n_knots=5)}
     model = SuperGLM(
         family="poisson", selection_penalty=0.0, features=terms, retain_fit_state=held
     ).fit(X, y, **given)
-    said = f"read without the {left_out} it was fitted with"
+    said = f"evaluated without the {left_out} it was fitted with"
     reads = [model.metrics, partial(model.diagnostics_data, "qq"), model.discretization_impact]
     tests = [partial(test, model) for test in (score_test_zi, dispersion_test)]
     for read in [*reads, model.refit_unpenalised, *tests, partial(vuong_test, model, model)]:
         with pytest.warns(UserWarning, match=said):
             read(X, y)
     with warnings.catch_warnings():
-        warnings.filterwarnings("error", message=".*read without the")
+        warnings.filterwarnings("error", message=".*evaluated without the")
         for read in reads:
             read(X, y, **given)
             read(X[:500], y[:500])  # Other rows may well have neither.

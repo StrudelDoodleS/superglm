@@ -69,7 +69,10 @@ def _frame_digest_matches(
 def _matches_frame(
     guard, X: EagerFrame | FrameLike, *, include_index: bool, own_frame: bool
 ) -> bool:
-    """NEON: Return whether ``X`` holds the columns whose digest ``guard`` recorded."""
+    """Return whether ``X`` matches the frame backend and column digest stored in ``guard``.
+
+    Returns ``False`` if ``X`` cannot be inspected or its legacy digest cannot be verified.
+    """
     try:
         frame = as_eager_frame(X)
         return bool(
@@ -214,7 +217,7 @@ class FitGeometryGuard:
             return False
 
     def matches_rows(self, X, y, *, own_frame: bool = False) -> bool:
-        """NEON: Return whether ``X`` and ``y`` are the fitted rows in their order, whatever their index."""
+        """Return whether ``X`` and ``y`` match the fitted rows in order, ignoring the index."""
         try:
             same = _numeric_vector_digest(y) == (self.n_rows, self.y_digest)
         except (TypeError, ValueError, OverflowError):

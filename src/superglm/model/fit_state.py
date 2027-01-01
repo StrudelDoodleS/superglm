@@ -81,9 +81,9 @@ def without_rows(model) -> tuple[str, str]:
 
 
 def _left_out(model, sample_weight, offset) -> dict[str, Any]:
-    """NEON: Return what the fit was given and this call is not, by name.
+    """Return fitted ``sample_weight`` and ``offset`` entries omitted by the caller, by name.
 
-    Each comes with the fit's own values, None once the fit has released them.
+    Values are the fit's stored arrays, or ``None`` if the fit released them.
     """
     own = {"sample_weight": given_weights(model), "offset": getattr(model, "_fit_offset", None)}
     weights, shift = own.values()
@@ -96,13 +96,14 @@ def _left_out(model, sample_weight, offset) -> dict[str, Any]:
 
 
 def _are_its_rows(model, X, y) -> bool:
-    """NEON: Return whether ``X`` and ``y`` are the rows that ``model`` was fitted on, in their order.
+    """Return whether ``X`` and ``y`` match ``model``'s training rows in order.
 
-    Once the editor has scored it on other rows, those are its rows.
+    After an editor revision scores the model on different rows, those rows are matched
+    instead. Returns ``True`` if neither row guard is present on ``model``.
     """
     fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
     at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
-    if held is None:  # NEON: A model saved by an early release may record no rows at all.
+    if held is None:  # Released state, update(), or early save without _fit_data_guard.
         return fitted is None or fitted.matches_rows(X, y, **at)
     if not _same_numeric_vector(y, held.y_snapshot):
         return False
@@ -112,10 +113,10 @@ def _are_its_rows(model, X, y) -> bool:
 
 
 def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, str]:
-    """NEON: Return the weights and the offset to read ``X`` and ``y`` with, the fit's own where not
-    given, and the names of those it was fitted with that are still missing.
+    """Return ``(sample_weight, offset, missing)`` for evaluating ``model`` on ``X`` and ``y``.
 
-    The fit lends its own while it holds them, to its own rows in their order.
+    Reuses the fit's stored ``sample_weight`` or ``offset`` when omitted on matching training
+    rows in order. ``missing`` joins the names of fitted vectors that remain unavailable.
     """
     left_out = _left_out(model, sample_weight, offset)
     own = left_out and _are_its_rows(model, X, y)
@@ -125,7 +126,7 @@ def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, st
 
 
 def warn_if_left_out(model, X, y, sample_weight, offset) -> None:
-    """NEON: Warn if ``X`` and ``y`` are the rows of the fit, read without its weights or its offset."""
+    """Warn when training rows omit a fitted ``sample_weight`` or ``offset``."""
     left_out = _left_out(model, sample_weight, offset)
     if left_out and _are_its_rows(model, X, y):
         warn_left_out(" and ".join(left_out))

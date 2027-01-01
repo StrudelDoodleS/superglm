@@ -1262,13 +1262,15 @@ def screen_interactions(
     y = np.asarray(y, dtype=np.float64)
     sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
     if missing:
-        # NEON: wording of the message.
         why = (
-            f"the model was fitted with {missing}, which {without_rows(model)[0]} released"
+            f"{without_rows(model)[0]} released the fitted {missing}"
             if getattr(model, "_fit_weights", None) is None
-            else f"{missing} can be inherited from the fit only on its own rows, in their order"
+            else f"{missing} can be inherited from the fit only on the training rows in order"
         )
-        raise ValueError(f"{why}; pass {missing} explicitly")
+        raise ValueError(
+            f"screen_interactions(): {why}, and screening without {missing} would give wrong "
+            f"scores; pass {missing} explicitly"
+        )
     weights = (
         np.ones_like(y) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
     )

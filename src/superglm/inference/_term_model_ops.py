@@ -422,16 +422,17 @@ def _criteria_moved(model, reduced) -> dict[str, float]:
 
 
 def _fitted_on(model, X, y, sample_weight, offset) -> bool:
-    """NEON: Return whether the deviance of ``model`` is on these rows, weights and offset.
+    """Return whether ``model``'s stored deviance is on these rows, sample weights and offset.
 
-    An omitted vector matches a fit made without one, and rows the fit left out count as weight 0.
+    Omitted ``sample_weight`` or ``offset`` matches a fit made without them; rows excluded for
+    separation match at weight zero.
     """
     from superglm.diagnostics.separation import left_out_notes
     from superglm.model.fit_data_guard import _same_numeric_vector
 
-    held, fitted = model._fit_data_guard, model._fit_weights
-    guard = getattr(model, "_fit_geometry_guard", None)  # NEON: Release 0.14 did not save one.
-    # NEON: The editor may have scored the model on other rows than it was fitted on.
+    held, fitted = getattr(model, "_fit_data_guard", None), model._fit_weights
+    guard = getattr(model, "_fit_geometry_guard", None)  # Absent on 0.14 and earlier saves.
+    # An editor revision can rescore the model on different rows, replacing _fit_data_guard.
     if guard is None or (held is not None and not _same_numeric_vector(y, held.y_snapshot)):
         return False
     weights = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, np.float64)
@@ -512,10 +513,10 @@ def drop1(
     if not _fitted_on(model, X, y, sample_weight, offset):
         # The comparison fits read these rows, so the full model is fitted on them too.
         if missing:
-            # NEON: wording of the message.
             warn_caller(
-                f"drop1(): the model was fitted with {missing}, which these rows are given "
-                f"without, so the table compares fits without; pass {missing}"
+                f"drop1(): the model was fitted with {missing}, omitted here and unavailable "
+                f"from the fit for these rows, so the table compares full and reduced fits "
+                f"without {missing}. Pass {missing} explicitly to compare fits with {missing}."
             )
         full = model._clone_without_features(set(), smoothing_resolved=True)
         full._config = full._config.with_value(retain_fit_state=True)

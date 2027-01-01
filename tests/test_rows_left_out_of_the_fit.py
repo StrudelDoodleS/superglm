@@ -304,7 +304,11 @@ def test_dropping_a_term_is_compared_on_the_fitted_rows():
 
 
 def test_a_fit_that_released_its_rows_is_fitted_again_to_drop_a_term():
-    """NEON: It no longer knows which rows it left out, so the full model is fitted on them again."""
+    """Pin that ``drop1()`` refits a released separation fit rather than treating it as weighted.
+
+    Without refitting the full model, ``drop1()`` lacks the zero-weight mask for separated rows
+    and cannot match the retained fit's table.
+    """
     X, y, _ = poisson_book()
     lean, full = (fitted(declared(retain_fit_state=keep), X, y) for keep in (False, True))
     pd.testing.assert_frame_equal(lean.drop1(X, y), full.drop1(X, y), rtol=1e-3)

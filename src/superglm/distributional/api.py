@@ -2282,7 +2282,10 @@ class SuperLSS:
         )
 
     def _warn_if_weights_left_out(self, y: NDArray, sample_weight: NDArray | None) -> None:
-        """NEON: Warn if ``y`` is the fit's response but the fit's weights are not given."""
+        """Warn if ``y`` matches the fitted response when a fitted ``sample_weight`` is omitted.
+
+        Silent when training rows were not retained (``retain_rows=False``).
+        """
         rows = self._require_fitted().fit_state.retained_rows
         if sample_weight is None and rows is not None:
             weights, fit = rows.likelihood_weights, rows.likelihood_weights.provenance

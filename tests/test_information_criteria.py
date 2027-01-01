@@ -1109,8 +1109,11 @@ def test_the_drop_table_names_a_level_without_a_claim_once():
 
 @pytest.mark.parametrize("vector", ["offset", "sample_weight"])
 def test_the_drop_table_compares_fits_of_the_same_data_only(vector):
-    """NEON: On other rows, weights or columns than the fit's, AIC and BIC compare with the full
-    model fitted on those, as a model fitted on them from the start does."""
+    """Pin that ``term_drop_diagnostics()`` refits the full model when inputs differ from the fit.
+
+    Without refitting on changed rows, columns, ``sample_weight`` or ``offset``, the table
+    compares mismatched fits and yields ``NaN`` or wrong AIC, BIC and p-values.
+    """
     rows, given = _book("six").iloc[:600], np.tile([0.5, 1.0, 2.0], 200)
     X, y = rows[["x"]].assign(z=np.roll(rows["x"], 7)), rows["poisson"]
     terms = {"x": Numeric(), "z": Numeric()}
