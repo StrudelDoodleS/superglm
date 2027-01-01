@@ -1660,10 +1660,9 @@ def _fit_once(
     shape = shape_rows(layout, compiled)
     if shape is not None:
         # Smoothing was chosen without the rules; refit the coefficients under them.
-        # NEON: A rule can settle what the rows left without an estimate, so the refit reads their whole slope.
         result, shape_fit = refit_with_shape_rules(
             family,
-            replace(layout, informed=None),
+            layout,
             retained_y,
             likelihood_plan,
             result.penalty,

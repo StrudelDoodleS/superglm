@@ -281,6 +281,23 @@ def test_a_level_only_a_cap_settles_ends_at_its_bound_without_an_error(fit):
     np.testing.assert_allclose(capped.se[:4], free.se[:4], rtol=0.01)
 
 
+def test_errors_of_a_rule_free_fit_that_did_not_converge_are_called_so():
+    """NEON: The errors shown are those of the fit without the rule. Where that one stopped short, a
+    level of equal amounts showed a z of -4.7 beside "converged: yes", and nothing was said."""
+    X, y = _data("gamma")
+    family = GammaLS()
+    said = []
+    for steps in 1, 100:
+        term = s("x", kind="cr", k=10, constraint=INCREASING)
+        model = SuperLSS(family, family.mean(term), family.scale())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X, y, lambdas=1.0, max_inner_iter=steps)
+        assert _state(model).shape_fit.n_binding > 0
+        said.append(any("without the shape rules" in text for text in model.result_.warnings))
+    assert said == [True, False]
+
+
 def test_a_rule_beside_levels_without_events_converges_to_superglms_fit():
     """NEON: A level without events ends with no curvature. The refit's quadratic program sent it back
     to zero, the search walked it down again a step at a time, and the fit said it had not converged."""

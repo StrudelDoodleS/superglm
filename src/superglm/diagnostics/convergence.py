@@ -1005,6 +1005,16 @@ def lss_settled_by_rule_message(family_name: str, names: Sequence[str]) -> str:
     )
 
 
+def lss_unfinished_errors_message(family_name: str) -> str:
+    """NEON: The disclosure where the errors shown are those of a rule-free fit that did not converge."""
+    return (
+        f"NEON: SuperLSS {family_name} fit: the standard errors are those of the fit without the "
+        "shape rules, and that fit did not converge, so they may be wrong. Without the rules the "
+        "likelihood may have no maximum (for example, a level whose responses are all the same). "
+        "fit_reml() keeps such a level's spread from running away."
+    )
+
+
 def lss_null_model_nonconvergence_message(family_name: str, reason: str) -> str:
     """The disclosure a SuperLSS fit makes when its intercept-only null fit did not converge."""
     return (

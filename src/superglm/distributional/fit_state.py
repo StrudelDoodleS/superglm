@@ -22,6 +22,7 @@ from superglm.diagnostics.convergence import (
     lss_null_model_nonconvergence_message,
     lss_semidefinite_curvature_message,
     lss_settled_by_rule_message,
+    lss_unfinished_errors_message,
 )
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
 from superglm.distributional.families._declared import _row_multiplier
@@ -1385,6 +1386,8 @@ def _disclosures(
             message = None
         if message:
             messages.append(message)
+    if covariance_source is not None and not covariance_source.converged:
+        messages.append(lss_unfinished_errors_message(family_label(family)))
     return tuple(messages), wall, notes
 
 

@@ -467,6 +467,8 @@ def refit_with_shape_rules(
     if _is_feasible(A, beta0, b, _QP_FEASIBILITY_TOL, abs_A=structure.abs_entries):
         return record(unconstrained, applied=False, converged=True, reason="not_violated")
 
+    # NEON: A rule can settle what the rows leave without an estimate, so their whole slope is read.
+    layout = replace(layout, informed=None)
     start, left, straight = beta0, None, False
     if base is not None and rows.lines:
         limit = base
