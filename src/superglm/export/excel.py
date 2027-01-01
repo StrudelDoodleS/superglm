@@ -94,12 +94,6 @@ _PER_UNIT_KINDS = ("numeric", "offset_per_unit")
 _BASE_RELATIVITY_CELL = "C2"
 _BASE_RELATIVITY_NUMBER_FORMAT = "0.0000000000E+00"
 
-# A format Excel cannot fit renders as ``########``, and ``_autosize`` measures the raw
-# float. Width derived from the format: 1 digit, separator, 10 decimals, ``E``, sign and 3
-# exponent digits = 17 characters, plus the two columns of padding ``_autosize`` adds.
-# NEON: ``_autosize`` gives every column with a cell of this format at least this width.
-_BASE_RELATIVITY_MIN_WIDTH = 17 + 2
-
 # A block's key column is not prose, so it is exempt from ``_autosize``'s 36-character
 # cap: Excel clips an interval string, leaving a plausible but wrong right edge. A float64
 # ``repr`` is at most 24 characters, so the widest interval is
@@ -469,17 +463,27 @@ def _annotate_per_unit_offset_blocks(ws, main_effects) -> None:
         )
 
 
+def _characters(cell) -> int:
+    """NEON: Return the length of ``cell`` as stored, or as its format shows it if that is longer.
+
+    Excel shows ``########`` for a number that its column cannot hold.
+    """
+    shown = stored = "" if cell.value is None else str(cell.value)
+    whole, _, rest = cell.number_format.partition(".")
+    places, scientific, _ = rest.partition("E")
+    if places and isinstance(cell.value, int | float):
+        commas, kind = "," * ("," in whole), "E" if scientific else "f"
+        shown = f"{cell.value:{commas}.{len(places)}{kind}}"
+    return max(len(stored), len(shown))
+
+
 def _autosize(ws) -> None:
     from openpyxl.utils import get_column_letter
 
     for column_cells in ws.columns:
         letter = get_column_letter(column_cells[0].column)
-        max_length = max(
-            len(str(cell.value)) if cell.value is not None else 0 for cell in column_cells
-        )
-        digits = any(c.number_format == _BASE_RELATIVITY_NUMBER_FORMAT for c in column_cells)
-        least = _BASE_RELATIVITY_MIN_WIDTH if digits else 12
-        ws.column_dimensions[letter].width = min(max(max_length + 2, least), 36)
+        longest = max(map(_characters, column_cells))
+        ws.column_dimensions[letter].width = min(max(longest + 2, 12), 36)
 
 
 def _widen_block_key_columns(ws, main_effects) -> None:
@@ -641,9 +645,6 @@ def write_lss_rating_table_workbook(
         _write_rating_blocks(ws, table)
         _autosize(ws)
         ws.column_dimensions["A"].width = 32
-        ws.column_dimensions[
-            ws[_BASE_RELATIVITY_CELL].column_letter
-        ].width = _BASE_RELATIVITY_MIN_WIDTH
         _widen_block_key_columns(ws, table.main_effects)
 
     # Only a floored log link has a floor to read: the column is left out when no parameter has one.

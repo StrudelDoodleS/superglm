@@ -712,6 +712,17 @@ def test_ordinary_numbers_are_shown_in_decimals(tmp_path, family, link):
     assert [sheet.cell(8, i).number_format for i in at] == ["0.000000", "0.0000000000E+00"]
 
 
+def test_an_amount_in_the_millions_fits_its_column(tmp_path):
+    """NEON: Guard against ``########``, which Excel shows for a number wider than its column."""
+    X = pd.DataFrame({"region": ["A", "B"] * 32})
+    y = np.tile([2_000_001.0, 1_000_001.0, 1_999_999.0, 999_999.0], 16)
+    features = {"region": sg.Categorical(base="A")}
+    model = sg.SuperGLM("gaussian", selection_penalty=0.0, features=features).fit(X, y)
+    sheet = workbook(model, tmp_path / "t.xlsx", X, y)["Rating Tables"]
+    assert sheet["B9"].value == pytest.approx(-1e6)
+    assert len(f"{sheet['B9'].value:.6f}") < sheet.column_dimensions["B"].width
+
+
 def test_an_offset_that_adds_keeps_every_digit_and_may_be_zero():
     X, rng = rows(900, 1), np.random.default_rng(3)
     y = 1.5 + (X.fuel == "p") + 0.1 * rng.standard_normal(900)
