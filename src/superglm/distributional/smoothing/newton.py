@@ -562,8 +562,11 @@ class _TrialFitter:
             except CurvaturePolicyError:
                 if reuse_source is None:
                     raise
-                # NEON: A step this long ends where no curvature can be read: try a shorter one.
-                return replace(reuse_source, iterations=0, history=(), backtracking_steps=0), None
+                # NEON: A step this long ends where no curvature can be read: the accepted fit
+                # stands, with no work of its own, and the caller tries a shorter step.
+                curvature = replace(reuse_source.terminal_curvature, fallback_count=0)
+                idle = {"iterations": 0, "history": (), "backtracking_steps": 0}
+                return replace(reuse_source, terminal_curvature=curvature, **idle), None
         else:
             result = _fit_endpoint_authority_stationary(
                 self.family,

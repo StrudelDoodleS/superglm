@@ -390,12 +390,12 @@ def log_normal_variance(mean: NDArray, scale: NDArray, skew: NDArray) -> NDArray
     rounds to about 1e-16, so below a scale of 1e-4 it is ``sigma^2 (log K)''``, right to
     ``sigma^2``.
     """
-    m, sigma = _positive_vector(mean, name="mean"), _positive_vector(scale, name="scale")
+    sigma = _positive_vector(scale, name="scale")
     logk, _, _, bend, *_ = log_mean_loading(sigma, skew)
     spread = log_mean_loading(2.0 * sigma, skew)[0] - 2.0 * logk
     spread = np.where(sigma < 1e-4, sigma * sigma * bend, spread)
-    with np.errstate(over="ignore"):
-        return readonly(m * m * np.expm1(spread))
+    with np.errstate(over="ignore", under="ignore"):
+        return readonly(np.exp(2.0 * np.log(mean) + spread) * -np.expm1(-spread))
 
 
 def mean_rows(

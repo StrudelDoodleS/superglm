@@ -583,6 +583,8 @@ def test_a_lognormal_moment_past_float64_is_unknown_not_infinite():
     family = LogNormalLS(parametrisation="location")
     past = law_moments(family, np.array([[0.0, 38.0]]), scale="log10")[0]
     assert past == {"mean": None, "spread": None}
+    wide = law_moments(TwoPieceLogNormalLSS(), np.array([[1000.0, 15.0, 0.85]]), scale="log10")[0]
+    assert wide == {"mean": 1000.0, "spread": None}
 
 
 def test_a_deviation_float64_cannot_tell_is_unknown():

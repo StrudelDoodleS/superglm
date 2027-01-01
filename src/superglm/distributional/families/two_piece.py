@@ -662,6 +662,8 @@ class TwoPieceLogNormalLSS(
     stacked_curvature_directions: ClassVar[bool] = True
     # The response is strictly positive.
     response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0)
+    # NEON: Every moment of this law is finite, so an infinite one is float64 overflow.
+    finite_moments: ClassVar[bool] = True
 
     parametrisation: Parametrisation = "mean"
     scale_floor: float = 0.01
@@ -1112,6 +1114,8 @@ class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPre
     stacked_curvature_directions: ClassVar[bool] = True
     # The response is any finite number.
     response_support: ClassVar[ParameterSupport] = ParameterSupport()
+    # NEON: Every moment of this law is finite, so an infinite one is float64 overflow.
+    finite_moments: ClassVar[bool] = True
 
     scale_floor: float = 0.01
     skew_bound: float = 0.9
