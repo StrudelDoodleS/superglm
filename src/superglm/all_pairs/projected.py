@@ -35,11 +35,11 @@ class Stored:
 
     def __init__(self, data: Data, space: SmallSpace):
         self.data, self.space = data, space
-        self._whiten = np.zeros((0, 0))
         self.forget()
 
     def forget(self) -> None:
         """Begin again at the next profile, as it must when the space was compressed."""
+        self._whiten = np.zeros((0, 0))
         self._profile: ProjectedProfile | None = None
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
