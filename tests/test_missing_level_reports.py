@@ -132,8 +132,11 @@ def test_a_slopes_level_is_not_tested_and_stands_beside_its_average_value():
 
 
 def test_a_slopes_blank_level_is_noted_as_it_acts_on_the_link():
-    """NEON: Without this the note of an identity link prints the exponential of the amount a blank
-    row adds, 8.916 for 2.188. On a logit link it stays the odds ratio."""
+    """Pin summary blank-row notes to the link's action: additive on identity, odds ratio on logit.
+
+    Without this, an identity-link note prints exp(effect) (8.916 for 2.188) instead of the
+    added amount.
+    """
     rng = np.random.default_rng(3)
     age = np.where(np.arange(900) % 7, rng.uniform(0.0, 4.0, 900), np.nan)
     eta = np.where(np.isnan(age), 1.5, 0.4 * age - 0.5)

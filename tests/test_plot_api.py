@@ -1052,7 +1052,7 @@ class TestPlotlyMainEffects:
         fig_no_bases = fitted_model.plot(engine="plotly", scale="response", show_bases=False)
         fig_bases = fitted_model.plot(engine="plotly", scale="response", show_bases=True)
 
-        # NEON: Basis traces exist without points on the response scale, so nothing is drawn
+        # Basis traces carry empty y on response scale so Plotly draws nothing.
         basis = [t for t in fig_bases.data if t.name == "Basis contributions"]
         assert len(basis) >= 1
         assert all(len(t.y) == 0 for t in basis)
@@ -1071,7 +1071,7 @@ class TestPlotlyMainEffects:
         assert toggles
         link_btn = next(b for b in toggles[0].buttons if b.label == "Link")
         restyle = link_btn.args[0]
-        # NEON: The Link button gives the basis traces their points and leaves visibility alone
+        # The Link button populates basis y values without modifying trace visibility.
         assert "visible" not in restyle
         basis_indices = [i for i, t in enumerate(fig.data) if t.name == "Basis contributions"]
         assert basis_indices

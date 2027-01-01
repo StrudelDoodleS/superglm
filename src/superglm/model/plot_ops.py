@@ -56,7 +56,8 @@ def _locked_selection(model, terms, n_points, multiplies=None):
     Left unset, every locked panel is drawn: the terms a "Refit offsets" clone
     holds, then the offset. A locked panel can also be named, unless a model
     term has the same name (a smooth of the offset is named like the offset),
-    in which case the name selects that term. NEON: ``multiplies`` is ``locked_panels``'s.
+    in which case the name selects that term. ``multiplies`` is forwarded to
+    ``locked_panels``.
     """
     from superglm.plotting.offset_panel import locked_panels
 
@@ -148,7 +149,7 @@ def plot(
     terms = _resolved_selector(model, terms)
     shown = first = shown_as(model._link, scale)
     if engine == "plotly" and shown_as(model._link, None).multiplies:
-        first = FACTOR  # NEON: the explorer holds both scales, and ``scale`` says which opens
+        first = FACTOR  # Explorer holds both scales; ``scale`` chooses which opens.
     terms, locked = _locked_selection(model, terms, n_points, first.multiplies)
 
     if terms is TERMS_UNSET or (
@@ -253,7 +254,7 @@ def plot(
         )
 
     need_simultaneous = interval in ("simultaneous", "both")
-    # NEON: the exponential of an amount above 709 overflows, and no panel of amounts draws it
+    # Suppress overflow warnings for additive panels, which never plot exp(effect).
     with np.errstate(over=None if first.multiplies else "ignore"):
         term_inferences = [
             model.term_inference(

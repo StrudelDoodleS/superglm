@@ -134,7 +134,7 @@ def draw_slope_mpl(panel: dict[str, Any], name: str, figsize: tuple[float, float
         shown=panel["shown"],
     )
     ax = fig.axes[0]
-    # NEON: Keep the line of no effect dotted so dashed marks the average line.
+    # Dotted no-effect line so the dashed line marks only the training-row average.
     next(line for line in ax.lines if line.get_zorder() == 0).set_linestyle(":")
     if panel["average"] is not None:
         ax.axhline(panel["average"], linestyle="--", linewidth=1.2, color=_LINE_COLOR, zorder=4)
@@ -156,7 +156,7 @@ def draw_slope_plotly(panel: dict[str, Any], name: str) -> Any:
         subtitle=fill(panel["caption"], 90).replace("\n", "<br>"),
         shown=panel["shown"],
     )
-    fig.layout.shapes[0].line.dash = "dot"  # NEON: No effect dotted, the average dashed.
+    fig.layout.shapes[0].line.dash = "dot"  # Dotted no-effect line; average is dashed.
     if panel["average"] is not None:
         fig.add_hline(y=panel["average"], line_dash="dash", line_color=_LINE_COLOR, row=1, col=1)
     # Remove the link-scale toggle (it would not rescale the average line) and let Plotly

@@ -3,8 +3,8 @@
 An offset is a term whose coefficient is fixed at 1, so its panel is the line
 ``log relativity = offset``: a factor ``exp(offset)`` drawn on a log axis
 against the offset itself, with no interval because nothing is estimated.
-NEON: Where the figure draws amounts added, the panel draws the line on the link
-scale instead, the amount the offset adds.
+When the figure draws additive amounts, the panel instead draws the linear
+predictor ``offset`` on a linear axis.
 A clone returned by ``EditorSession.refit_with_edited_offset`` also holds the
 edited terms at their edited curves; each is drawn as a locked panel from the
 curves stored on the clone, and its ``"(offset)"`` panel shows the caller's
@@ -244,10 +244,11 @@ def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> Locke
 
 
 def locked_panels(model, n_points: int = 200, multiplies: bool | None = None) -> list[LockedPanel]:
-    """The model's locked panels in drawing order: held terms, then the offset last.
+    """Return the model's locked panels in drawing order: held terms, then the offset.
 
-    NEON: A figure says by ``multiplies`` whether they read as factors or as the amounts they
-    add, as its other panels do. ``None`` reads a factor under a link that multiplies the mean.
+    ``multiplies`` selects whether panels display exponentiated factors or additive
+    amounts to match the surrounding figure; ``None`` uses ``is_multiplicative`` on
+    the model's link.
     """
     from superglm.links import is_multiplicative
 
@@ -306,8 +307,11 @@ def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
 
 
 def draw_locked_panel(ax, ax_density, panel: LockedPanel) -> None:
-    """NEON: Draw a locked panel: its factor on a log axis or the amount it adds on a linear one,
-    the label, and the density strip."""
+    """Draw a locked panel's line or markers, annotation and optional density strip.
+
+    Uses exponentiated factors on a log y-axis when ``panel.multiplies`` is True,
+    and additive link-scale values on a linear y-axis otherwise.
+    """
     from superglm.plotting.common import (
         _EXP_EDGE,
         _EXP_EDGE_LW,

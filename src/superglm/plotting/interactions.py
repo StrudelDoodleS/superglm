@@ -121,7 +121,7 @@ def plot_interaction(
         Significance level for a varying slope's pointwise confidence band
         (confidence level is ``1 - alpha``).
     scale : {None, "response", "link"}
-        NEON: Which numbers are drawn, as in :meth:`SuperGLM.plot`.
+        Display scale for plotted values, as in :meth:`SuperGLM.plot`.
 
     Returns
     -------
@@ -162,7 +162,7 @@ def plot_interaction(
             )
 
     shown = shown_as(model._link, scale)
-    # NEON: the exponential of an amount above 709 overflows, and no panel of amounts draws it
+    # Suppress overflow warnings for additive panels, which never plot exp(effect).
     with np.errstate(over=None if shown.multiplies else "ignore"):
         if isinstance(ispec, SplineNumeric):
             weight = None if sample_weight is None else density_weight
@@ -348,10 +348,10 @@ def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.0
 
 
 def _line_axis(raw) -> tuple[float, float] | None:
-    """NEON: Return a y-axis range spanning the curves and the line of no effect with a 5% margin,
-    ignoring bands.
+    """Return a y-axis range spanning all curves and ``no_effect`` with a 5% margin.
 
-    Returns ``None`` when ``own_range`` is absent so confidence bands set the axis as usual.
+    Ignores confidence bands so wide bands do not flatten the curves. Returns
+    ``None`` when ``own_range`` is absent so bands set the axis as usual.
     """
     if not all("own_range" in curve for curve in raw["per_level"].values()):
         return None
@@ -379,7 +379,7 @@ def _plot_varying_coefficient_mpl(raw, name, parent_names, with_ci, figsize, col
     levels = raw["levels"]
     base = raw.get("base_level", "")
 
-    # NEON: Base level: flat at no effect
+    # Base level sits flat at the no-effect value.
     if base:
         ax.plot(
             x,
@@ -422,7 +422,7 @@ def _plot_categorical_heatmap_mpl(raw, name, parent_names, figsize, colormap):
     log_rels = interaction_cells(raw, "log_relativities")
     rels = interaction_cells(raw)
 
-    # NEON: Full level lists including base (a base pair has no effect)
+    # Full level lists including base (base pairs carry the no-effect value).
     levels1 = raw.get("levels1") or list(dict.fromkeys(p[0] for p in pairs))
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 
@@ -571,7 +571,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
     n_total = len(levels) + (1 if base else 0)
     colors = _plotly_colors(n_total, colormap)
 
-    # NEON: Base level: flat at no effect
+    # Base level sits flat at the no-effect value.
     if base:
         fig.add_trace(
             go.Scatter(
@@ -653,7 +653,7 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
     log_rels = interaction_cells(raw, "log_relativities")
     rels = interaction_cells(raw)
 
-    # NEON: Full level lists including base (a base pair has no effect)
+    # Full level lists including base (base pairs carry the no-effect value).
     levels1 = raw.get("levels1") or list(dict.fromkeys(p[0] for p in pairs))
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 

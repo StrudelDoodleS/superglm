@@ -3414,10 +3414,10 @@ def test_grouped_display_curve_keeps_the_stated_c0_corner() -> None:
 
 @pytest.mark.pins_behaviour
 def test_grouped_piecewise_panel_draws_the_corner_on_the_canvas() -> None:
-    """NEON: Pins the fitted corner on the canvas: the amount added is straight on each side of it.
+    """Pin the fitted piecewise corner on the plotted canvas as straight additive segments.
 
-    ``_collapsed_smooth_curve`` keeps whatever curve the term inference hands
-    it, so a rounded curve upstream is a rounded curve on the canvas.
+    ``_collapsed_smooth_curve`` keeps whatever curve ``term_inference`` returns,
+    so a rounded curve upstream would round the plotted corner on the canvas.
     """
     import matplotlib
 

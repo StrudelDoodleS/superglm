@@ -186,7 +186,7 @@ def blank_place(x: NDArray) -> tuple[float, float]:
 
 
 def blank_name(name: str, level: MissingLevel, value: str | None = None, what: str = "") -> str:
-    """Format the legend label for a term's blank-row level, NEON: with its ``value`` as written."""
+    """Format the legend label for a term's blank-row level using formatted text ``value``."""
     if level.held_by is not None:
         return f"{name}[{LEVEL}]: level in {level.held_by!r}"
     return LEVEL if value is None else f"{name}[{LEVEL}]: {value}, {what}"
@@ -238,7 +238,7 @@ def mark_blank(
 
     Extends the y-axis by at most the curve's own span so the curve keeps at least
     half the height, clipping further values to the edge (a flat curve expands freely).
-    NEON: ``write`` turns the value of a clipped mark into the text of its legend.
+    ``write`` formats a clipped value for its legend label.
     """
     held = [value, *(end for end in ends if end is not None and np.isfinite(end))]
     low, high = drawn

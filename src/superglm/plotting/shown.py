@@ -1,9 +1,9 @@
-"""NEON: Which numbers ``SuperGLM.plot()`` draws for a term, and what they are called.
+"""Display scale and labels for :meth:`SuperGLM.plot`.
 
-NEON: ``shown_as`` decides, from the link and ``scale=``. ``panel_term`` and
-``shown_interaction`` put the decided numbers where the panels read a
-relativity and its interval, and ``Shown.write`` is how they are written, so
-no panel decides for itself.
+``shown_as`` maps a model's link and ``scale`` to a ``Shown`` descriptor.
+``shown_term``, ``panel_term`` and ``shown_interaction`` place the selected
+values into the relativity and interval fields that panels read, and
+``Shown.write`` formats displayed numbers consistently across renderers.
 """
 
 from __future__ import annotations
@@ -22,11 +22,12 @@ from superglm.plotting.group_display import GroupedTermDisplay, project_grouped_
 
 @dataclass(frozen=True)
 class Shown:
-    """NEON: A term drawn as the factor ``exp(effect)`` (``multiplies``) or as the effect itself.
+    """Display specification for plotted term values: factors or link-scale amounts.
 
-    NEON: ``name`` is what axes, legends and tooltips call the drawn number, and ``no_effect`` the
-    drawn number of a term that changes nothing. ``hover`` is Plotly's format for it in a tooltip:
-    four decimals of a factor, four significant digits of an amount.
+    ``name`` labels axes, legends and tooltips; ``multiplies`` distinguishes
+    exponentiated factors from additive link-scale effects; ``no_effect`` is the
+    reference line height (1.0 or 0.0); ``hover`` is the Plotly tooltip format
+    (four decimals for factors, four significant figures for amounts).
     """
 
     name: str = "Relativity"
@@ -35,11 +36,15 @@ class Shown:
     hover: str = ".4f"
 
     def write(self, value: Any, factor: str = ".4g", digits: int = 3) -> str:
-        """NEON: ``value`` as text: a factor in the format ``factor``, an amount to ``digits``
-        significant digits, so that a small one does not read as 0."""
+        """Format ``value`` for display labels and tooltips.
+
+        Uses format specification ``factor`` for multiplicative factors and
+        ``digits`` significant figures for additive amounts so small values do
+        not round to ``0.00``.
+        """
         if self.multiplies:
             return format(value, factor)
-        return f"{float(f'{value:.{digits}g}') + 0.0:g}"  # NEON: + 0.0 writes -0 as 0
+        return f"{float(f'{value:.{digits}g}') + 0.0:g}"  # + 0.0 turns -0.0 into 0
 
 
 FACTOR = Shown()
@@ -47,10 +52,11 @@ EFFECT = Shown("η (link scale)", multiplies=False, no_effect=0.0, hover=".4r")
 
 
 def shown_as(link: Link, scale: str | None) -> Shown:
-    """NEON: Return how ``plot(scale=scale)`` draws the terms of a model with this link.
+    """Return the display specification for ``link`` and ``scale``.
 
-    NEON: ``None`` draws what a term does on the link: a factor on a log, floored log or
-    logit link, and the amount it adds on any other.
+    ``scale=None`` matches the link: multiplicative factors on log, floored log
+    and logit links, and additive amounts on all other links. ``"response"``
+    forces factors and ``"link"`` forces link-scale effects.
     """
     if scale == "link":
         return EFFECT
@@ -62,12 +68,13 @@ def shown_as(link: Link, scale: str | None) -> Shown:
 
 
 def shown_term(ti: TermInference, shown: Shown) -> TermInference:
-    """NEON: Return ``ti`` with the drawn numbers in its relativity and interval fields.
+    """Return a copy of ``ti`` with its plotted scale in the relativity and interval fields.
 
-    NEON: An added amount is the effect itself, and its interval is built from the standard
-    error, because the exponentials on ``ti`` overflow or are clipped for large amounts.
+    For additive amounts, intervals are recomputed on the link scale from
+    ``se_log_relativity`` so large effects are not distorted by exponentiation
+    overflow or clipping.
     """
-    if shown.multiplies:  # NEON: cut a factor where its interval is cut, at exp(-500) and exp(500)
+    if shown.multiplies:  # Clip factors to [exp(-500), exp(500)], matching CI limits.
         ends = _safe_exp(-np.inf), _safe_exp(np.inf)
         return replace(ti, relativity=np.clip(cast(Any, ti.relativity), *ends))
     effect: Any = ti.log_relativity
@@ -89,10 +96,11 @@ def shown_term(ti: TermInference, shown: Shown) -> TermInference:
 def panel_term(
     ti: TermInference, shown: Shown, model: Any, grouped_level_display: str
 ) -> tuple[TermInference, GroupedTermDisplay | None]:
-    """NEON: Return ``ti`` as a panel draws it, and the grouping of its levels (``None`` for a curve).
+    """Prepare ``ti`` for panel rendering and return any categorical level grouping.
 
-    NEON: A broken line gets a grid between its knots: its interval there is the quadratic form of
-    the two nearest knots, not a straight line between their limits.
+    Applies ``grouped_level_display`` to categorical terms, resamples piecewise
+    terms onto a display grid using the knot covariance quadratic form for
+    between-knot intervals, and converts values to ``shown``.
     """
     display = None
     if ti.kind == "categorical":
@@ -102,10 +110,10 @@ def panel_term(
 
 
 def shown_interaction(raw: dict[str, Any], shown: Shown) -> dict[str, Any]:
-    """NEON: Return an interaction's numbers as drawn, with ``shown`` beside them.
+    """Return an interaction payload converted to ``shown``, with ``shown`` attached.
 
-    NEON: ``raw`` holds each factor beside its logarithm, whose key has ``log_`` in it. For an
-    added amount the logarithm takes the factor's key.
+    For additive amounts, each ``log_`` entry replaces its matching factor key
+    (and ``coef`` replaces ``relativity_per_unit_unit``).
     """
 
     def drawn(values: dict[str, Any]) -> dict[str, Any]:

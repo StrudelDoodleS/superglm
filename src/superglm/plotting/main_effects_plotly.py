@@ -213,9 +213,9 @@ def plot_main_effects_plotly(
         ``density_fill_color``, ``density_edge_color``, ``error_bar_color``,
         ``text_color``, and ``text_outline_color``.
     shown : Shown
-        NEON: Which numbers the first view draws and what they are called; the factor
-        by default. Where it draws the amount added, that is the only view, and the
-        figure has no scale toggle.
+        Display scale and labels for the default view; defaults to multiplicative
+        factors. For additive amounts, the figure shows a single scale without
+        scale-toggle buttons.
 
     Returns
     -------
@@ -293,7 +293,7 @@ def plot_main_effects_plotly(
             )
         )
 
-    # NEON: Reference line — no effect on the first view, or 0.0 (link), moved by toggle
+    # Reference line at ``shown.no_effect``, moved to 0.0 by the Link toggle.
     fig.add_hline(
         y=shown.no_effect,
         line_dash="dash",
@@ -328,8 +328,9 @@ def plot_main_effects_plotly(
         r_y = _ensure_list(trace.y)
 
         if entries[i].is_basis:
-            # NEON: Bases are amounts of the link scale. Without points Plotly draws nothing, in the
-            # panel or the legend, so the buttons leave each trace's visibility to the dropdown.
+            # Basis contributions live on the link scale. Giving them empty y on the
+            # response scale hides them from the plot and legend without changing
+            # trace visibility, which stays controlled solely by the term dropdown.
             response_ys.append([])
             link_ys.append(r_y)
             trace.y = []
@@ -577,12 +578,12 @@ def plot_main_effects_plotly(
                 font=dict(size=11, color=_PLOTLY_TEXT),
             )
         )
-    if not shown.multiplies:  # NEON: one view, so no scale toggle and no title for it
+    if not shown.multiplies:  # Single-scale view: omit scale buttons and their label.
         updatemenus, annotations = updatemenus[1:], annotations[1:]
     fig.update_layout(updatemenus=updatemenus, annotations=annotations)
 
     # ── Apply initial scale if link ───────────────────────────
-    if scale == "link":  # NEON: open as the Link button leaves it
+    if scale == "link":  # Open in the state produced by the Link button.
         fig.plotly_update(link_restyle, link_relayout)
         fig.layout.yaxis.range = None
 
@@ -740,7 +741,7 @@ def _add_term_traces(
         level_x = np.asarray(ti.smooth_curve.level_x, dtype=np.float64)
         places = _level_positions_with_specials(level_x, ti.level_is_special, len(ti.levels))
         if ti.missing is not None and not shown.multiplies:
-            at = places[-1]  # NEON: an amount's blank level is marked beside the curve's range
+            at = places[-1]  # Place an additive blank level beside the curve's range.
     if ti.missing is not None and ti.missing.held_by is not None and at is None:
         # Categorical blanks plot with the other levels; add a legend entry naming the holder.
         name = blank_name(ti.name, ti.missing)
@@ -799,12 +800,13 @@ def _add_marks(
     at: float | None = None,
     flat: float = 0.0,
 ) -> list[float]:
-    """NEON: Add a term's blank level at ``at`` (``None`` draws none) and its change points, and
-    return the first view's y-range, by which both are placed.
+    """Add blank-level and change-point marks and return the primary y-axis range.
 
-    NEON: The range holds, of factors, the term's values without their intervals, and stops at 0;
-    of amounts, everything the term's traces draw so far, bands and error bars included, and the
-    line of no effect. Its margin is 15%, or ``flat`` where all heights are one.
+    For factors, the range spans the term's values without confidence bands and
+    does not go below 0. For amounts, it spans every plotted trace on the primary
+    axis (including confidence bands and error bars) plus ``no_effect``. Margin
+    is 15% of the span, or ``flat`` when the span is zero; ``at=None`` omits the
+    blank-level mark.
     """
     if shown.multiplies:
         curve = [] if ti.smooth_curve is None else [ti.smooth_curve.relativity]
@@ -853,11 +855,10 @@ def _add_blank_trace(
     style_cfg: dict[str, Any],
     shown: Shown,
 ) -> tuple[float, float]:
-    """NEON: Add a term's blank-row trace at ``place`` on both scales and return the first view's
-    y-axis.
+    """Add a term's blank-row trace at ``place`` on both scales and return its y-axis range.
 
-    Hover text reports the confidence interval. NEON: ``heights`` is what the first view's axis
-    holds without the blank level, which ``mark_blank`` extends.
+    Hover text reports the confidence interval. ``heights`` are the primary-view
+    y values without the blank level, which ``mark_blank`` extends as needed.
     """
     import plotly.graph_objects as go
 
@@ -955,13 +956,12 @@ def _add_locked_traces(
     style_cfg: dict[str, Any],
     shown: Shown,
 ) -> _XAxisConfig:
-    """A locked panel at its fixed values: no interval, and its own weight density below.
+    """Add a locked panel at its fixed values, with its weight density strip below.
 
-    On the link scale the offset's trace is the line ``eta = offset``; on the
-    response scale it is the factor ``exp(offset)`` on a log axis, the same
-    straight line, as the matplotlib panel draws it. NEON: Where the figure
-    draws amounts, the link-scale line on a linear axis is the only view. The density is drawn when the lower
-    panel exists (X was passed) and shown when ``show_exposure`` is set.
+    On the link scale the offset is ``eta = offset``; on the response scale it is
+    ``exp(offset)`` on a log y-axis, matching matplotlib. For additive figures,
+    the linear-axis link-scale line is the only view. Density is drawn whenever
+    the lower panel exists (``X`` passed) and shown when ``show_exposure`` is set.
     """
     import plotly.graph_objects as go
 
@@ -1348,7 +1348,7 @@ def _add_categorical_term_trace(
             link_hover = f"{ti.name}: %{{hovertext}}<br>η: %{{y:.4f}}<extra></extra>"
 
         # Marker traces with error bars — ordered levels, then free levels
-        # NEON: of amounts, the blank level (the last) is ``_add_marks``'s to draw
+        # For additive amounts, ``_add_marks`` draws the trailing blank level separately.
         here = ti.missing is None or shown.multiplies or np.arange(len(x_all)) < len(x_all) - 1
         marker_specs = (
             (shown.name, ~is_special, "circle", style_cfg["line_color"]),
@@ -1768,7 +1768,7 @@ def _add_spline_diagnostic_traces(
             _TraceEntry(
                 term_idx=term_idx,
                 default_visibility=True if show_bases else "legendonly",
-                is_basis=shown.multiplies,  # NEON: hidden beside a factor, which is no amount
+                is_basis=shown.multiplies,  # Hidden on response scale beside factors.
             )
         )
         link_variants.append(_LinkVariant())
@@ -1929,7 +1929,7 @@ def _resolve_categorical_display(mode: str, n_levels: int) -> str:
 
 
 def _hover_with_interval(text: str, shown: Shown, ends: tuple[Any, Any], alpha: float) -> str:
-    """NEON: The tooltip of one point: ``text``, then its interval where ``ends`` has one."""
+    """Return a Plotly hovertemplate from ``text``, appending the CI when ``ends`` are present."""
     if ends[0] is not None and not np.isnan(ends[0]):
         low, high = (shown.write(end, ".4f", 4) for end in ends)
         text += f"<br>{100.0 * (1.0 - alpha):g}% CI: [{low}, {high}]"

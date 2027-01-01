@@ -222,12 +222,12 @@ def test_a_refit_of_a_clone_saved_without_curves_names_every_held_term(offset_mo
 
 @pytest.mark.parametrize("scale", [1.0, 50.0], ids=["amounts", "amounts_past_exp_range"])
 def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(scale):
-    """Held terms read under the model's link: an identity link adds, so each renderer draws
-    the held amounts themselves on a linear axis, as it does the caller's offset.
-    NEON: ``scale="response"`` draws their factors, as it does every other term's.
+    """Pin identity-link held panels to amounts by default and factors with ``scale="response"``.
 
-    At amounts past 700, ``plot_data``'s factor stays finite, read relative to the middle
-    of the held range, as the offset's panel is.
+    Held terms follow the figure's scale: additive amounts on a linear axis by default, and
+    exponentiated factors on a log axis with ``scale="response"``; without this, locked panels
+    mismatch the surrounding terms. At amounts past 700, ``plot_data`` keeps factors finite
+    relative to the midpoint of the held range, matching the offset panel.
     """
     rng = np.random.default_rng(0)
     n = 600

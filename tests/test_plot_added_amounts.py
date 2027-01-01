@@ -1,4 +1,4 @@
-"""NEON: ``SuperGLM.plot()`` draws a term as it acts on the link: a factor, or an amount added."""
+"""Regression tests for link-appropriate display scales and ``scale=`` in ``SuperGLM.plot()``."""
 
 from dataclasses import replace
 
@@ -46,8 +46,11 @@ def ordered(**options):
 
 
 def fitted(terms, size=300.0, blank=None, far=0.0, **how):
-    """NEON: A Gaussian fit of amounts of about ``size`` unless ``how`` names a family, with the
-    blank rows ``far`` times as large an amount away."""
+    """Fit a Gaussian model (or the family in ``how``) with effects of scale ``size``.
+
+    When ``blank`` names a column, roughly 5% of its rows are set missing with
+    a shift of ``far`` on the base linear predictor.
+    """
     X, eta, rng = book()
     if blank is not None:
         X[blank] = X[blank].where(rng.uniform(size=len(X)) > 0.05)
@@ -88,22 +91,23 @@ def three_digits(values):
 
 
 def points(ax):
-    """NEON: The fitted line's heights, or the markers' of a panel of levels."""
+    """Return ``(x, y)`` for the fitted line or categorical markers on ``ax``."""
     named = [line for line in ax.lines if line.get_label() == ax.get_ylabel()]
     (line,) = named or [line for line in ax.lines if line.get_marker() == "o"]
     return line.get_xdata(), line.get_ydata()
 
 
 def reference(ax):
-    """NEON: The height of the line of no effect, the first one drawn across the panel."""
+    """Return the y-coordinate of the panel's no-effect reference line (``zorder == 0``)."""
     return next(line.get_ydata()[0] for line in ax.lines if line.get_zorder() == 0)
 
 
 @pytest.mark.parametrize("name", ["x", "g", "o", "z", "v", "u", "h"])
 def test_a_term_on_an_identity_link_is_drawn_as_the_amount_it_adds(mains, name):
-    """NEON: Without this a level 300 above the base is drawn at ``exp(300)`` on an axis called
-    "Relativity": here every kind of term, its interval and the line of no effect are in the
-    units of the response."""
+    """Pin all main-effect kinds on an identity link to additive amounts, CIs and 0 baseline.
+
+    Without this, an effect of 300 plots at ``exp(300)`` on an axis labelled "Relativity".
+    """
     term = mains.term_inference(name)
     ax = mains.plot(name).axes[0]
     at, drawn = points(ax)
@@ -119,9 +123,11 @@ def test_a_term_on_an_identity_link_is_drawn_as_the_amount_it_adds(mains, name):
 
 @pytest.mark.parametrize("name", PAIRS)
 def test_an_interaction_on_an_identity_link_is_drawn_as_the_amount_it_adds(pairs, name):
-    """NEON: Without this an interaction's curves, cells, bars, slopes and surface are exponentials
-    of amounts in the units of the response. The effects are those ``plot_data()`` lists, which
-    for a surface were the logarithm of a cut-off exponential."""
+    """Pin all interaction kinds on an identity link to additive amounts matching ``plot_data()``.
+
+    Without this, interaction curves, cells, bars, slopes and surfaces exponentiate amounts,
+    and surface ``plot_data()`` recovers ``log_relativity`` from a clipped exponential.
+    """
     with np.errstate(over="ignore"):
         table = pairs.plot_data(name, n_points=40)["effect"]
     figure = pairs.plot(name, n_points=40)
@@ -155,9 +161,11 @@ def test_an_interaction_on_an_identity_link_is_drawn_as_the_amount_it_adds(pairs
 
 
 def test_a_small_amount_is_not_written_as_zero():
-    """NEON: Without this an effect of 0.00031 reads 0.00, -0.00 or 0.000 in the cells, the bars,
-    the caption and the tooltips. A cell, a bar or a caption has three significant digits, a
-    tooltip four; a factor keeps its decimals."""
+    """Pin significant-figure formatting for additive labels (3 digits) and tooltips (4 digits).
+
+    Without this, small amounts such as 0.00031 format as 0.00, -0.00 or 0.000 in heatmap cells,
+    bars, captions and tooltips; factors keep their fixed decimal formats.
+    """
     from superglm.plotting.shown import FACTOR, shown_as
 
     model = crossed(1e-3)
@@ -188,8 +196,10 @@ def test_a_small_amount_is_not_written_as_zero():
 
 @pytest.mark.parametrize("basis", ["fs", "sz"])
 def test_a_factor_smooths_curves_and_bands_are_amounts(basis):
-    """NEON: Without this each level's curve and its interval are exponentials of amounts; the
-    plotted ends are those of ``factor_smooth()``."""
+    """Pin ``FactorSmooth`` curves and confidence bands on an identity link to ``factor_smooth()``.
+
+    Without this, per-level curves and intervals exponentiate additive effects.
+    """
     own = sg.interaction(FactorSmooth("x", group="g", basis=basis, name="own"))
     model = fitted([own] if basis == "fs" else [sg.s("x", k=8), own])
     curves = model.factor_smooth("own", grid=30).curves
@@ -217,9 +227,11 @@ LINKS = [
 
 @pytest.mark.parametrize("how, acts", LINKS, ids=["log", "sqrt", "logit", "probit", "identity"])
 def test_scale_chooses_the_numbers_on_every_link(how, acts):
-    """NEON: Without this ``scale="link"`` changes nothing in a matplotlib plot, and the default
-    calls a term on a probit or square-root link a relativity. Both engines draw the same
-    numbers, whichever scale is asked for."""
+    """Pin default, ``scale="response"`` and ``scale="link"`` values and labels in both engines.
+
+    Without this, matplotlib ignores ``scale="link"`` and non-identity additive links (probit,
+    square root) default to relativities.
+    """
     model = fitted([sg.s("x", k=8), sg.cat("g", base="A")], size=1.0, **how)
     term = model.term_inference("g")
     factors = term.relativity, term.ci_upper
@@ -239,7 +251,7 @@ def test_scale_chooses_the_numbers_on_every_link(how, acts):
 
 
 def drawn_reach(figure, visible):
-    """NEON: The lowest and highest point of the shown traces of the upper panel, bars included."""
+    """Return the min and max y across visible upper-panel traces, error bars included."""
     shown = [t for t, seen in zip(figure.data, visible, strict=True) if seen and t.yaxis == "y"]
     ends = [np.asarray(trace.y, dtype=float) for trace in shown]
     bars = [trace for trace in shown if trace.error_y.array is not None]
@@ -249,9 +261,11 @@ def drawn_reach(figure, visible):
 
 
 def test_the_explorer_of_amounts_keeps_them_when_the_term_is_switched(mains):
-    """NEON: Without this the explorer's term menu puts every term back to ``exp(effect)``. An
-    explorer of amounts has one scale, so it offers no scale buttons. Each term's axis holds its
-    bands, error bars and bases, and the line of no effect."""
+    """Pin the additive Plotly explorer to one scale, consistent term switching and full y-ranges.
+
+    Without this, the term dropdown resets panels to ``exp(effect)``, offers redundant scale
+    buttons, or omits confidence bands, error bars, bases and the zero line from the y-range.
+    """
     figure = mains.plot(engine="plotly", show_bases=True)
     assert figure.layout.yaxis.range == tuple(
         figure.layout.updatemenus[0].buttons[0].args[1]["yaxis.range"]
@@ -280,9 +294,10 @@ def test_the_explorer_of_amounts_keeps_them_when_the_term_is_switched(mains):
 
 @pytest.mark.filterwarnings("error")
 def test_amounts_in_the_thousands_are_drawn_without_an_overflow():
-    """NEON: Effects above 709 have no float64 exponential: ``plot("g")`` stopped with "'yerr' must
-    not contain negative values", and a curve was missing where its exponential was infinite.
-    ``scale="response"`` still asks for the exponential: it is cut where its interval is."""
+    """Pin large additive effects (> 709) against overflow and clip factors at ``exp(±500)``.
+
+    Without this, ``exp(effect)`` overflows float64 and raises error-bar or axis-limit errors.
+    """
     from superglm.plotting import plot_interaction
 
     own = sg.interaction(FactorSmooth("x", group="h", basis="sz", name="own"))
@@ -303,8 +318,11 @@ def test_amounts_in_the_thousands_are_drawn_without_an_overflow():
 
 @pytest.mark.parametrize("term", ["x", "o"])
 def test_a_blank_level_stands_at_the_amount_it_adds(term):
-    """NEON: Without this the marker of the blank rows and its interval are exponentials beside a
-    curve of amounts. A wide interval is still cut, so the curve keeps half the height."""
+    """Pin blank-row markers and intervals on an identity link to additive amounts in both engines.
+
+    Without this, the blank-row marker and its error bars exponentiate the effect beside an
+    additive curve.
+    """
     declared = sg.s("x", k=8, missing="level") if term == "x" else ordered(missing="level")
     model = fitted([declared, sg.cat("g", base="A")], blank=term)
     level = model.term_inference(term).missing
@@ -320,9 +338,11 @@ def test_a_blank_level_stands_at_the_amount_it_adds(term):
 
 @pytest.mark.parametrize("term", ["x", "o"])
 def test_a_far_blank_level_is_marked_at_the_edge_and_the_curve_keeps_its_height(term):
-    """NEON: Without this the explorer's marker "off the axis" lies inside the band of a curve, and
-    an ordered factor's blank level stretches the axis until the curve is flat. matplotlib and the
-    explorer place it alike."""
+    """Pin clipped out-of-range blank-row markers to the panel edge in matplotlib and Plotly.
+
+    Without this, Plotly places an "off the axis" marker inside the curve's confidence band,
+    and an ordered factor's extreme blank level flattens the fitted curve.
+    """
     declared = sg.s("x", k=8, missing="level") if term == "x" else ordered(missing="level")
     model = fitted([declared, sg.cat("g", base="A")], blank=term, far=-100.0)
     ax, figure = model.plot(term).axes[0], model.plot(engine="plotly")
@@ -338,7 +358,10 @@ def test_a_far_blank_level_is_marked_at_the_edge_and_the_curve_keeps_its_height(
 
 
 def test_the_line_of_a_change_point_crosses_the_whole_panel():
-    """NEON: Without this the explorer's line at a change point ends inside the curve's band."""
+    """Pin Plotly change-point lines to span the full y-axis range past the confidence band.
+
+    Without this, a change-point vertical line stops inside the curve's confidence band.
+    """
     rising, falling = sg.Constraint.fit.increasing, sg.Constraint.fit.decreasing
     found = sg.change_point(within=(1.0, 4.0))
     hill = sg.s("x", k=8, constraint=rising.below(found) & falling.above(found))
@@ -351,10 +374,11 @@ def test_the_line_of_a_change_point_crosses_the_whole_panel():
 
 
 def test_the_link_button_shows_the_chosen_term_and_calls_nothing_a_relativity():
-    """NEON: Without this the Link button of a log link shows every term at once when there are
-    bases, and keeps "Relativity" in an ordered curve's tooltip and the factor of a number's blank
-    rows in the legend. The dropdown alone says which traces are visible, and bases have points on
-    the link scale only."""
+    """Pin the Plotly Link toggle to isolate the active term's bases and clear relativity labels.
+
+    Without this, clicking Link shows basis traces for every term at once, keeps "Relativity"
+    in ordered-curve tooltips, and leaves exponentiated blank-level values in numeric legends.
+    """
     terms = [ordered(), sg.s("x", k=6), sg.s("v", k=5), sg.term("z", sg.Numeric(missing="level"))]
     model = fitted(terms, blank="z", family="poisson", link="log")
     opened = model.plot(engine="plotly", show_bases=True)
@@ -387,9 +411,11 @@ OFFSETS = {
 
 @pytest.mark.parametrize("family", OFFSETS)
 def test_an_offset_is_drawn_as_the_terms_beside_it_are(family):
-    """NEON: Without this the offset's panel is a factor beside effects (a log link with
-    ``scale="link"``), or an amount under an axis called "Relativity" with no effect at 1 (a
-    Gaussian with ``scale="response"``, and a logit)."""
+    """Pin locked offset panels to match the figure's display scale across families and engines.
+
+    Without this, the offset panel draws factors beside link-scale effects on Poisson, or
+    additive amounts under a "Relativity" label on logit and Gaussian ``scale="response"``.
+    """
     X, eta, rng = book()
     offset = np.log(rng.uniform(0.5, 2.0, len(X)))
     eta = 0.5 * eta + offset
@@ -413,15 +439,17 @@ def test_an_offset_is_drawn_as_the_terms_beside_it_are(family):
         (trace,) = [trace for trace in figure.data if trace.name.startswith("(offset)")]
         np.testing.assert_array_equal(trace.y, drawn)
         relayout = figure.layout.updatemenus[-1].buttons[-1].args[1]
-        if family != "poisson":  # NEON: the log link's dropdown goes back to the factors
+        if family != "poisson":  # Log-link term dropdown resets to response-scale factors.
             assert relayout["yaxis.title.text"] == name and f"{name}: " in trace.hovertemplate
             assert relayout["shapes[0].y0"] == (1.0 if factor else 0.0)
 
 
 def test_a_wide_band_beside_a_factor_smooth_leaves_the_line_a_third_of_the_height():
-    """NEON: A factor's axis stops at three times the curve's maximum there, which for an amount
-    below 0 lies under the curve. Without its own rule the line of amounts is flat or cut off.
-    A curve with a jump is drawn with a gap, a ``NaN``, which the limit must pass over."""
+    """Pin the additive y-axis limit beside an ``sz`` term, skipping ``NaN`` jump gaps.
+
+    Without its own span rule, the multiplicative ``3 * max`` upper limit lies below negative
+    additive curves and flattens or clips the line.
+    """
     from superglm.plotting import plot_term
     from superglm.plotting.shown import shown_as
 

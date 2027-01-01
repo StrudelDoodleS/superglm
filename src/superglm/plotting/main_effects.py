@@ -192,7 +192,7 @@ def _plot_spline_panel(ax, ti: TermInference, interval: str | None, show_knots: 
         low, high = ax.get_ylim()
         if shown.multiplies:
             ax.set_ylim(top=min(high, 3.0 * np.nanmax(rel)))
-        elif reach := np.nanmax(rel) - np.nanmin(rel):  # NEON: the line keeps a third of the height
+        elif reach := np.nanmax(rel) - np.nanmin(rel):  # Curve keeps at least 1/3 of height.
             ax.set_ylim(max(low, np.nanmin(rel) - reach), min(high, np.nanmax(rel) + reach))
 
     if show_knots and ti.spline is not None and ti.spline.interior_knots.size > 0:
@@ -349,7 +349,7 @@ def plot_term(
     title, subtitle : str, optional
         Title and subtitle.
     shown : Shown
-        NEON: Which numbers are drawn and what they are called; the factor by default.
+        Display scale and labels for plotted values; defaults to multiplicative factors.
 
     Returns
     -------
@@ -719,7 +719,7 @@ def plot_relativities(
     title, subtitle : str, optional
         Figure-level title and subtitle.
     shown : Shown
-        NEON: Which numbers are drawn and what they are called; the factor by default.
+        Display scale and labels for plotted values; defaults to multiplicative factors.
 
     Returns
     -------

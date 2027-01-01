@@ -1107,7 +1107,7 @@ def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float)
     from superglm.features.interaction import slopes_at_averages
     from superglm.inference._term_types import critical_value
 
-    ratio = transform_for_link(model._link).kind != "additive"  # NEON: an odds ratio on a logit
+    ratio = transform_for_link(model._link).kind != "additive"  # Includes logit odds ratios.
     printed, read, reach, alone = {row.name: row for row in rows}, {}, {}, []
     shared = getattr(model, "_shared_noise", None)
     for name, spec in model._specs.items():
