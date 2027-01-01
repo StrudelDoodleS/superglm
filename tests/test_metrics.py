@@ -4566,3 +4566,33 @@ def test_face_fit_covariance_keeps_a_penalty_term_dominated_beyond_one_over_eps(
         rtol=1e-7,
     )
     np.testing.assert_allclose(np.diag(augmented), np.diag(expected), rtol=1e-7)
+
+
+@pytest.mark.parametrize("fraction", [None, 0.0, 0.5])
+def test_leverage_under_a_ridge_penalty_matches_the_closed_form(fraction):
+    """NEON: Leverage under ``Ridge`` and ``GroupElasticNet`` is ``diag(X (X'X + k I)^-1 X')``.
+
+    NEON: Read on the training rows, on other rows and on other weights; ``k`` is the penalty's
+    curvature on each one-column group, ``fraction`` the elastic net's group part.
+    """
+    from superglm.penalties.group_elastic_net import GroupElasticNet
+    from superglm.penalties.ridge import Ridge
+
+    rng = np.random.default_rng(0)
+    values = rng.normal(size=(60, 8))
+    X = pd.DataFrame(values, columns=list("abcdefgh"))
+    y = values @ np.ones(8) + rng.normal(size=60)
+    if fraction is None:
+        penalty, curvature = Ridge(lambda1=20.0), 20.0
+    else:
+        penalty = GroupElasticNet(lambda1=20.0, alpha=fraction)
+        curvature = 20.0 * (1.0 - fraction)
+    terms = {name: Numeric() for name in X}
+    model = SuperGLM(family="gaussian", features=terms, penalty=penalty).fit(X, y)
+    assert np.all(model.result.beta != 0.0)
+    for rows, weight in ((slice(None), 1.0), (slice(0, 40), 1.0), (slice(None), 2.0)):
+        block = values[rows] - values[rows].mean(axis=0)
+        inverse = np.linalg.inv(weight * block.T @ block + curvature * np.eye(8))
+        expected = 1.0 / len(block) + weight * np.sum((block @ inverse) * block, axis=1)
+        found = model.metrics(X.iloc[rows], y[rows], sample_weight=np.full(len(block), weight))
+        np.testing.assert_allclose(found.leverage, expected, rtol=1e-9)

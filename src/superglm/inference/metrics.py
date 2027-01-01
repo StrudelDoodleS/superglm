@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from functools import cache, cached_property, partial
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -19,7 +19,6 @@ from superglm._tweedie import _compound_survival
 from superglm._weight_units import (
     dispersion_standard_deviation,
     likelihood_scale,
-    scale_penalties,
     scaled_standard_errors,
     solved_weights,
     solver_dispersion,
@@ -48,8 +47,6 @@ from superglm.inference.coef_tables import (  # noqa: F401
     term_test_bases,
 )
 from superglm.inference.covariance import (  # noqa: F401
-    _active_penalty_matrix,
-    _active_penalty_root,
     _second_diff_penalty,
     augmented_group_diagonal,
     covariance_selected_block,
@@ -75,6 +72,7 @@ from superglm.model.state_ops import (
     beside_held,
     fit_contrast_estimable,
     fit_intercept_centre,
+    fitted_quadratic_penalty,
     rank_intercept_centre,
     rank_standard_error_mask,
     refit_shows_every_standard_error,
@@ -319,7 +317,9 @@ def _certified_coefficient_rank(
     root: NDArray | None = None,
 ):
     """Certify ambiguous raw penalized geometry with observation rows."""
-    decomposition = decompose_gram_if_authoritative(raw_gram + penalty, psd_by_construction=True)
+    decomposition = decompose_gram_if_authoritative(
+        raw_gram + penalty, psd_by_construction=True, rows=len(W)
+    )
     if decomposition is not None:
         return decomposition
     return decompose_factor(_penalized_factor(design, W, penalty, root=root))
@@ -338,7 +338,9 @@ def _certified_profile_rank(
     """Return the certified centered Hessian decomposition for covariance."""
     if not np.any(penalty):
         return data_rank
-    decomposition = decompose_gram_if_authoritative(data_gram + penalty, psd_by_construction=True)
+    decomposition = decompose_gram_if_authoritative(
+        data_gram + penalty, psd_by_construction=True, rows=len(W)
+    )
     if decomposition is not None:
         return decomposition
     return decompose_factor(_penalized_factor(design, W, penalty, centred=True, root=root))
@@ -1681,7 +1683,7 @@ class ModelMetrics:
             X_a = EvaluationDesign(self._model, self._design_frame, selected_columns)
             # public rows: the decomposition's centre is theirs
             inverse, augmented = self._reformed_covariance(
-                X_a, W, active_groups, self._model._dm.group_matrices, face, centre_shift=None
+                X_a, W, active_groups, face, centre_shift=None
             )
             return X_a, W, inverse, augmented, active_groups
 
@@ -1709,7 +1711,6 @@ class ModelMetrics:
             X_a,
             W,
             active_groups,
-            self._dm.group_matrices,
             face,
             centre_shift=_public_intercept_shift(self._model, active_groups, X_a.p),
         )
@@ -1746,7 +1747,7 @@ class ModelMetrics:
         fit = self._model._fit_inference_info
         return fit["XtWX_inv_aug"], fit["active_groups"]
 
-    def _reformed_covariance(self, X_a, W, active_groups, group_matrices, face, *, centre_shift):
+    def _reformed_covariance(self, X_a, W, active_groups, face, *, centre_shift):
         """The coefficient inverse and augmented covariance re-formed on these rows and weights.
 
         Forming them decides, and records on this reader, the coefficient mask
@@ -1754,15 +1755,13 @@ class ModelMetrics:
         rows' weighted column mean less ``centre_shift``) and the centred data Gram.
         """
         beta = self._result.beta
-        lam2 = scale_penalties(fitted_lambda2(self._model), self._geometry_weight_exponent)
-        penalty_terms = (group_matrices, self._groups, active_groups, lam2)
-        reml_penalties = getattr(self._model, "_reml_penalties", None)
-        S_active = _active_penalty_matrix(*penalty_terms, reml_penalties=reml_penalties)
+        # one stacked root for the face's decompositions and the covariance's
+        S_active, root = fitted_quadratic_penalty(
+            self._model, beta, active_groups, self._geometry_weight_exponent
+        )
         XtWX, XtW1, centered_data_gram = weighted_moments(X_a, W)
         self.__dict__["_active_centered_data_gram"] = centered_data_gram
         data_rank = _certified_data_rank(X_a, W, centered_data_gram, XtW1, S_active)
-        # one stacked root for the face's decompositions and the covariance's
-        root = cache(partial(_active_penalty_root, *penalty_terms, reml_penalties=reml_penalties))
         inverse, profile_rank = self._reformed_ranks(
             X_a, W, XtWX, XtW1, centered_data_gram, S_active, data_rank, face, root
         )
