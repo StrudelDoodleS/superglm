@@ -1212,3 +1212,26 @@ def test_an_interaction_cell_without_an_estimate_is_named_under_every_reference(
         with pytest.warns(sg.NonEstimablePredictionWarning, match="1 row"):
             errors = link_standard_errors(fitted._model, frame.drop_duplicates())[:, 1]
         assert np.isnan(errors).tolist() == [True, False, False, False]
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.2])
+def test_a_tweedie_whose_power_runs_to_2_is_read_as_the_gamma_it_is(shift):
+    """NEON: Pin the error of a truncated Tweedie's dispersion on gamma amounts to ``GammaLS``'s.
+
+    Nothing is left to curve in the power there. Taken for an anchor, the criterion's -5e-9 ended
+    ``fit_reml()`` in an error, or made the dispersion's error a sixth too small.
+    """
+    rng = np.random.default_rng(5 if shift else 0)
+    x = rng.random(600 if shift else 400)
+    kept = slice(None)
+    if shift:  # The rows of one fold, on which the fit ended in an error.
+        rng.choice(list("ab"), 600)
+        x = x + rng.normal(0.0, shift, 600)
+        kept = np.sort(np.random.RandomState(2).permutation(600)[200:])
+    y = np.ceil(rng.gamma(4.0, np.exp(1.0 + x) / 4.0))[kept]
+    frame = pd.DataFrame({"x": x[kept]})
+    power = sg.SuperLSS(sg.TweedieLSS(), mean=[]).fit_reml(frame, y, truncation=(0.0, None))
+    gamma = sg.SuperLSS(sg.GammaLS(), mean=[]).fit_reml(frame, y)
+    assert power.result_.converged and power.result_.coefficients[2] > 15.0
+    found, cv = (np.sqrt(model.covariance_[1, 1]) for model in (power, gamma))
+    assert found == pytest.approx(2.0 * cv, rel=0.02)

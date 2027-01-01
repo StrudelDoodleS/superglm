@@ -372,10 +372,13 @@ def slopes_left(
         assert moves is not None
         # Omit the anchor where the criterion curves materially downwards, avoiding indefinite
         # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
+        # NEON: Omit it too where a coefficient has no curvature of its own left, however little it
+        # curves downwards: a Tweedie's power that runs to 2 left the refit without one.
         # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
         # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
         if (
             held is not None
+            and np.all(np.diag(held.curvature) >= 0.0)
             and np.linalg.eigvalsh(moves.T @ held.curvature @ moves)[0] > -_NO_INFORMATION
         ):
             own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
