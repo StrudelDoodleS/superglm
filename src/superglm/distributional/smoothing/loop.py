@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from superglm.distributional.family import (
     DistributionalFamily,
     FamilyLikelihoodPlan,
+    expected_information_provider,
 )
 from superglm.distributional.layout import StackedLayout
 from superglm.distributional.results.endpoint_evidence import (
@@ -95,7 +96,6 @@ from superglm.distributional.smoothing.initialization import (
     _estimated,
     has_second_start,
     prepare_distributional_initialization,
-    starts_below,
 )
 from superglm.distributional.smoothing.newton import (
     BracketAttempt,
@@ -480,12 +480,9 @@ _SECOND_START = 10.0
 class _FailedStartError(Exception):
     """NEON: A coefficient fit made before the first accepted round did not converge.
 
-    ``work`` counts what the search did, and ``ended`` is true where it was the start fit, which
+    Its arguments are the search's ``SearchWork`` and whether the start fit itself failed, which
     leaves the search nowhere to go.
     """
-
-    def __init__(self, work: SearchWork, ended: bool) -> None:
-        self.work, self.ended = work, ended
 
 
 def fit_distributional_efs(
@@ -550,29 +547,33 @@ def fit_distributional_efs(
             search.fit_start(lambdas, initial, bounded_as_complete)
         return search.run()
 
-    given = family, layout, likelihood_plan, lambdas, outer_config
-    first = second = None
+    # NEON: The start is the family's own fallback strength, not one scaled by its information.
+    fallback = (
+        not (lambdas or outer_config.initial_lambda is not None)
+        and getattr(family, "starting_lambda", 0.1) < _SECOND_START
+        and expected_information_provider(family, likelihood_plan) is None
+    )
+    first, second, ended = None, None, False
     left: list[SearchWork] = []
     try:
-        first = searched(False, leave=starts_below(_SECOND_START, *given))
+        first = searched(False, leave=fallback and bool(_estimated(layout)))
     except _FailedStartError as failed:
-        left.append(failed.work)
-        ended = failed.ended
-    if has_second_start(*given):
+        work, ended = failed.args
+        left.append(work)
+    if has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
         second = searched(True)
-    if first is None and not (ended and second is not None and second.converged):
+    if first is None and not (ended and second and second.converged):
         first = searched(False, replace(outer_config, initial_lambda=_SECOND_START))
         if not first.converged:
             left.append(SearchWork.of(first))
             first = searched(False)
     if first is None or (
-        second is not None
+        second
         and second.converged
         and not (first.converged and second.objective >= first.objective - _SAME_OBJECTIVE)
     ):
         first, second = second, first
-    if second is not None:
-        left.append(SearchWork.of(second))
+    left += [SearchWork.of(second)] if second else []
     return replace(first, set_aside=SearchWork(*map(sum, zip(*left)))) if left else first
 
 
