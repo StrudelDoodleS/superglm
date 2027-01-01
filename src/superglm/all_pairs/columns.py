@@ -48,34 +48,33 @@ def pair_columns(codes, levels, *, weights=None, scale=None) -> PairColumns:
     rows, width = codes.shape
     weights = _checked_weights(weights, rows)
     counted = weights > 0
+    scale = _checked_scale(scale, width)
     offsets = np.concatenate(([0], np.cumsum(levels)))
     shares = np.zeros(offsets[-1])
     commonest = np.zeros(width, np.int64)
-    constant = np.zeros(width, bool)
+    alike: dict[bytes, list[int]] = {}
     for c in range(width):
-        column, own = codes[:, c], weights
-        seen = counted & (column >= 0)
-        if not seen.all():
-            column, own = column[seen], own[seen]
-        mass = np.bincount(column, weights=own, minlength=levels[c])
-        if len(column):
-            shares[offsets[c] : offsets[c + 1]] = mass / mass.sum()
-        counts = np.bincount(column, minlength=levels[c])
+        place = codes[:, c] + 1  # 0 is unseen
+        mass = np.bincount(place, weights, levels[c] + 1)[1:]
+        shares[offsets[c] : offsets[c + 1]] = mass / (mass.sum() or 1.0)
+        counts = np.bincount(place[counted], minlength=levels[c] + 1)[1:]
         commonest[c] = counts.argmax()
-        constant[c] = np.count_nonzero(counts) < 2
-    scale = _checked_scale(scale, width)
-    scale[constant] = scale[:, constant] = 0.0
-    _leave_out_copies(codes if counted.all() else codes[counted], levels, scale)
-    columns = PairColumns(codes, levels, offsets, shares, commonest, scale, counted)
-    for array in vars(columns).values():
-        array.flags.writeable = False
-    return columns
+        if np.count_nonzero(counts) < 2:
+            scale[c] = scale[:, c] = 0.0
+        copies = alike.setdefault(_partition(place[counted], levels[c]), [])
+        scale[copies, c] = 0.0
+        copies.append(c)
+    return PairColumns(codes, levels, offsets, shares, commonest, scale, counted)
+
+
+def used_columns(columns) -> NDArray[np.int64]:
+    """The columns that are in some pair kept, ascending."""
+    return np.flatnonzero((columns.scale > 0.0).any(axis=0) | (columns.scale > 0.0).any(axis=1))
 
 
 def _checked_levels(levels) -> NDArray[np.int64]:
     levels = np.asarray(levels)
-    whole = levels.size == 0 or np.issubdtype(levels.dtype, np.integer)
-    if levels.ndim != 1 or not whole or (levels < 1).any():
+    if levels.ndim != 1 or not np.issubdtype(levels.dtype, np.integer) or (levels < 1).any():
         raise ValueError("NEON: levels must be a list of whole numbers from 1, one a column")
     return levels.astype(np.int64)
 
@@ -83,23 +82,21 @@ def _checked_levels(levels) -> NDArray[np.int64]:
 def checked_codes(codes, levels: NDArray[np.int64]) -> NDArray[np.int32]:
     """The codes as a column-ordered copy, refused unless each lies in -1 to its column's levels less 1."""
     codes = np.asarray(codes)
-    if codes.ndim != 2 or not (codes.size == 0 or np.issubdtype(codes.dtype, np.integer)):
+    if codes.ndim != 2 or not np.issubdtype(codes.dtype, np.integer):
         raise ValueError("NEON: codes must be a two-dimensional array of integer level numbers")
     if codes.shape[1] != len(levels):
         raise ValueError(
             f"NEON: codes has {codes.shape[1]} columns and levels gives the number of levels of "
             f"{len(levels)} columns"
         )
-    wide = codes.size and (codes.min() < -1 or codes.max() > np.iinfo(np.int32).max)
-    codes = np.array(codes, dtype=np.int64 if wide else np.int32, order="F")  # read by column
-    for c in range(codes.shape[1] if len(codes) else 0):
-        low, high = codes[:, c].min(), codes[:, c].max()
-        if low < -1 or high >= levels[c]:
-            raise ValueError(
-                f"NEON: column {c} has level numbers from {low} to {high}; they must run from "
-                f"-1 (unseen) to {levels[c] - 1}, one less than its number of levels"
-            )
-    return codes.astype(np.int32, copy=False)
+    bad = np.flatnonzero((codes.min(0, initial=0) < -1) | (codes.max(0, initial=0) >= levels))
+    if len(bad):
+        column = codes[:, bad[0]]
+        raise ValueError(
+            f"NEON: column {bad[0]} has level numbers from {column.min()} to {column.max()}; they "
+            f"must run from -1 (unseen) to {levels[bad[0]] - 1}, one less than its number of levels"
+        )
+    return np.array(codes, dtype=np.int32, order="F")  # read by column
 
 
 def _checked_weights(weights, rows: int) -> NDArray[np.float64]:
@@ -124,22 +121,10 @@ def _checked_scale(scale, width: int) -> NDArray[np.float64]:
     return np.triu(scale, 1)
 
 
-def _leave_out_copies(codes, levels, scale) -> None:
-    """Set ``scale`` to 0 in place for pairs of columns equal up to the names of their levels."""
-    alike: dict[bytes, list[int]] = {}
-    for c in range(codes.shape[1]):
-        renamed = _by_first_row(codes[:, c], levels[c])
-        same = alike.setdefault(blake2b(renamed, digest_size=16).digest(), [])
-        for other in same:
-            if np.array_equal(renamed, _by_first_row(codes[:, other], levels[other])):
-                scale[other, c] = 0.0
-        same.append(c)
-
-
-def _by_first_row(column, levels: int) -> NDArray[np.int32]:
-    """The column with each level renamed to the row it first appears in, so copies become equal."""
-    row = np.arange(len(column), dtype=np.int32)
+def _partition(place, levels: int) -> bytes:
+    """A digest of how a column splits the rows: the same for columns equal up to their levels' names."""
+    row = np.arange(len(place), dtype=np.int32)
     first = np.empty(levels + 1, np.int32)
-    first[column[::-1]] = row[::-1]  # the last assignment to a repeated index stands
-    first[-1] = -1
-    return first[column]
+    first[place[::-1]] = row[::-1]  # the last assignment to a repeated index stands
+    first[0] = -1
+    return blake2b(first[place], digest_size=16).digest()
