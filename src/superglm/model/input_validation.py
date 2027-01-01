@@ -11,7 +11,13 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._count_lattice import _not_a_whole_number
+from superglm._count_lattice import (
+    SHARE_TOLERANCE,
+    WHOLE_TRIALS_TOLERANCE,
+    _not_a_whole_number,
+    recorded_share,
+    row_trials,
+)
 from superglm._frame import EagerFrame, as_eager_frame
 from superglm._utils import contract_weights
 from superglm.distributions import (
@@ -29,8 +35,9 @@ class PriorWeightLatticeWarning(UserWarning):
     """Warned when responses or weights lack an exact discrete probability law.
 
     Emitted for non-integral Poisson or negative-binomial responses under
-    ``weight_semantics="frequency"``, and for non-unit ``sample_weight`` on
-    binary ``Binomial`` fits under ``weight_semantics="prior"``. Reported
+    ``weight_semantics="frequency"``, and (NEON) for a ``sample_weight`` that is
+    not a whole number of trials on rows of 0 and 1 in ``Binomial`` fits under
+    ``weight_semantics="prior"``. Reported
     log-likelihood, AIC, and BIC are then quasi-likelihood values rather than
     exact probabilities; for fixed-parameter fits, coefficients and deviance
     are unaffected.
@@ -46,10 +53,6 @@ class FractionalFrequencyWeightWarning(UserWarning):
     or exposures.
     """
 
-
-#: Absolute slack when testing a weight for unity.  Values sit near 1 here, so
-#: magnitude scaling is not in play and a plain tolerance is the right shape.
-_UNIT_WEIGHT_TOLERANCE = 1e-9
 
 #: What the caller is doing with theta, which decides how far an interpolated
 #: density reaches. The family alone cannot say: a finished auto-theta fit
@@ -138,33 +141,66 @@ def _warn_frequency_counting_response(
 
 
 def _warn_prior_weighted_binomial(weights: NDArray) -> None:
-    """Warn when a prior-weighted binomial response cannot normalise.
+    """NEON: Warn when a prior weight on a row of 0 or 1 is not a whole number of trials.
 
-    The prior construction is ``w Y ~ Binomial(w, mu)``, but ``y`` is pinned
-    to ``{0, 1}``, so only the outcomes with masses ``(1 - mu)**w`` and
-    ``mu**w`` are reachable, and they sum to 1 only at ``w == 1``. Unlike
-    Poisson and the negative binomial, every non-unit prior weight on a
-    binomial response therefore reports a sub- or super-probability.
+    NEON: ``w Y ~ Binomial(w, mu)`` needs a whole ``w``. At a fractional one only the masses
+    ``(1 - mu)**w`` and ``mu**w`` can occur, and they do not sum to 1.
     """
     # Carried rows only: a zero-weight binomial row has log density exactly 0.0.
-    off = (weights > 0.0) & (np.abs(weights - 1.0) > _UNIT_WEIGHT_TOLERANCE)
+    trials = row_trials(weights, PRIOR_WEIGHTS)
+    off = (weights > 0.0) & (np.abs(weights - trials) > WHOLE_TRIALS_TOLERANCE)
     count = int(np.count_nonzero(off))
     if count == 0:
         return
     import warnings
 
     warnings.warn(
-        f"{count} of {len(weights)} rows carry a non-unit sample_weight under "
-        'weight_semantics="prior" with a Binomial family. The prior '
-        "construction reads w as a trial count, but the response is pinned to "
-        "{0, 1}, so only the all-failure and all-success outcomes are "
-        "reachable and their masses ((1-mu)**w and mu**w) do not sum to one. "
-        "Coefficients, fitted means and deviance are unaffected, but the "
-        "reported log-likelihood, AIC and BIC are not an exact density. Use "
-        'weight_semantics="frequency" if the weights are replication counts.',
+        f"NEON: {count} of {len(weights)} rows carry a sample_weight that is not a whole number "
+        'under weight_semantics="prior" with a Binomial family, where a weight is the row\'s '
+        "number of trials. The chances of all noes and all yeses, (1-mu)**w and mu**w, do not "
+        "sum to one. Coefficients, fitted means and deviance are unaffected, but the "
+        "reported log-likelihood, AIC and BIC are not an exact density, and quantile residuals "
+        "read each such row as one trial.",
         PriorWeightLatticeWarning,
         stacklevel=5,
     )
+
+
+def refuse_shares_without_trials(y: NDArray, weights: NDArray, weight_semantics: str) -> None:
+    """NEON: Refuse a binomial share between 0 and 1 that is no whole count out of its trials.
+
+    NEON: The trials are the prior weights. Each message says what to pass instead. Rows of
+    weight 0 are not read.
+    """
+    split = (weights > 0.0) & (y > 0.0) & (y < 1.0)
+    if not np.any(split):
+        return
+    first = int(np.flatnonzero(split)[0])
+    found = f"NEON: y holds shares between 0 and 1 (row {first}: {y[first]:.6g}), "
+    if weight_semantics != PRIOR_WEIGHTS:
+        raise ValueError(
+            f'{found}and under weight_semantics="{weight_semantics}" sample_weight says how '
+            "often a row of 0 or 1 occurred. For shares of yeses use "
+            'weight_semantics="prior" with sample_weight=trials.'
+        )
+    if np.all(weights[weights > 0.0] == 1.0):
+        raise ValueError(
+            f"{found}but every row has one trial. Pass the number of trials behind each share "
+            "as sample_weight=trials. For a share that is not a count out of a number, use "
+            "SuperLSS with BetaLSS()."
+        )
+    trials = row_trials(weights, weight_semantics)
+    share = recorded_share(y, weights, weight_semantics)
+    broken = np.flatnonzero(split & (np.rint(trials * share) / trials != share))
+    if broken.size:
+        row = broken[0]
+        raise ValueError(
+            f"NEON: {broken.size} of {len(y)} rows have a share that is no whole number of yeses "
+            f"out of a whole number of trials (row {row}: y = {y[row]:.6g} at sample_weight "
+            f"{weights[row]:.6g} gives {y[row] * weights[row]:.6g} yeses). Pass y = yeses / trials "
+            f"and sample_weight=trials; a share may be off by less than {SHARE_TOLERANCE:g}. If "
+            "the shares were rounded further, pass np.rint(y * trials) / trials."
+        )
 
 
 def _check_frequency_counts(weights: NDArray, weight_semantics: str) -> None:
@@ -206,12 +242,15 @@ def _check_counting_lattice(
     *,
     theta_role: str | None = None,
 ) -> None:
-    """Warn about replicated counting responses and prior binomial weights.
+    """Warn about replicated counting responses and prior binomial weights. NEON: Refuse a
+    binomial share without its trials.
 
     Prior Poisson/NB rates may be deliberately adjusted, or carry round-off
     from dividing counts by exposure. They are accepted without an integrality
     warning; fitting and likelihood evaluation use the supplied values.
     """
+    if isinstance(family, Binomial):
+        refuse_shares_without_trials(y, weights, weight_semantics)
     if weight_semantics in (FREQUENCY_WEIGHTS, CASE_WEIGHTS):
         # Replication and case weights leave each row's counting support unchanged.
         if not isinstance(family, Poisson | NegativeBinomial):

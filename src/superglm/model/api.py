@@ -119,8 +119,9 @@ class SuperGLM:
             For parameterized families use Distribution objects:
             ``Tweedie(p=1.5)``, ``NegativeBinomial(theta=1.0)``, or
             the ``families`` module (e.g. ``families.tweedie(p=1.5)``).
-            For ``"binomial"``, y must be in {0, 1} and ``predict()`` returns
-            probabilities.
+            NEON: For ``"binomial"``, y is 0 or 1, or the share of yeses in a row of
+            several trials with the number of trials as ``sample_weight``, and
+            ``predict()`` returns probabilities.
         link : str or Link, optional
             Link function. Defaults to the family's configured default link.
         penalty : str or Penalty, optional

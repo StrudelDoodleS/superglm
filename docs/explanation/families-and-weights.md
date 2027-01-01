@@ -9,7 +9,7 @@
 | `NegativeBinomial(theta=1.0)` | V(μ) = μ + μ²/θ | log | Overdispersed counts and rates |
 | `Gamma()` | V(μ) = μ² | log | Positive continuous outcomes (e.g. durations, costs, claim severity) |
 | `Tweedie(p=1.5)` | V(μ) = μᵖ | log | Non-negative outcomes with zeros (e.g. rainfall, pure premium) |
-| `Binomial()` | V(μ) = μ(1 − μ) | logit | Binary classification |
+| `Binomial()` | V(μ) = μ(1 − μ) | logit | NEON: Yes/no outcomes, one trial a row or several |
 
 The native API examples below assume `features` is an explicit mapping from
 input columns to feature specs, such as `{"age": Numeric()}`. SuperGLM does
@@ -26,6 +26,50 @@ model = SuperGLM(family="binomial", selection_penalty=0, features=features)
 model.fit(df, y)
 probabilities = model.predict(df)  # returns P(Y=1)
 ```
+
+### NEON: Rows of several trials
+
+NEON: A row can stand for several yes/no trials, such as 30 yeses in 200 trials. Pass the share of
+yeses as `y` and the number of trials as `sample_weight`:
+
+```python
+import pandas as pd
+from superglm import Categorical, SuperGLM
+
+letters = pd.DataFrame(
+    {"subject": ["short", "short", "long", "long"], "sent": [200, 150, 180, 40], "opened": [30, 27, 18, 5]}
+)
+model = SuperGLM(family="binomial", selection_penalty=0, features={"subject": Categorical()})
+model.fit(letters, letters["opened"] / letters["sent"], sample_weight=letters["sent"])
+```
+
+NEON: The same rows written out one a trial, 0 or 1 each, give the same curves, standard errors,
+degrees of freedom and p-values. R's `glm` takes the same two inputs (`weights = trials`). What
+differs from the rows written out:
+
+- **NEON: Log likelihood, AIC and BIC.** They count the ways to choose each row's yeses among its
+  trials, a constant that no comparison of models on the same rows sees. BIC counts rows, not
+  trials, as in R.
+- **NEON: Deviance.** It is measured from the model that fits each row's share exactly, so
+  `explained_deviance` says how much of the spread between rows the model explains.
+- **NEON: Overdispersion can be seen.** `metrics().pearson_chi2` divided by `n - effective_df` is
+  near 1 when the trials of a row are independent with one chance, and above 1 when rows vary more
+  than that. Quantile residuals and the checks built on them see it too. On rows of one trial
+  neither can.
+
+NEON: Pass the same trials to every method that takes `y`: `metrics`, `drop1`, `cross_validate`,
+`compare`, `actual_expected_table`, `offset_check`. Rules:
+
+- NEON: A share is read as the nearest whole number of yeses and may lie less than 0.001 from it,
+  so 0.333 of 3 is one yes. R's `glm` warns once the count is 0.001 off, and then reads the
+  nearest count too. A share further off is refused; `np.rint(y * trials) / trials` repairs shares
+  rounded to fewer decimals. Above 500 trials every share lies that close to a whole count, so this
+  check says nothing there.
+- NEON: A row of 0 trials is left out of the fit.
+- NEON: Shares need `weight_semantics="prior"`, the default. Under `"frequency"` and `"case"` a
+  weight says how often a row of 0 or 1 occurred.
+- NEON: A share that is not a count out of a number, such as the part of a day spent asleep, needs
+  `SuperLSS` with `BetaLSS`.
 
 The default link is logit. Alternative links can be passed via `link=`:
 
@@ -695,5 +739,6 @@ There is no quasi-Poisson or quasi-binomial path: Poisson and Binomial pin
 `phi = 1` with no overdispersion escape hatch. For overdispersed counts use
 `NegativeBinomial("auto")` (theta absorbs the overdispersion) or a Tweedie
 in `1 < p < 2`; for overdispersed binary data no shipped family applies.
-`Binomial` is Bernoulli-only by contract — grouped binomial data must be
-expanded to one row per trial (or use frequency weights on 0/1 rows).
+NEON: A binomial row may hold several trials (see *Rows of several trials* above). Rows
+that vary more than the binomial allows show it in Pearson's statistic, and standard
+errors then read too small; `cluster=` widens them for rows that share a group.

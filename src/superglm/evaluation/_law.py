@@ -46,6 +46,7 @@ from superglm._count_lattice import (
     between_counts,
     negative_binomial_tail,
     recorded_count,
+    recorded_share,
     refuse_broken_counts,
 )
 from superglm._roundoff import UNIT_ROUNDOFF
@@ -552,7 +553,10 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     _refuse_outside_support(type(family).__name__, outcome, positions, lower, upper)
     # A count law reads the outcome y as the count w y, on its lattice when y is a recorded
     # rate, a whole count k stored as k / w.
-    quasi = (recorded_count(outcome, precision) / precision != outcome) & lattice
+    # NEON: A typed share (0.333 of 3) is read at its whole count by the log score.
+    typed = isinstance(family, Binomial)
+    counted = recorded_share(outcome, precision, "prior") if typed else outcome
+    quasi = (recorded_count(counted, precision) / precision != counted) & lattice
     return RowLaw(
         kind="law",
         source="SuperGLM",
@@ -598,11 +602,15 @@ def glm_rows_above(
     Validates finite outcomes (and integer counts for discrete families), resolves
     ``above`` via :func:`row_amounts`, and evaluates ``P(Y > amount)`` at ``mu``.
     """
+    from superglm.distributions import Binomial
+
     if not np.all(np.isfinite(outcome)):
         raise ValueError(
             "Every row with positive weight requires a finite outcome; give other rows weight zero."
         )
     precision, dispersion = _glm_dispersion(model, weights)
+    if isinstance(model._distribution, Binomial):
+        outcome = recorded_share(outcome, precision, "prior")
     law, _, _, lattice, _ = _glm_family_law(model._distribution, mu, outcome, precision, dispersion)
     if lattice:
         refuse_broken_counts(outcome, precision, positions)
@@ -974,7 +982,7 @@ def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
 
 def _binomial_law(
     p: NDArray, q: NDArray, successes: NDArray, trials: NDArray
-) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
+) -> tuple[GridCdf, Callable[[], NDArray], Callable[[], NDArray]]:
     """The share ``C / n`` with ``C`` binomial of ``n`` trials, at ``successes = n y``.
 
     ``p`` and its complement ``q`` are the model's, each at the row's own predictor, so a
@@ -1001,12 +1009,29 @@ def _binomial_law(
     )  # fmt: skip
 
     def log_score() -> NDArray[np.float64]:
-        return -_binomial_log_mass(successes, trials, p, q)
+        count = trials * recorded_share(successes / trials, trials, "prior")
+        return -_binomial_log_mass(count, trials, p, q)
 
     def crps() -> NDArray[np.float64]:
         return _binomial_crps(p, q, successes, trials) / trials
 
     return cdf, log_score, crps
+
+
+def binomial_tails(
+    p: NDArray, q: NDArray, yes: NDArray, trials: NDArray
+) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+    """NEON: ``P(C < k)``, ``P(C <= k)``, ``P(C >= k)`` and ``P(C > k)`` of each row's count ``k = yes``,
+    each read on its own side, with ``P(C < k) <= P(C <= k)`` kept through rounding."""
+    law, at = _binomial_law(p, q, yes, trials)[0], np.arange(len(p))
+    below, own = (yes - 1.0) / trials, yes / trials
+    less, from_own = law.point(below, at), law.point(below, at, above=True)
+    return (
+        less,
+        np.maximum(less, law.point(own, at)),
+        from_own,
+        np.minimum(from_own, law.point(own, at, above=True)),
+    )
 
 
 #: A binomial row's first window reaches this many standard deviations, and

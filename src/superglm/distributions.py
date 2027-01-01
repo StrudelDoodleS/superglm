@@ -13,8 +13,9 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
-from scipy.special import betaln, gammaln, xlogy
+from scipy.special import betaln, gammaln, xlog1py, xlogy
 
+from superglm._count_lattice import recorded_share
 from superglm._roundoff import EPS
 from superglm._utils import declared
 
@@ -131,6 +132,12 @@ def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArra
         *(np.asarray(value, dtype=np.float64) for value in (x, n, p, q))
     )
     return _saddle_point_log_mass(count, trials - count, trials, trials * chance, trials * other)
+
+
+def _own_share_log_likelihood(y: NDArray) -> NDArray:
+    """NEON: ``y log y + (1 - y) log(1 - y)``: the log likelihood per trial of the model that fits
+    each share exactly, 0 at a share of 0 or 1."""
+    return xlogy(y, y) + xlog1py(1.0 - y, -y)
 
 
 def _saddle_point_log_mass(
@@ -322,24 +329,23 @@ UNIT_INTERVAL = MeanDomain(positive=True, upper=1.0, clip=(1e-7, 1 - 1e-7), star
 class ResponseSupport:
     """The responses a family's density is defined on; ``check`` refuses any other.
 
-    Nonnegative, strictly positive when ``positive``, or 0 and 1 only when
-    ``binary``. ``family`` names the class in the refusal, so a subclass is
+    NEON: Nonnegative, strictly positive when ``positive``, or between 0 and 1
+    when ``share``. ``family`` names the class in the refusal, so a subclass is
     refused in its parent's words.
     """
 
     family: str
     positive: bool = False
-    binary: bool = False
+    share: bool = False
 
     def check(self, y: NDArray) -> None:
-        if self.binary:
-            bad = ~np.isin(y, [0, 1])
+        if self.share:
+            bad = (y < 0.0) | (y > 1.0)
             if np.any(bad):
-                n_bad = int(np.sum(bad))
-                vals = np.unique(y[bad])[:5]
                 raise ValueError(
-                    f"{self.family} family requires y in {{0, 1}}, "
-                    f"but found {n_bad} invalid values (e.g. {vals})."
+                    f"NEON: {self.family} family requires y between 0 and 1, but found "
+                    f"{int(np.sum(bad))} values outside (e.g. {np.unique(y[bad])[:5]}). If y "
+                    "counts the yeses, pass y / trials as y and sample_weight=trials."
                 )
         elif self.positive:
             if np.any(y <= 0.0):
@@ -664,18 +670,19 @@ class NegativeBinomial:
 
 
 class Binomial:
-    """Bernoulli distribution with variance ``V(mu) = mu * (1 - mu)``.
+    """NEON: Binomial distribution of a share of yeses, with variance ``V(mu) = mu * (1 - mu)``.
 
-    For binary responses ``y`` in ``{0, 1}`` (single-trial Bernoulli GLM;
-    multi-trial ``Binomial(n, p)`` counts are not modelled). Under the default
-    ``weight_semantics="prior"``, non-unit ``sample_weight`` scales the
-    exponential-dispersion prior weight (and warns via
-    :class:`PriorWeightLatticeWarning`); under ``weight_semantics="frequency"``,
-    ``sample_weight`` is a case/replication weight.
+    NEON: ``y`` is 0 or 1 for a row of one trial. For a row of several trials it is the share
+    of yeses, with the number of trials as ``sample_weight`` under the default
+    ``weight_semantics="prior"``: 30 yeses in 200 trials is ``y = 0.15`` at weight 200. The same
+    rows written out one a trial give the same model. A share is read as the nearest whole count
+    of yeses and may lie less than 0.001 from it, so three decimals are enough. Fractional
+    weights fit on rows of 0 and 1, with a :class:`PriorWeightLatticeWarning`. Under
+    ``weight_semantics="frequency"`` a weight says how often a row of 0 or 1 occurred.
     """
 
     mean_domain = UNIT_INTERVAL
-    response_support = ResponseSupport("Binomial", binary=True)
+    response_support = ResponseSupport("Binomial", share=True)
 
     @property
     def scale_known(self) -> bool:
@@ -698,10 +705,16 @@ class Binomial:
         return -2.0 * np.ones_like(mu)
 
     def deviance_unit(self, y: NDArray, mu: NDArray) -> NDArray:
-        """Bernoulli unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
+        """NEON: Binomial unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
-        # For Bernoulli y in {0,1}: d = -2[y·log(μ) + (1-y)·log(1-μ)]
-        return -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
+        # NEON: At y of 0 or 1 the model that fits each row exactly has log likelihood 0.
+        deviance = -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
+        split = (y > 0.0) & (y < 1.0)
+        if np.any(split):
+            # NEON: D(y, μ) + D(1-y, 1-μ), D(a, m) = a log(a/m) - a + m: never below 0 near y = μ.
+            exact = _poisson_half_deviance(y, mu_safe) + _poisson_half_deviance(1 - y, 1 - mu_safe)
+            deviance = np.where(split, 2 * exact, deviance)
+        return deviance
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Bernoulli log-likelihood."""
@@ -838,7 +851,7 @@ def validate_response(y: NDArray, family: Distribution) -> None:
     """Validate the response vector for the given family.
 
     Raises ValueError for a response outside the family's declared
-    ``response_support`` (non-binary for binomial, negative for Poisson),
+    ``response_support`` (NEON: outside 0 to 1 for binomial, negative for Poisson),
     then runs the family's own ``validate_response`` hook.
     """
     if not np.all(np.isfinite(y)):
@@ -971,13 +984,15 @@ def prior_weight_log_density(
         # w is the trial count and y the success proportion (R's binomial
         # convention). On y in {0, 1} the coefficient is exactly 1, so the prior
         # and frequency forms coincide.
+        # NEON: A typed share (0.333 of 3) is read at its whole count, as R's glm reads it.
+        count = w * recorded_share(y, w, "prior")
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
         wy = w * y
         contribution = wy * np.log(mu_safe) + (w - wy) * np.log1p(-mu_safe)
         shared = (w > 0.0) & (wy != 0.0) & (wy != w)
         if np.any(shared):
             chance = mu_safe[shared]
-            contribution[shared] = _binomial_log_mass(wy[shared], w[shared], chance, 1 - chance)
+            contribution[shared] = _binomial_log_mass(count[shared], w[shared], chance, 1 - chance)
         return np.where(w > 0.0, contribution, 0.0)
     if isinstance(family, Tweedie):
         # Already the prior form: the compound-Poisson density evaluator takes

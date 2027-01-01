@@ -96,9 +96,9 @@ class TestValidateResponse:
     def test_valid_binary(self):
         validate_response(np.array([0.0, 1.0, 0.0, 1.0]), Binomial())
 
-    def test_invalid_values_raises(self):
-        with pytest.raises(ValueError, match="Binomial family requires y"):
-            validate_response(np.array([0.0, 0.5, 1.0]), Binomial())
+    def test_a_share_is_a_response(self):
+        """NEON: A share needs its trials, which the weight check reads, not this one."""
+        validate_response(np.array([0.0, 0.5, 1.0]), Binomial())
 
     def test_count_data_raises(self):
         with pytest.raises(ValueError, match="Binomial family requires y"):

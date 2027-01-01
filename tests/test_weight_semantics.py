@@ -1189,11 +1189,10 @@ class TestTheContractReachesTheSmoothingParameters:
 
 
 class TestTheBinomialPriorFormIsNotNormalised:
-    """``w Y ~ Binomial(w, mu)`` needs y on ``{0, 1/w, ..., 1}``.
+    """NEON: ``w Y ~ Binomial(w, mu)`` needs a whole ``w``.
 
-    ``validate_response`` pins y to ``{0, 1}``, so only the all-failure and
-    all-success outcomes are reachable and their masses sum to one only at
-    ``w == 1``.  The binomial coefficient is exactly 1 at both endpoints, which
+    NEON: At a fractional ``w`` only the all-failure and all-success outcomes are
+    reachable and their masses sum to one only at ``w == 1``.  The binomial coefficient is exactly 1 at both endpoints, which
     makes each term look exact on its own -- that is what makes this easy to
     miss, and it is not the same thing as a distribution.
     """
@@ -1266,7 +1265,7 @@ class TestTheBinomialPriorFormIsNotNormalised:
         frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
         linear = 0.5 + 0.8 * frame["x"].to_numpy()
         y = rng.binomial(1, 1.0 / (1.0 + np.exp(-linear))).astype(float)
-        weights = np.full(n, 3.0)
+        weights = np.full(n, 2.5)  # NEON: 3.0 is three trials, a proper law
 
         model = SuperGLM(
             family=Binomial(),
@@ -1716,7 +1715,7 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
         linear = 0.5 + 0.8 * frame["x"].to_numpy()
         y = rng.binomial(1, 1.0 / (1.0 + np.exp(-linear))).astype(float)
-        weights = np.full(n, 3.0)
+        weights = np.full(n, 2.5)
         weights[:5] = 0.0
 
         with warnings_module.catch_warnings(record=True) as caught:
@@ -1729,7 +1728,7 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         message = next(
             str(c.message) for c in caught if issubclass(c.category, PriorWeightLatticeWarning)
         )
-        assert message.startswith(f"{n - 5} of {n} rows")
+        assert f"{n - 5} of {n} rows" in message
 
 
 class TestPriorRateEvaluationIsQuiet:

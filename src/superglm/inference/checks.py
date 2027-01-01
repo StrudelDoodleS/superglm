@@ -104,6 +104,7 @@ import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
 from scipy import special
 
+from superglm._count_lattice import recorded_share, row_trials
 from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale, solved_size
@@ -399,10 +400,9 @@ def _simulate_response(
         return drawn
 
     if isinstance(family, Binomial):
-        # As in `_quantile_residuals`: the prior likelihood's masses at y in {0, 1}
-        # do not sum to one for w != 1, so no uniform PIT exists; Bernoulli(mu)
-        # keeps the envelope a valid reference band.
-        return rng.binomial(n=1, p=mu).astype(float)
+        # NEON: The share of yeses in the trials `_quantile_residuals` reads.
+        trials = row_trials(weights, weight_semantics)
+        return rng.binomial(n=trials.astype(np.int64), p=mu) / trials
 
     return None
 
@@ -2433,7 +2433,9 @@ def _table(
     exact = _poisson_counts(family, y, w, weight_semantics)
     # Event counts among trials; simulated replicates still use the normal statistic.
     counted = isinstance(family, Binomial) and totals is None
-    counted = counted and _poisson_counts(Poisson(), y, w, weight_semantics)
+    counted = counted and _poisson_counts(
+        Poisson(), recorded_share(y, w, weight_semantics), w, weight_semantics
+    )
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:

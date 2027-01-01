@@ -843,7 +843,7 @@ def test_auto_detect_refit_validates_new_complex_column_from_constructor_intent(
 @pytest.mark.parametrize(
     ("family", "y", "message"),
     [
-        (Binomial(), np.array([0.0, 0.5]), "Binomial family requires y in"),
+        (Binomial(), np.array([0.0, 0.5]), "every row has one trial"),
         (Poisson(), np.array([0.0, -1.0]), "Poisson family requires nonnegative y"),
         (
             NegativeBinomial(theta=2.0),

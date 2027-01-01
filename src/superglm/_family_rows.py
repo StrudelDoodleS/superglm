@@ -195,9 +195,13 @@ def _bernoulli_arguments(mu, low, high, chance, negated) -> None:  # pragma: no 
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
-def _bernoulli_deviance(y, log_chance, log_rest, out) -> None:  # pragma: no cover - compiled
+def _bernoulli_deviance(y, log_chance, log_rest, out) -> int:  # pragma: no cover - compiled
+    """NEON: Unit deviance of a response of 0 or 1, and how many rows hold a share between."""
+    shares = 0
     for i in range(y.size):
         out[i] = -2.0 * (y[i] * log_chance[i] + (1.0 - y[i]) * log_rest[i])
+        shares += 0.0 < y[i] < 1.0
+    return shares
 
 
 @njit(cache=True, nogil=True, error_model="numpy")
@@ -345,7 +349,8 @@ def _unit_deviance(family: Any, y: NDArray, mu: NDArray) -> tuple[NDArray, NDArr
     if kind is Binomial:
         first, second, out, rest = np.empty((4, y.size))
         _bernoulli_arguments(mu, 1e-15, 1 - 1e-15, first, second)
-        _bernoulli_deviance(y, np.log(first, out=out), np.log1p(second, out=rest), out)
+        if _bernoulli_deviance(y, np.log(first, out=out), np.log1p(second, out=rest), out):
+            return family.deviance_unit(y, mu), none
         return out, none
     out, work = np.empty((2, y.size))
     close, left = np.empty((2, y.size), dtype=np.intp)

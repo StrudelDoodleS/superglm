@@ -716,7 +716,8 @@ def _glm_forecast(
     from superglm._frame import as_eager_frame
     from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
-    from superglm.distributions import NegativeBinomial
+    from superglm.distributions import Binomial, NegativeBinomial
+    from superglm.model.input_validation import refuse_shares_without_trials
     from superglm.solvers.dispersion import model_weight_semantics
 
     if getattr(model, "result", None) is None:
@@ -749,6 +750,8 @@ def _glm_forecast(
     elif np.all(np.isfinite(kept)):
         phi = float(likelihood_scale(model.result).phi)
         try:
+            if isinstance(family, Binomial):
+                refuse_shares_without_trials(response, weights, semantics)
             draw = _glm_law_sampler(family, kept, precision, phi)
         except ValueError as error:
             note = str(error)

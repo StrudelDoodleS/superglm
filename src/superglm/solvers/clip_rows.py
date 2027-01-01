@@ -45,7 +45,12 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import Binomial, Distribution, clip_mu
+from superglm.distributions import (
+    Binomial,
+    Distribution,
+    _own_share_log_likelihood,
+    clip_mu,
+)
 from superglm.links import (
     CloglogLink,
     Link,
@@ -598,9 +603,9 @@ def tail_rows_readable(link: object, y: NDArray, eta: NDArray, weights: NDArray)
 
 
 def tail_deviance(link: object, y: NDArray, eta: NDArray, weights: NDArray) -> NDArray:
-    """``-2 w l`` per row at the unclipped ``eta``: the binomial unit deviance, unclipped."""
+    """NEON: ``w`` times the binomial unit deviance per row, at the unclipped ``eta``."""
     with np.errstate(invalid="ignore"):
-        return -2.0 * weights * tail_rows(link, y, eta)[0]
+        return -2.0 * weights * (tail_rows(link, y, eta)[0] - _own_share_log_likelihood(y))
 
 
 def likelihood_deviance(
@@ -880,7 +885,7 @@ class HeldRows:
     non-event's score of ``tail_rows``:
 
     ================= ======================================================
-    unit deviance     ``-2 [y log p + (1 - y) log(1 - p)]``
+    unit deviance     ``-2 [y log p + (1 - y) log(1 - p)]``, NEON: less the same at ``p = y``
     response residual ``y - p = y (1 - p) - (1 - y) p``
     Pearson residual  ``(y - p) / sqrt(p (1 - p)) = y sqrt(e1 / e0) - (1 - y) sqrt(e0 / e1)``
     working residual  ``(y - p) / p' = y / e0 - (1 - y) / e1``
@@ -932,7 +937,8 @@ class HeldRows:
 
     @property
     def deviance(self) -> NDArray:
-        return -2.0 * _by_outcome(self.y, self.log_p, self.log_q)
+        own = _own_share_log_likelihood(self.y)
+        return -2.0 * (_by_outcome(self.y, self.log_p, self.log_q) - own)
 
     @property
     def complement(self) -> NDArray:
@@ -969,8 +975,8 @@ class HeldRows:
             event = np.where(np.isinf(self.non_event_score), np.exp(-self.eta), event)
             return _by_outcome(self.y, event, -1.0 / self.event_score)
 
-    def weighted_log_likelihood(self, weights: NDArray) -> NDArray:
-        """``w`` times the binomial log likelihood, an exact 0 on a row of weight 0.
+    def _weighted_kernel(self, weights: NDArray) -> NDArray:
+        """NEON: ``w`` times the log likelihood per trial, without the binomial coefficient; 0 at weight 0.
 
         ``y (w log p) + (1 - y) (w log(1 - p))``. The one term an
         ordinary predictor overflows is the cloglog non-event's ``log(1 - p) =
@@ -986,10 +992,25 @@ class HeldRows:
             rows = _by_outcome(self.y, weight * self.log_p, non_event)
         return np.where(weight > 0.0, rows, -0.0)
 
+    def weighted_log_likelihood(self, weights: NDArray) -> NDArray:
+        """NEON: Each row's binomial log likelihood at ``w`` trials, an exact 0 at weight 0."""
+        rows = self._weighted_kernel(weights)
+        split = (self.y > 0.0) & (self.y < 1.0)
+        if np.any(split):
+            trials = np.asarray(weights, dtype=np.float64)[self.index][split]
+            yes = np.rint(trials * self.y[split])
+            from scipy.special import betaln
+
+            # NEON: log of "trials choose yes"; 0 at a weight of 0.
+            rows[split] -= betaln(yes + 1.0, trials - yes + 1.0) + np.log1p(trials)
+        return rows
+
     def weighted_deviance(self, weights: NDArray) -> NDArray:
         """``w`` times the unit deviance, an exact 0 on a row of weight 0."""
+        weight = np.asarray(weights, dtype=np.float64)[self.index]
         with np.errstate(over="ignore"):
-            return -2.0 * self.weighted_log_likelihood(weights)
+            own = weight * _own_share_log_likelihood(self.y)
+            return -2.0 * (self._weighted_kernel(weights) - own)
 
     def pearson(self, weights: NDArray) -> NDArray:
         """``sqrt(w)`` times the Pearson residual, an exact 0 on a row of weight 0.

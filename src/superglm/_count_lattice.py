@@ -4,6 +4,8 @@ Entry points: ``_not_a_whole_number`` flags non-integer counts, ``recorded_count
 float64 rate to its underlying count, ``between_counts`` and ``refuse_broken_counts``
 place thresholds between counts and reject non-integer outcomes, and
 ``negative_binomial_tail`` evaluates the NB2 distribution function and survival function.
+NEON: ``row_trials`` gives the number of yes/no trials a binomial row stands for and
+``recorded_share`` the whole count its share was typed from.
 """
 
 from __future__ import annotations
@@ -20,6 +22,37 @@ COUNT_OUTCOMES = (
     "sample_weight); under frequency or case weights, pass raw counts with "
     "sample_weight=weight."
 )
+
+
+#: NEON: Absolute slack when testing a weight for a whole number of trials: a count that came
+#: through arithmetic, such as ``0.1 * 30``.
+WHOLE_TRIALS_TOLERANCE = 1e-9
+#: NEON: A share lies less than this from a whole count over its trials when it was typed with
+#: three decimals, rounded or cut off (0.667 or 0.666 of 3). R's ``glm`` allows 0.001 on the count
+#: instead, and warns at 37 yeses in 300 typed as 0.123 (36.9).
+SHARE_TOLERANCE = 1e-3
+
+
+def row_trials(weights: NDArray, weight_semantics: str) -> NDArray[np.float64]:
+    """NEON: Return each binomial row's number of trials: its prior weight where that is whole, else 1.
+
+    NEON: A frequency or case weight says how often a row occurred, so the row is one trial. A
+    fractional prior weight has no binomial law, and its row is read as one trial too.
+    """
+    trials = np.maximum(np.rint(weights), 1.0)
+    whole = np.abs(weights - trials) <= WHOLE_TRIALS_TOLERANCE
+    return np.where(whole & (weight_semantics == "prior"), trials, 1.0)
+
+
+def recorded_share(y: NDArray, weights: NDArray, weight_semantics: str) -> NDArray[np.float64]:
+    """NEON: Return each share as the whole count out of its trials it was typed from, 0.333 of 3 as 1 / 3.
+
+    NEON: A share ``SHARE_TOLERANCE`` or more from every such count comes back as it is, as does
+    any response of a row of one trial.
+    """
+    trials = row_trials(weights, weight_semantics)
+    nearest = np.rint(trials * y) / trials
+    return np.where((trials > 1.0) & (np.abs(nearest - y) < SHARE_TOLERANCE), nearest, y)
 
 
 def _not_a_whole_number(values: NDArray) -> NDArray:
@@ -115,5 +148,7 @@ __all__ = [
     "between_counts",
     "negative_binomial_tail",
     "recorded_count",
+    "recorded_share",
     "refuse_broken_counts",
+    "row_trials",
 ]
