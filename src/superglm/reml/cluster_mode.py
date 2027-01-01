@@ -253,8 +253,8 @@ class Mode:
     def scale(self) -> NDArray[np.float64]:
         """Curvature-weighted standard deviation per column of ``(centred intercept, all slopes)``.
 
-        Zero-variance columns (including the intercept) return ``1.0``. NEON: the levels of
-        ``effect`` are not centred, as in ``spread``.
+        The levels of ``effect`` are not centred (as in ``spread``). Zero-variance columns and the
+        leading intercept return ``1.0``.
         """
         size = self.spread / self.data[0, 0]
         return np.where(size > 0.0, np.sqrt(np.maximum(size, 0.0)), 1.0)

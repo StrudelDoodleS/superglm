@@ -75,8 +75,8 @@ from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
-# NEON: Reciprocal condition number from which ``_inverse`` drops no direction (its own limit is
-# 1e-12 of the largest eigenvalue), so the Cholesky solve below takes the same step.
+# Minimum reciprocal condition number for accepting ``_posvx`` in ``_toward`` before falling back
+# to ``_inverse``, matching ``_inverse``'s ``1e-12`` eigenvalue cutoff.
 _APART = 1e-12
 (_posvx,) = scipy.linalg.get_lapack_funcs(("posvx",), dtype=np.float64)
 _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgError)

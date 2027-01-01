@@ -278,13 +278,13 @@ def measure(
 
 
 def _spanned(known: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Return an orthonormal row basis spanning ``rows`` after normalising each non-zero row.
+    """Return an orthonormal row basis spanning orthonormal ``known`` and ``rows``.
 
-    NEON: it also spans ``known``, the basis so far.
+    Each non-zero row of ``rows`` is normalised before joining ``known``.
     """
     size = np.linalg.norm(rows, axis=1, keepdims=True)
     rows = rows / np.where(size > 0.0, size, 1.0)
-    # NEON: Overlapping runs settle the same directions again; those ``known`` holds add nothing.
+    # Overlapping runs settle the same directions again; drop any that ``known`` already spans.
     rows = rows[np.linalg.norm(rows - rows @ known.T @ known, axis=1) > 1e-8]
     _, values, axes = np.linalg.svd(np.vstack([known, rows]), full_matrices=False)
     return axes[values > 1e-8 * max(float(np.max(values, initial=0.0)), 1e-300)]

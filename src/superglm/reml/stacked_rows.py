@@ -105,7 +105,7 @@ class StackedRows(DesignMatrix):
     def without(self, terms: Mapping[int, int]) -> StackedRows:
         """Return a ``StackedRows`` view omitting term ``terms[k]`` from each predictor ``k``.
 
-        Preserves ``whole`` and the remaining columns' ``middles``.
+        Records ``self`` in ``whole`` and keeps the remaining columns' ``middles``.
         """
         states, middles, start = [], list(self.middles), 0
         for k, state in enumerate(self.states):
