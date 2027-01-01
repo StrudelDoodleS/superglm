@@ -204,7 +204,7 @@ def blank_beside(fitted, X, parameter, levels):
 
 
 @pytest.mark.parametrize("bounds, counted", [((0.5, None), "ABC"), ((None, 2.0), "ABCD")])
-@pytest.mark.parametrize("parameter", ["dispersion", "mean"])
+@pytest.mark.parametrize("parameter", ["dispersion", "zero", "mean"])
 def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):
     """Only an upper cap bound keeps an upward-separating level in the blank-row average.
 
@@ -218,7 +218,8 @@ def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter
     if parameter == "mean":
         lss, more = sg.SuperLSS(sg.GammaLS(), mean=[term]), {"censored": gone}
     else:
-        lss, more = sg.SuperLSS(sg.TweedieLSS(), dispersion=[term]), {}
+        family = sg.TweedieLSS() if parameter == "dispersion" else sg.Hurdle(sg.GammaLS())
+        lss, more = sg.SuperLSS(family, **{parameter: [term]}), {}
         y = np.where(gone | (rng.random(len(X)) < 0.4), 0.0, y)
     fitted = warned(lambda: lss.fit(X, y, **more))[0]
     blank, others = blank_beside(fitted, X, parameter, counted)

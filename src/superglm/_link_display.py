@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from superglm.inference._term_types import _MAX_LOG_REL
-from superglm.links import Link, _is_shifted_log_link, outside_eta_domain
+from superglm.links import Link, PowerLink, _is_shifted_log_link, outside_eta_domain
 
 Kind = Literal["relativity", "inverse_theta", "additive"]
 
@@ -115,7 +115,7 @@ def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10
 
 def link_name(link: Link) -> str:
     """The short name of ``link`` that labels read: ``log``, ``floored_log``, ``logit``,
-    ``identity``, else the class name without ``Link`` in snake case.
+    ``identity``, else the class name without ``Link`` in snake case, NEON: and a power's exponent.
 
     A link is named by what its inverse does, never by its class, so a subclass that
     changes the mapping is not read as its parent.
@@ -132,7 +132,8 @@ def link_name(link: Link) -> str:
         if _inverse_is(link, _LINK_PROBE):
             return "identity"
     stem = type(link).__name__.removesuffix("Link") or type(link).__name__
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
+    power = f"({link.power:g})" if isinstance(link, PowerLink) else ""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower() + power
 
 
 def transform_named(name: str) -> DisplayTransform:

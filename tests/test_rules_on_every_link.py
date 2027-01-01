@@ -245,6 +245,13 @@ def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
     )
     with pytest.raises(ValueError, match="'area:half': .* needs numbers above 0"):
         _fitted("logit", [area, half, pair], X.assign(half=np.where(X["x"] > 5, "high", "low")))
+    of = functools.partial(sg.SuperGLM, family="gamma", selection_penalty=0.0)
+    inverse = of(link=sg.PowerLink(-1.0), terms=[sg.s("x", k=6)]).fit(X, 1.0 + X["x"])
+    square = of(
+        link=sg.PowerLink(2.0), terms=[sg.s("x", k=6, constraint=C.cap(-0.5, 0.5, against=inverse))]
+    )
+    with pytest.raises(ValueError, match=r"power\(-1\) link"):
+        square.fit(X, 1.0 + X["x"])
 
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
