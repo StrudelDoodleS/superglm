@@ -91,8 +91,8 @@ class ProjectedProfile:
     / lam``. Its error is second order in the residual of that regression.
     """
 
-    def __init__(self, small: Projection, fixed: SmoothingPoint, freedom: int):
-        self.small, self.fixed, self.freedom = small, fixed, freedom
+    def __init__(self, small: Projection, fixed: SmoothingPoint, freedom: int, least: float):
+        self.small, self.fixed, self.freedom, self.least = small, fixed, freedom, least
         values, self.vectors = np.linalg.eigh(small.outer)
         self._values = np.maximum(values, 0.0)
         self._loads = self.vectors.T @ small.right
@@ -106,28 +106,28 @@ class ProjectedProfile:
         clear = self._values > 1e-12 * self.largest
         first = np.divide(squares, self._values, where=clear, out=np.zeros_like(squares))
         weights = np.divide(first, self._values, where=clear, out=np.zeros_like(squares))
-        return weights, np.mean(self.small.squares[1:]) - first.sum()
+        return weights, max(np.mean(self.small.squares[1:]) - first.sum(), 0.0)
 
     def _losses(self, shrinkages: NDArray) -> NDArray:
         """Each target's penalised residual sum of squares, (targets, shrinkages)."""
         shrunk = 1.0 / (self._values[:, None] + shrinkages)
-        return self.small.squares[:, None] - (self._loads.T**2) @ shrunk
+        losses = self.small.squares[:, None] - (self._loads.T**2) @ shrunk
+        losses[0] = np.maximum(losses[0], self.least)
+        return np.maximum(losses, 0.0)  # NEON: rounding can take a probe's below zero
 
     def criterion(self, shrinkages: NDArray) -> NDArray:
         shrinkages = np.asarray(shrinkages, dtype=float)
         weights, rest = self._log_weights
         ratio = np.log1p(self._values[:, None] / shrinkages)
         logs = weights @ ratio + rest / shrinkages
-        loss = np.maximum(self._losses(shrinkages)[0], np.finfo(float).tiny)
-        return self.freedom * np.log(loss) + logs + self.fixed.log_det
+        return self.freedom * np.log(self._losses(shrinkages)[0]) + logs + self.fixed.log_det
 
     def slope(self, shrinkages: NDArray) -> NDArray:
         shrinkages = np.asarray(shrinkages, dtype=float)
         losses = self._losses(shrinkages)
         shrunk = 1.0 / (self._values[:, None] + shrinkages)
         energy = shrinkages * (self._loads[:, 0] ** 2 @ shrunk**2)
-        scale = np.maximum(losses[0], np.finfo(float).tiny) / self.freedom
-        return losses[1:].mean(axis=0) / shrinkages - energy / scale
+        return losses[1:].mean(axis=0) / shrinkages - energy / losses[0] * self.freedom
 
     def solutions(self, shrinkage: float) -> tuple[NDArray, NDArray]:
         """Named coefficients and pair directions of every target's regression."""
@@ -161,7 +161,7 @@ class ProjectedProfile:
             shares[:, -1] = losses[1:]
             shares /= shrinkage
         pull = fixed.apply(b)
-        energy[:-1] = b @ pull
+        energy[:-1] = np.maximum(b @ pull, 0.0)
         energy[-1] = shrinkage * (c @ c) if np.isfinite(shrinkage) else 0.0
         edf = np.append(fixed.rank_terms - fixed.traces, 0.0)
         edf = self._with_probes(edf, shares, shrinkage) if probes else edf

@@ -1191,6 +1191,26 @@ def test_pairs_that_fit_exactly_finish_unconverged(route):
     np.testing.assert_allclose(fit.fitted, y, atol=1e-3)
 
 
+@pytest.mark.parametrize("seed", [16, 37])
+def test_a_ridge_and_pairs_that_fit_every_row_together_finish_unconverged(seed):
+    """45 ridge columns and 60 coordinates of pairs on 60 rows that hold next to no noise.
+
+    REML sends the noise to zero, and the loss with it below the rounding of the stored vectors.
+    """
+    rng = np.random.default_rng(seed)
+    kernel = ExplicitKernel(np.column_stack([rng.integers(0, levels, 60) for levels in (4, 5, 6)]))
+    ridge = rng.normal(size=(60, 45))
+    y = ridge @ rng.normal(size=45) + kernel.Z @ rng.normal(size=kernel.cells)
+    y = y + 1e-3 * rng.normal(size=60)
+    fit = fit_pairs(
+        ExplicitNamed(np.column_stack([np.ones(60), ridge])),
+        [Penalty(slice(1, 46), np.ones(45), 45)], kernel, y, route="krylov",
+    )  # fmt: skip
+    assert not fit.converged and 0.0 < fit.scale < 1e-3
+    assert fit.pairs_edf > 0.0 and fit.named_edf[0] + fit.pairs_edf < 60.0
+    assert weighted_rms(fit.fitted - y) < 1e-3
+
+
 @pytest.mark.parametrize("route", ["direct", "krylov"])
 def test_chunks_of_rows_and_named_columns_change_nothing(monkeypatch, route):
     """600 rows in pieces of 250, each in chunks of 61 and a ragged last; 13 named columns by 3."""

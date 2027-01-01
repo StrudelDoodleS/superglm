@@ -41,7 +41,8 @@ class PairsFit:
     bound on the weighted root mean square distance of ``fitted`` from the converged fit at these
     smoothing values;
     ``rounds`` times the smoothing was re-estimated; ``products`` vectors passed to the kernel;
-    ``route`` "named only" when no pair is left to fit; ``converged`` false when a limit stopped it.
+    ``route`` "named only" when no pair is left to fit; ``converged`` false when a limit stopped it,
+    the solve missed the tolerance or no noise is left to estimate.
     """
 
     coefficients: NDArray

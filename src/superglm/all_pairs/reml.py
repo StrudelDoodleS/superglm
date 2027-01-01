@@ -76,7 +76,8 @@ class _NamedOnly:
                 plain=fixed.back(half),
                 squares=np.maximum(self.square - np.sum(half**2, axis=0), 0.0),
             )
-            self._last = ProjectedProfile(small, fixed, self.data.freedom)
+            least = self.data.rows * _EPS * self.square
+            self._last = ProjectedProfile(small, fixed, self.data.freedom, least)
         return self._last
 
     def distance(self, one: Point, two: Point) -> float:
@@ -139,13 +140,14 @@ def fit_pairs(
     ``kernel.columns``); ``response`` one value a row, ignored where the weight is zero;
     ``weights`` precision weights, default one, noise variance is scale / weight, only rows with
     positive weight count; ``probes`` random regressions behind the effective coefficients on the
-    iterative route, 8 or more, more probes give a smaller ``log_shrinkage_error``; ``seed`` fixes them, the
-    same seed gives the same fit; ``start`` smoothing values and shrinkage to begin from;
-    ``route`` "auto" picks the cheaper by predicted work, "direct" is exact, "krylov" iterative;
-    ``tolerance`` share of the fitted values' typical statistical error allowed to the solve and
-    to the last change; ``max_rounds`` most times the smoothing is re-estimated, 0 keeps
-    ``start`` and only solves. The fit runs on ``kernel.threads`` threads; their number changes
-    no bit of it below 2,000 named coefficients, and rounding alone above.
+    iterative route, 8 or more, more probes give a smaller ``log_shrinkage_error``; ``seed`` fixes
+    them, the same seed gives the same fit; ``start`` smoothing values and shrinkage (inf for no
+    pairs) to begin from, moved into the range that is searched; ``route`` "auto" picks the cheaper
+    by predicted work, "direct" is exact, "krylov" iterative; ``tolerance`` share of the fitted
+    values' typical statistical error allowed to the solve and to the last change; ``max_rounds``
+    most times the smoothing is re-estimated, 0 keeps ``start`` as it is and only solves. The fit
+    runs on ``kernel.threads`` threads; their number changes no bit of it below 2,000 named
+    coefficients, and rounding alone above.
 
     NEON facts, warns: ``RuntimeWarning`` when the named terms fit the response exactly; the scale
     is then nan and no pairs are fitted.

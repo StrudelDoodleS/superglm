@@ -72,7 +72,8 @@ class _Stored:
         if self._profile is None or moved or grown:
             self.taken.extend()
             small = self.taken.project(self._whiten)
-            self._profile = ProjectedProfile(small, self.taken.fixed, self.data.freedom)
+            least = SPACE_FLOOR * self.space.target_squares[0]  # of single-precision images
+            self._profile = ProjectedProfile(small, self.taken.fixed, self.data.freedom, least)
         return self._profile
 
     def compress(self, keep: NDArray) -> float:

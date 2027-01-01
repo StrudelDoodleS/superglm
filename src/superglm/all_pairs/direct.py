@@ -26,6 +26,8 @@ from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.named import NamedDesign, Smoothing, against, lower_factor
 from superglm.all_pairs.profile import Point
 
+_EPS = float(np.finfo(np.float64).eps)
+
 # Predicted seconds on one core, set on whole fits of made-up tables on 31 December 2026 and 1
 # January 2027 (a busy server, so good to about a third). Exact against iterative, by rows and pair
 # coordinates, with interactions from weak to strong: 20,000 rows: 0.12 to 0.21 and 0.15 to 0.43 s
@@ -231,7 +233,7 @@ class DirectPairs:
         At the solution the residuals over the shrinkage are another, but so long at a small one
         that their last digits outweigh ``pairs``. What ``Z'WZ`` holds only by rounding is left out.
         """
-        floor = len(self.values) * np.finfo(float).eps * self.values.max(initial=0.0)
+        floor = len(self.values) * _EPS * self.values.max(initial=0.0)
         inverse = np.divide(1.0, self.values, where=self.values > floor, out=0.0 * self.values)
         rows = self.weights * self.fitted(inverse * pairs)
         return rows + self.weights * self.fitted(inverse * (pairs - self.gather(rows)))
@@ -255,9 +257,10 @@ class DirectProfile:
         self.direct, self.freedom = direct, freedom
         self.fixed, self._matrix = smoothing.at(lambdas), smoothing.matrix(lambdas)
         # C = Z'WZ - Z'WX A^-1 X'WZ. When the named terms span the pairs, only rounding is left.
-        whole = float(direct.values.sum())
+        whole, rounding = float(direct.values.sum()), len(direct.contrasts.codes) * _EPS
         left = whole - float(np.sum(self.fixed.half(direct.named) ** 2))
-        flat = left <= max(len(direct.contrasts.codes), 1) * np.finfo(float).eps * whole
+        flat = left <= rounding * whole
+        self.least = rounding * direct.square
         self.largest = 0.0 if flat else float(direct.values.max(initial=0.0))
 
     def _solve(self, shrinkage: float) -> _Solve:
@@ -269,7 +272,7 @@ class DirectProfile:
         named = cho_solve((factor, True), right, check_finite=False)
         pairs = shrunk * (direct.right - direct.named.T @ named)
         loss = direct.square - named @ direct.named_right - pairs @ direct.right
-        return _Solve(shrunk, factor, named, pairs, max(float(loss), np.finfo(float).tiny))
+        return _Solve(shrunk, factor, named, pairs, max(float(loss), self.least))
 
     def _pairs_edf(self, solve: _Solve, shrinkage: float) -> float:
         if not np.isfinite(shrinkage):
@@ -301,7 +304,7 @@ class DirectProfile:
         b, u, count = solve.named, solve.pairs, len(fixed.parts)
         pull = fixed.apply(b)
         finite = np.isfinite(shrinkage)
-        energy = np.append(b @ pull, shrinkage * (u @ u) if finite else 0.0)
+        energy = np.append(np.maximum(b @ pull, 0.0), shrinkage * (u @ u) if finite else 0.0)
         taken = fixed.traces_against(solve.factor)
         edf = np.append(fixed.rank_terms - taken, self._pairs_edf(solve, shrinkage))
         rest = np.column_stack([pull, np.zeros(len(b))])

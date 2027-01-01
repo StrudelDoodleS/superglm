@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from superglm.all_pairs.profile import Point, at_lowest, best_shrinkage, nearby_shrinkage
+from superglm.all_pairs.profile import Point, best_shrinkage, nearby_shrinkage, no_noise_left
 from superglm.all_pairs.regression import Data
 
 # Measured on three made-up tables (60 and 120 columns, 20,000 to 100,000 rows) with a smoothing value
@@ -60,8 +60,8 @@ class Climb:
         They have settled when the next step would move the fitted values by less than
         ``tolerance`` times their typical statistical error, or than ``lacking`` (a weighted root
         sum of squares), no penalty without an effect is short of the top of its range, and no
-        other shrinkage is better there. A shrinkage at the lower end of its range, where the pairs
-        leave no noise, has not. Steps in between follow one maximum of the shrinkage; the first and
+        other shrinkage is better there. A fit that leaves no noise to estimate, its shrinkage at the
+        lower end of its range or its loss mere rounding, has not. Steps in between follow one maximum of the shrinkage; the first and
         the last compare them all.
         """
         data, problem = self._data, self.problem
@@ -69,6 +69,8 @@ class Climb:
         profile = problem.profile(lambdas)
         point, compared, taken = profile.at(best_shrinkage(profile)), True, 0
         while True:
+            if no_noise_left(profile, point):
+                return point, False  # NEON: steps would only follow the loss's rounding
             move = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
@@ -82,7 +84,7 @@ class Climb:
                         point = other
                         continue
             if settled or taken == most:
-                return point, settled and not at_lowest(profile, point.shrinkage)
+                return point, settled
             profile = problem.profile(data.smoothing.clip(point.lambdas * np.exp(move[:-1])))
             trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
             self._stiffer = _stiffer(point, trial, self._stiffer)
