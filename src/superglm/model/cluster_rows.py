@@ -145,9 +145,13 @@ class Rows:
         """Flag columns of curves with no real data variation using ``unseen_columns``."""
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
-        # NEON: The search's floor is over it.
-        rows *= knot_stiffness(self.model._specs.values())
-        return unseen_columns(spread, self._sizes, np.full(len(spread), spread[0] / rows))
+        unit, specs = np.full(len(spread), spread[0] / rows), self.model._specs
+        # NEON: The search's floor is over the stiffness, here each curve's own.
+        for group in self.groups:
+            own = specs.get(group.feature_name)
+            stiffness = knot_stiffness(specs.values() if own is None else [own])
+            unit[1 + group.start : 1 + group.end] /= stiffness
+        return unseen_columns(spread, self._sizes, unit)
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
         """Flag single-cluster level columns in ``(intercept, slopes)`` via ``inside_columns``."""

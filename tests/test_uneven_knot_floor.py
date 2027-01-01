@@ -51,6 +51,29 @@ def test_clusters_keep_a_money_curves_standard_errors():
     assert np.all(np.isfinite(model.term_inference("x").se_log_relativity))
 
 
+@pytest.mark.pins_behaviour
+def test_clusters_withhold_errors_of_a_flat_curve_beside_a_money_curve():
+    """NEON: Pin blank errors: at the money curve's limit a column that hardly moves had some."""
+    X, wave, rng = _money()
+    X["flat"] = 1.0 + 1e-7 * rng.uniform(size=len(X))
+    y = wave + rng.normal(0.0, 0.2, 100)[X["label"]] + rng.normal(0.0, 0.5, len(X))
+    curves = {**_curve(), "flat": Spline(k=8, boundary=(0.0, 2.0))}
+    model = SuperGLM(family="gaussian", features=curves, cluster="label").fit_reml(X, y)
+    assert np.all(np.isnan(model.term_inference("flat").se_log_relativity))
+    assert np.all(np.isfinite(model.term_inference("x").se_log_relativity))
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("knots", [{"k": 5, "knot_strategy": "quantile"}, {"knots": [5.0]}])
+def test_a_constant_column_has_no_knot_widths_to_compare(knots):
+    """NEON: Pin that a B-spline on a constant column still fits, on the common limit."""
+    X, wave, rng = _money()
+    X["constant"] = 5.0
+    curves = {"x": Spline(k=8), "constant": Spline(kind="bs", **knots)}
+    model = SuperGLM(family="gaussian", features=curves).fit_reml(X, rng.normal(size=len(X)))
+    assert model._reml_result.lambda_box == LambdaBox()
+
+
 @pytest.mark.parametrize(
     ("options", "lowered"),
     [
@@ -65,8 +88,9 @@ def test_only_uneven_derivative_penalties_lower_the_limit(options, lowered):
     """NEON: Default knots and P-splines, whose penalty is already scaled, keep the limit."""
     from superglm.features._spline_penalties import knot_stiffness
 
-    X, wave, _ = _money()
-    model = SuperGLM(family="gaussian", features={"x": Spline(k=12, **options)}).fit_reml(X, wave)
+    X, wave, rng = _money()
+    y = wave + rng.normal(0.0, 0.5, len(X))
+    model = SuperGLM(family="gaussian", features={"x": Spline(k=12, **options)}).fit_reml(X, y)
     assert (knot_stiffness(model._specs.values()) > 1.0) is lowered
     assert (model._reml_result.lambda_box.floor < LambdaBox().floor / 1e6) is lowered
 
