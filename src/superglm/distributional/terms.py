@@ -694,7 +694,11 @@ def _level_contrasts(
 
 
 def _own_values(fitted: Any, parameter: str, term: Hashable, beta: NDArray) -> NDArray[np.float64]:
-    """NEON: Return ``term``'s coefficients in ``beta``, a factor's levels where they are reported."""
+    """Return ``term``'s coefficients in ``beta`` on its reporting scale.
+
+    For a factor with per-level numeric slopes, evaluates each level at the numeric
+    partners' training averages.
+    """
     names = _all_blocks(fitted, parameter, term)
     own = _coefficient_columns(
         *(fitted.layout.term_slices[f"{parameter}:{name}"] for name in names)
@@ -1127,8 +1131,11 @@ def _reference_design(
 def _blank_contrast(
     fitted: Any, parameter: str, term: str, state: Any, spec: Any, robust: bool = False
 ) -> _BlankContrast:
-    """Build the contrast giving ``term``'s blank-row effect on its reporting scale. NEON: a factor's
-    is read where its levels are, at the average of any numeric input with a slope for each."""
+    """Build the contrast giving ``term``'s blank-row effect on its reporting scale.
+
+    For a factor with per-level numeric slopes, evaluates the fitted blank level at
+    the numeric partners' training averages alongside the other levels.
+    """
     from superglm.model.separated_levels import separated_labels
 
     names = _all_blocks(fitted, parameter, term)
@@ -1145,7 +1152,7 @@ def _blank_contrast(
         runs_off = spec._base_level in held
     for average, block in average_slopes(fitted, parameter, term):
         for at in np.flatnonzero([level == LEVEL for level in spec._non_base]):
-            # NEON: In front, as readers take the blank level's own column from the end.
+            # Prepend so the blank level's own column stays last for downstream ``own`` checks.
             columns, row = np.append(block.start + at, columns), np.append(average[at], row)
     rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])
     rows = DesignRows(rows, np.arange(len(row)), (), len(row))
@@ -1466,7 +1473,7 @@ def _prepare_term_effect(
     if getattr(spec, "_blank", None) is not None:
         at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec, robust)
         if contrasts is not None and reads_average(spec):
-            # NEON: An interaction adds nothing to a blank row that reads the levels' average.
+            # Averaged blank rows receive no interaction slope, so match ``predict()`` directly.
             effect[-1] = at_blank[1].value(beta)
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:

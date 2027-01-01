@@ -816,7 +816,7 @@ def compile_predictors(
     # A row's exposure is in the mean's offset, whichever parameter's responses may stop by chance.
     mean, exposed = parameter_tuple[0], predictor_tuple[0]
     log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
-    # NEON: An offset on the odds of a class is no exposure: it raises one count of two.
+    # A multinomial class-odds offset shifts one class against the reference rather than exposure.
     read = mean.name if log_link and separation_counts is None else None
     offset_unread = any(np.ptp(own) > 0.0 for name, own in resolved_offsets.items() if name != read)
     built: list[CompiledPredictor] = []

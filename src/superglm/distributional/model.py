@@ -1288,8 +1288,11 @@ def _selected_line_prefixes(compiled: Sequence[CompiledPredictor]) -> tuple[str,
 def _class_counts(
     family: DistributionalFamily, predictors: Sequence[Predictor], y: NDArray
 ) -> NDArray | None:
-    """NEON: Return each row's counts for every predictor of a family of classes, which only terms
-    that take blank rows read, or ``None`` without one."""
+    """Return per-row ``(class, reference)`` counts for every predictor, or ``None`` when unused.
+
+    Evaluates ``family.predictor_counts(y)`` only when the family provides it and at least one
+    predictor contains a term that opts in to blank values.
+    """
     counts = getattr(family, "predictor_counts", None)
     asked = any(takes_blanks(spec) for each in predictors for spec in each.features.values())
     return counts(y) if asked and counts is not None else None

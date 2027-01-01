@@ -23,9 +23,10 @@ One rule governs every term and both model classes:
 - The term's average is taken over non-blank rows using the term's own geometry
   weights, excluding levels or values that separate unless held by a relativity
   cap or a curve (``shares``).
-  NEON: A run of rows along a curve without an informative response, too long for chance, leaves
-  it too (``claimless_stretches``): it says nothing about the rate, whether or not a cap, a
-  shape rule or the smoothing holds the curve there. If every row would leave, all stay.
+  A run of rows along a curve with no informative response that is too long for
+  chance is excluded too (``claimless_stretches``), even when smoothing, a
+  relativity cap, or a shape rule fixes the fitted curve there. If every row
+  would be excluded, all stay.
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -128,8 +129,9 @@ class Blank:
     totals on blank rows when no level is held), ``apart`` (counts of blank rows
     outside the holder and non-blank rows inside it), ``parameter`` (``SuperLSS``
     parameter name after the first, else ``None``), ``ends`` (min/max training
-    values for a linear numeric term), ``claimless`` (NEON: the stretches of a curve's axis that
-    ``row`` leaves out, both ends included), and ``left_out`` (NEON: the training rows on them).
+    values for a linear numeric term), ``claimless`` (inclusive ``(low, high)``
+    stretches of a curve's axis excluded from ``row``), and ``left_out`` (count of
+    positive-weight non-blank training rows on those stretches).
     """
 
     fitted: bool
@@ -144,12 +146,13 @@ class Blank:
     left_out: int = 0
 
 
-#: NEON: Cover read on either side of a run without an informative row, as a multiple of the run's.
-#: Of 1,189 simulated ordinary books, 1, 2, 4 and 10 moved a blank row by over 3% in 1.3%, 1.5%,
-#: 2.4% and 3.4%; of 770 with a claimless stretch they left 19%, 16%, 16% and 15% over 10% off.
+#: Neighbouring cover read on each side of an uninformative run, as a multiple of the run's.
+#: In 1,189 ordinary simulated books, 1, 2, 4 and 10 moved a blank row by >3% in 1.3%, 1.5%, 2.4%
+#: and 3.4%. In 770 books with a claimless stretch, 19%, 16%, 16% and 15% stayed >10% off.
 BESIDE = 2.0
-#: NEON: Chance of such a run anywhere on the axis below which it leaves the average. In the same
-#: books 0.05, 0.01 and 0.001 moved 3.6%, 1.5% and 1.0%, and left 14%, 16% and 21% over 10% off.
+#: Familywise chance threshold below which a run is excluded from the blank-row average.
+#: In the same books, 0.05, 0.01 and 0.001 moved 3.6%, 1.5% and 1.0% of ordinary books by >3%,
+#: and left 14%, 16% and 21% of claimless-stretch books >10% off.
 CHANCE = 0.01
 
 
@@ -184,8 +187,11 @@ def shares(
 
 
 def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return the numbers ``axis`` where a built curve reads them: within one turn of a closed
-    one, and at the end for those beyond the end of a clipped one."""
+    """Return ``axis`` mapped to where built curve ``spec`` evaluates it.
+
+    Wraps values into one turn for a closed curve and clips out-of-range values
+    to ``[_lo, _hi]`` when ``extrapolation="clip"``.
+    """
     from superglm.features._spline_runtime import circle, period_of, turned
 
     curve = getattr(spec, "_spline", None) or spec
@@ -198,19 +204,24 @@ def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
 def claimless_stretches(
     x: NDArray, cover: NDArray, informative: Iterable[NDArray], period: float | None = None
 ) -> tuple[tuple[float, float], ...]:
-    """NEON: The stretches of the axis ``x`` without an informative row, each too long for chance.
+    """Return inclusive ``(low, high)`` stretches of ``x`` with no informative rows beyond chance.
 
-    NEON: If a run had the rate beside it, all ``seen`` informative responses there would miss it
-    with chance ``(near / (near + run)) ** seen`` (two Poisson rates compared given their total).
-    The chance is the larger of the two sides', as the rate may change at the run, times the number
-    of runs. ``near`` and ``run`` sum ``cover``, weight times exposure, and ``seen`` sums the counts
-    ``informative``, one array a boundary. ``period`` is the length of a closed curve. Rows at NaN
-    lie off the curve, and ``()`` comes back if no row would stay.
+    Under equal Poisson rates on a run of cover ``run`` and its neighbouring side of cover
+    ``near`` (up to ``BESIDE * run``), all ``seen`` informative responses fall outside the run
+    with conditional probability ``(near / (near + run)) ** seen``. Each run takes the larger
+    side's probability (allowing the rate to change across the run) multiplied by the number of
+    runs per turn, and is excluded when that falls below ``CHANCE``.
+
+    ``cover`` gives per-row exposure cover (sample weight times exposure, or pair count for
+    multinomial predictors), and ``informative`` yields one non-negative informative-response
+    count array per boundary. For a closed curve with ``period``, runs may cross the join.
+    ``NaN`` values in ``x`` lie off the curve (such as ordered special levels), and ``()`` is
+    returned if excluding the stretches would leave no row.
     """
     from superglm.features._spline_build import value_counts
 
     on, turns, found = np.isfinite(x), 1, []
-    if period is not None:  # NEON: three turns, so that each run of one has its neighbours.
+    if period is not None:  # Tile three turns so every run has neighbours on both sides.
         turns, x = 3, np.concatenate([x - period, x, x + period])
         on, cover = np.tile(on, 3), np.tile(cover, 3)
         informative = [np.tile(held, 3) for held in informative]
@@ -225,7 +236,7 @@ def claimless_stretches(
         low, high = np.append(0, full + 1), np.append(full, last)
         some = mass[high] > mass[low]
         low, high = low[some], high[some]
-        # NEON: A hair less than twice the run, or rounding decides a tie.
+        # Slightly below BESIDE * run so float summation rounding cannot decide an exact tie.
         run, chance = mass[high] - mass[low], np.zeros(len(low))
         reach = BESIDE * run * (1.0 - 1e-9)
         left = np.searchsorted(mass, mass[low] - reach, "right") - 1
@@ -240,7 +251,10 @@ def claimless_stretches(
 
 
 def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArray[np.bool_]:
-    """NEON: Mask of the values of ``x`` on none of ``stretches``, both of whose ends count."""
+    """Return a boolean mask of values in ``x`` outside every inclusive ``(low, high)`` stretch.
+
+    ``NaN`` entries are treated as outside all stretches.
+    """
     if not stretches:
         return np.ones(len(x), dtype=bool)
     low, high = np.array(sorted(stretches)).T
@@ -249,11 +263,13 @@ def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArr
 
 
 def average_text(spec: Any) -> str:
-    """NEON: "the term's average", with the count of rows on claimless stretches it leaves out."""
+    """Return ``"the term's average"``, noting any rows excluded on boundary-only stretches."""
     if not (out := spec._blank.left_out):
         return "the term's average"
-    # NEON: wording of the message.
-    return f"the term's average (without {counted_rows(out)} where every response is at a limit)"
+    return (
+        f"the term's average (without {counted_rows(out)} on stretches where "
+        "responses are all 0, all 1, never 0, or all right-censored)"
+    )
 
 
 def centred_on(spec: Any, n_levels: int) -> NDArray[np.bool_] | None:

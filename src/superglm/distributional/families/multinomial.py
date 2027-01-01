@@ -279,8 +279,11 @@ class MultinomialLSS(NaturalDerivatives):
         return tuple(("zero", "one") if isinstance(link, LogLink) else () for link in links)
 
     def predictor_counts(self, y: NDArray) -> NDArray[np.float64]:
-        """NEON: Return each row's counts of a predictor's own class and of the reference, indexed
-        ``(row, predictor, 0 or 1)``."""
+        """Return per-row ``(class, reference)`` counts per predictor with shape ``(n, k, 2)``.
+
+        Along the last axis, index 0 holds the predictor's own class count and index 1 holds the
+        reference class count.
+        """
         counts = np.asarray(y, dtype=np.float64)[:, self._order]
         return np.stack(np.broadcast_arrays(counts[:, :-1], counts[:, -1:]), axis=2)
 

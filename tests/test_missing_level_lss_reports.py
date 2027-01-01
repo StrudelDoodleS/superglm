@@ -327,8 +327,11 @@ def test_a_term_effect_with_a_level_is_plain_json():
 
 @pytest.mark.parametrize("lss", [True, False])
 def test_a_blank_level_beside_its_own_slope_is_reported_where_the_others_are(lss):
-    """NEON: Levels with a slope each are reported at the number's average. In ``SuperLSS`` the blank
-    one was reported at 0, here with the sign turned, and both classes' notes compared levels there."""
+    """Pin that a fitted blank level with a per-level numeric slope reports at the numeric average.
+
+    Without the fix, ``SuperLSS`` evaluated ``missing`` at 0 (flipping its sign here) and both
+    classes compared levels at 0 in the summary note.
+    """
     rng, count = np.random.default_rng(42), 900
     blank, number = np.arange(count) % 3 == 0, rng.choice([-1.0, 1.0], count)
     kind = np.where(blank, None, rng.choice(list("abc"), count))
@@ -355,8 +358,11 @@ def test_a_blank_level_beside_its_own_slope_is_reported_where_the_others_are(lss
 
 @pytest.mark.parametrize("lss", [True, False])
 def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
-    """NEON: One blank row is too few for a level. What it reads, without a slope, lies above both
-    levels' rates, and one row without a claim does not ask how it came to be blank."""
+    """Pin that an averaged blank row beside per-level slopes matches ``predict()`` with no slope.
+
+    With one zero-claim blank row too few for a level, its slope-free prediction lies above both
+    levels' rates and does not trigger the provenance note.
+    """
     number = np.append(np.tile([4.0, 6.0], 2000), 5.0)
     kind = np.append(np.repeat(["a", "b"], 2000).astype(object), None)
     y = np.r_[np.ones(2000), np.tile([2.0, 0.0, 2.0, 1.0], 500), 0.0]

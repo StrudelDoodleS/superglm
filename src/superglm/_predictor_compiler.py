@@ -504,14 +504,18 @@ class _Build:
 
     @cached_property
     def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
-        """NEON: What tells a run of rows without a claim from chance: each row's cover, weight times
-        exposure, and its informative responses at each boundary. ``None`` if nothing does."""
+        """Return ``(cover, seen)`` for claimless-stretch detection, or ``None`` when unavailable.
+
+        ``cover`` is per-row exposure cover (sample weight times exposure, or pair count for
+        multinomial predictors, zero where the response is ``NaN``). ``seen`` holds one
+        informative-response count array per boundary.
+        """
         if not self.response_ends or self.offset_unread:
             return None
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
         seen = [each * at_end for at_end in self.informative]
-        # NEON: A zero's probability is no better told by rows that are all positive.
+        # An all-positive stretch is also uninformative for a zero-probability predictor.
         if self.parameter in ("zero", "extra_zero"):
             seen.append(each * ((cover > 0.0) & ~self.informative[0]))
         if (counts := self.separation_counts) is not None:
@@ -783,7 +787,11 @@ def _say_level_is_free(spec: Any) -> None:
 
 
 def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
-    """NEON: The ``Blank`` fields of the average a term's blank rows read, less claimless stretches."""
+    """Return the ``Blank`` averaging fields for ``term``, excluding claimless stretches.
+
+    Returns ``{"row", "claimless", "left_out"}``. Stretches are checked only for
+    non-numeric terms without a fitted blank level when ``build.evidence`` is available.
+    """
     spec, x, weight, stretches = term.spec, term.x_col, term.weight, ()
     here, on, left_out = slice(None) if term.kept is None else term.kept, slice(None), 0
     if not spec._blank.fitted and spec._term_kind != "numeric" and build.evidence:
@@ -799,8 +807,11 @@ def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
 
 
 def _axis(spec: Any, x: NDArray) -> tuple[NDArray[np.float64], float | None]:
-    """NEON: Where each row lies on a curve (``where_read``), and the length of a closed one. An
-    ordered term's special levels lie nowhere (NaN)."""
+    """Return ``(axis, period)`` giving each row's evaluated curve coordinate and closed period.
+
+    Maps values through ``where_read``. Ordered special levels map to ``NaN``, and
+    ``period`` is ``None`` for open curves.
+    """
     from superglm.features._spline_runtime import period_of
 
     if spec._term_kind == "ordered":
@@ -1741,10 +1752,11 @@ def compile_predictor_design(
     regardless of the separation policy (``separation_boundaries`` is empty under
     ``"ignore"``). Together with ``separation_response`` and ``least_blank_rows``,
     it determines whether blank rows carry enough evidence for a level
-    (``_level_holders``). NEON: ``offset_unread`` says that an offset moves a row's chance of an
-    informative response in a way that ``separation_offset`` does not tell (on another link than a
-    log, or on another parameter); no stretch of a curve is then left out of the average that
-    blank rows read (``_average``).
+    (``_level_holders``). ``offset_unread`` signals a varying offset that shifts
+    the chance of an informative response without acting as a log-link exposure
+    in ``separation_offset`` (such as on a non-log link, a later parameter, or a
+    multinomial class-odds predictor), disabling claimless-stretch exclusion in
+    ``_average``.
 
     ``first_tensor_id`` numbers this design's discrete tensors from that
     value; equal ids share marginals, so a caller pairing two compiled designs

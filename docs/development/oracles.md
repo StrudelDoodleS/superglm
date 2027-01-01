@@ -252,7 +252,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | Shape rules with `fit_reml`, and their standard errors | mgcv with quadprog | mgcv's unconstrained smoothing, then best falling or convex curve under the rule: 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | `select=True` | mgcv, given our penalties | Three curves: smoothing given 1e-5, chosen by REML 0.001 of a standard error | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | `missing=` | mgcv, glmmTMB, R's `glm` | Poisson and negative binomial: 1e-6 | `test_missing_level_lss.py`; `missing_values_reference.R` | PR |
-| | own reference | NEON: What a blank row reads beside a stretch without claims: the simulated rate of the other rows, to 0.08 of it | `test_missing_level_claimless.py` | PR |
+| | own reference | Blank-row prediction beside a claimless stretch against the simulated rate of the other rows: within 8% on Poisson (6% on negative binomial mean, 10% on binomial, 12% under NCV) | `test_missing_level_claimless.py` | PR |
 | Binned fits (`discrete=True`) | mgcv | Poisson with a random effect, `"fs"` and `"sz"`; the AIC count; `curve_check` | the tests of those | PR |
 | | none | Everything else: compared only with our unbinned fit | | |
 | Links other than log, logit and identity | statsmodels | Robust standard errors with probit, complementary log-log and inverse | `test_sandwich_covariance.py` | PR |
