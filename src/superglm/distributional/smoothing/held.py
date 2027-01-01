@@ -357,16 +357,14 @@ def slopes_left(
     response: NDArray[np.float64],
     plan: Any,
     held: HeldStep | None = None,
-    exact: HeldStep | None = None,
 ) -> StackedLayout:
     """Return ``layout`` updated with terminal ``held_slopes``, ``held_bend``, ``lost`` and ``informed``.
 
     For held columns, records the raw penalised-likelihood score so refitting
     with the tilted objective keeps ``fit`` stationary, and when ``held`` is
     given (and not materially concave) records ``held_bend`` as the excess of
-    ``held.curvature`` over the profile likelihood curvature. Directions in which
-    no peak is left take ``exact``'s curvature, where given (:func:`_with_a_peak`).
-    Delegates unestimated-direction detection for both held and unheld columns to
+    ``held.curvature`` over the profile likelihood curvature. Delegates
+    unestimated-direction detection for both held and unheld columns to
     :func:`informed`, which records them in ``lost`` and ``informed``.
     """
     if layout.held:
@@ -376,39 +374,19 @@ def slopes_left(
         # refit curvature. Rounding on badly scaled columns can leave a small negative eigenvalue.
         # Where the level consumes roughly half the rows, the likelihood lacks a peak in the scale;
         # ``held_bend`` anchors the covariance refit at ``fit`` with the criterion's information.
-        if held is not None or exact is not None:
-            own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
-            kept = own if held is None else held.curvature
-            if exact is not None:
-                kept = _with_a_peak(moves, kept, exact.curvature)
-            if np.linalg.eigvalsh(moves.T @ kept @ moves)[0] > -_NO_INFORMATION:
+        if held is not None:
+            kept, (values, axes) = held.curvature, np.linalg.eigh(moves.T @ held.curvature @ moves)
+            if values[0] < 0.0 and lacks_a_peak(family, layout, fit):
+                # NEON: At a limit of a bounded parameter nothing curves and rounding gives the sign,
+                # which is dropped: a negative value would make the refit indefinite.
+                back = np.linalg.solve(moves.T, axes)
+                kept = (back * np.abs(values)) @ back.T
+            if values[0] > -_NO_INFORMATION:
+                own = held_response(layout, fit, determinant_inverse(layout, fit))[2]
                 bend = kept - own, fit.coefficients[at]
         slopes = fit.terminal_score[at] if fit.held is None else fit.held[0]
         layout = replace(layout, held_slopes=tuple(slopes.tolist()), held_bend=bend)
     return informed(family, layout, fit, response, plan)
-
-
-def _with_a_peak(
-    moves: NDArray[np.float64], curvature: NDArray[np.float64], criterion: NDArray[np.float64]
-) -> NDArray[np.float64]:
-    """Return ``curvature`` with ``criterion`` used only along directions without a peak.
-
-    ``curvature`` is the held-column curvature when every parameter has a peak (from a gradient
-    pass for scales, else the profile likelihood's); ``criterion`` is the full second derivative
-    of the REML criterion. In ``moves`` coordinates (each column changes no training row's link by
-    more than 1), eigenvectors with eigenvalue below ``_NO_INFORMATION`` have no peak and take
-    ``criterion`` in that subspace alone, without cross terms. Every other direction keeps its
-    own, so a level at its limit does not change the others' standard errors. At a limit neither
-    curves and rounding decides the sign, so small negative values are taken by magnitude. Values
-    at or below ``-_NO_INFORMATION`` stay negative, so ``slopes_left`` sets no anchor.
-    """
-    values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
-    flat = values < _NO_INFORMATION
-    its = moves @ axes[:, flat]
-    values[flat], turn = np.linalg.eigh(its.T @ criterion @ its)
-    axes[:, flat] = axes[:, flat] @ turn
-    axes = np.linalg.solve(moves.T, axes)
-    return (axes * np.where(values > -_NO_INFORMATION, np.abs(values), values)) @ axes.T
 
 
 def left_by(layout: StackedLayout, smoothing: Any) -> StackedLayout:
