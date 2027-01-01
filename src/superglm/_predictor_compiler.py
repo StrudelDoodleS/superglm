@@ -502,6 +502,19 @@ class _Build:
         return [live & ~((y == limits[end]) | (y != y)) for end in self.response_ends] or [live]
 
     @cached_property
+    def stops(self) -> list[tuple[str, NDArray[np.bool_]]]:
+        """Return ``(direction, mask)`` pairs of positive-weight rows that anchor a level.
+
+        ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
+        and ``"one"`` when it diverges upward.
+        """
+        from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
+
+        up = self.parameter in RISE_ON_ZEROS
+        ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
+        return list(zip(ways or ["zero"], self.informative, strict=True))
+
+    @cached_property
     def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
         """Return ``(cover, seen)`` for claimless-stretch detection, or ``None`` when unavailable.
 
@@ -950,9 +963,9 @@ def _exact_build(build: _Build, assembly: _Assembly, term: _MainEffect):
     if build_method is _CATEGORICAL_BUILD:
         # The scan reads the build's codes; any other build() leaves the scan
         # to code its column itself.
-        informative = build.informative if takes_blanks(spec) else ()
+        stops = build.stops if takes_blanks(spec) else ()
         result, row_codes = cast(Categorical, spec)._build_with_codes(
-            x_col, sample_weight=weight, feature_name=name, informative=informative
+            x_col, sample_weight=weight, feature_name=name, stops=stops
         )
         # Held until the scan, across every other term's build:
         # one byte a row for the usual few levels, not eight.

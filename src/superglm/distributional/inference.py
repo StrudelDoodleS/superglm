@@ -68,6 +68,9 @@ class JointInference:
     # Unpenalised data curvature and influence of the unconstrained fit before binding shape rules;
     # paired with ``covariance`` so term tests draw all three from one fit, or ``None`` when no rule binds.
     rule_free: tuple[Matrix, Matrix] | None = None
+    # Unidentifiable directions from :func:`open_directions` for that unconstrained fit, along
+    # which ``covariance`` has zero variance; ``None`` when no fit-time shape rule binds.
+    rule_free_open: tuple[list[NDArray[np.float64]], NDArray[np.float64]] | None = None
 
     def __post_init__(self) -> None:
         covariance = _owned(kept(self, "covariance"), name="covariance")
@@ -294,6 +297,26 @@ def _counting(
     return influence + ways @ (parts @ dropped)
 
 
+def open_directions(
+    layout: StackedLayout, result: DenseSolverResult
+) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]:
+    """Return unidentifiable direction bases from ``layout`` and ``result``, with column scales.
+
+    Includes ``layout.lost`` and the null basis from ``result``'s terminal rank decision
+    (lifted from any exact face). Each basis is orthonormalised in coordinates scaled by the
+    square root of the positive diagonal of ``result``'s terminal penalised curvature.
+    """
+    face = result.coefficient_face
+    rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
+    nulls = [] if layout.lost is None else [layout.lost]
+    if rank.rank < rank.width:
+        null = rank.null_basis()
+        nulls.append(null if face is None else kept(face, "null_basis") @ null)
+    diagonal = kept(result, "terminal_penalized_curvature").diagonal()
+    scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
+    return [np.linalg.qr(null * scale[:, None])[0] for null in nulls], scale
+
+
 def compute_joint_inference(
     layout: StackedLayout,
     result: DenseSolverResult,
@@ -375,6 +398,7 @@ def compute_joint_inference(
         slice_reconciliation_error=abs(slice_total - total_edf),
         predictor_reconciliation_error=abs(predictor_total - total_edf),
         rule_free=before,
+        rule_free_open=None if rule_free is None else open_directions(layout, rule_free),
     )
 
 

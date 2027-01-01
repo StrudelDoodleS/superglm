@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import math
 import operator
 from collections.abc import Mapping, Sequence
@@ -20,7 +21,10 @@ from superglm.diagnostics.convergence import (
     lss_fisher_curvature_message,
     lss_no_scatter_message,
     lss_null_model_nonconvergence_message,
+    lss_rule_free_message,
     lss_semidefinite_curvature_message,
+    lss_settled_by_rule_message,
+    lss_unfinished_errors_message,
 )
 from superglm.distributional._common import frozen_float_mapping, readonly_finite
 from superglm.distributional.families._declared import _row_multiplier
@@ -1113,6 +1117,8 @@ def _dropped_direction_disclosure(
     if not np.any(selected):
         return None
     names = tuple(layout.coefficient_names[i] for i in np.flatnonzero(selected))
+    if covariance_source is not None:
+        return lss_settled_by_rule_message(family_label(family), names)
     zero_se = bool(np.all(cov_diag[selected] == 0.0))
     return lss_dropped_direction_message(family_label(family), names, zero_se=zero_se)
 
@@ -1275,6 +1281,8 @@ def _disclosures(
             diagnosis = None
         if isinstance(diagnosis, Exception) and str(diagnosis):
             messages.append(str(diagnosis))
+    # Wall disclosures from the unconstrained fit whose covariance supplies the reported errors.
+    behind: list[str] = []
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
@@ -1298,24 +1306,23 @@ def _disclosures(
                 pass
     # A zero family's leading parameters belong to its base family, so check the base wall first;
     # the returned WallDecision belongs to the outer family.
-    for law in (getattr(family, "base", None), family):
-        if (
-            not isinstance(law, WallDisclosingFamily)
-            or solver_result.theta is None
-            or layout is None
-        ):
+    laws = (getattr(family, "base", None), family)
+    for law, fit in itertools.product(laws, filter(None, (covariance_source, solver_result))):
+        if not isinstance(law, WallDisclosingFamily) or fit.theta is None or layout is None:
             continue
         wall = None
         try:
             read, inside = getattr(law, "counted_rows", None), law is not family
             counts = None if read is None else read(response, likelihood_plan)
-            wall = _wall_decision(law, solver_result, layout, counts)
+            wall = _wall_decision(law, fit, layout, counts)
             message = None
             if wall is not None:
                 message = _wall_message(law, wall, **({"hurdle": True} if inside else {}))
         except Exception:  # noqa: BLE001 - a failed disclosure must not fail the fit
             message = None
-        if message:
+        if message and fit is covariance_source:
+            behind.append(message)
+        elif message:
             messages.append(message)
             if wall is not None and (any(wall.pressed) or wall.unresolved):
                 try:
@@ -1382,6 +1389,9 @@ def _disclosures(
             message = None
         if message:
             messages.append(message)
+    messages.extend(lss_rule_free_message(text) for text in behind if text not in messages)
+    if covariance_source is not None and not covariance_source.converged:
+        messages.append(lss_unfinished_errors_message(family_label(family)))
     return tuple(messages), wall, notes
 
 

@@ -1879,13 +1879,12 @@ def test_dropped_nonzero_direction_on_gram_eigh_fallback_is_disclosed(monkeypatc
     assert any(str(item.message) == message for item in caught)
 
 
-def test_binding_shape_rule_with_rule_free_alias_discloses_zero_se_nonzero_coefficient():
-    """Binding shape rules publish the rule-free covariance: nonzero aliased slopes must disclose.
+def test_a_slope_only_a_shape_rule_settles_is_named_and_has_no_error():
+    """A slope identified only under a binding shape rule is disclosed and has a blank SE.
 
-    With ``x`` and ``z`` identical categorical indicators and a binding cap on ``x``, the
-    constrained face has full rank and moves ``mean:z`` away from zero, while the published
-    rule-free covariance drops ``mean:z`` to SE 0. The disclosure must read the rank behind
-    the published covariance and name ``mean:z``.
+    With identical indicators ``x`` and ``z`` and a binding cap on ``x``, the constrained face
+    moves ``mean:z`` away from zero while the rule-free covariance drops it; without reading
+    the rule-free rank, ``mean:z`` reports a zero SE and escapes the disclosure.
     """
     from superglm import Constraint, GammaLS
     from superglm.diagnostics.convergence import ConvergenceWarning
@@ -1907,15 +1906,13 @@ def test_binding_shape_rule_with_rule_free_alias_discloses_zero_se_nonzero_coeff
         warnings.simplefilter("always", ConvergenceWarning)
         model.fit(frame, y)
     idx_z = model.result_.coefficient_names.index("mean:z")
-    se = np.sqrt(np.diag(np.asarray(model.covariance_)))
     assert model.result_.converged
     assert model.result_.coefficients[idx_z] != 0.0
-    assert se[idx_z] == 0.0
-    dropped = [m for m in model.result_.warnings if "'mean:z'" in m and "dropped nonzero" in m]
-    assert len(dropped) == 1
-    assert "standard error of zero" in dropped[0]
-    assert "intercept" not in dropped[0]
-    assert any(str(item.message) == dropped[0] for item in caught)
+    assert np.isnan(model.term_inference("mean", "z").se).tolist() == [False, True]
+    settled = [m for m in model.result_.warnings if "data alone give no estimate" in m]
+    assert len(settled) == 1
+    assert "'mean:z'" in settled[0] and "intercept" not in settled[0]
+    assert any(str(item.message) == settled[0] for item in caught)
 
 
 def _aligned_re_face(layout, face, prefix: str):

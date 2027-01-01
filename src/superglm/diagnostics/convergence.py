@@ -995,6 +995,36 @@ def lss_dropped_direction_message(
     )
 
 
+def lss_settled_by_rule_message(family_name: str, names: Sequence[str]) -> str:
+    """Return the disclosure when coefficients are identified only under active shape rules."""
+    return (
+        f"SuperLSS {family_name} fit: the data alone give no estimate for "
+        f"{_shown_names(names)} (for example, collinear columns or a level with identical "
+        "responses). Each reported value sits where the fit-time shape rules hold it, or where "
+        "the search stopped, and its standard error is blank. Drop or combine collinear columns, "
+        "share the parameter across groups with no spread, or model them with re(...), and refit."
+    )
+
+
+def lss_rule_free_message(said: str) -> str:
+    """Prefix a disclosure ``said`` by the unconstrained fit supplying the standard errors."""
+    return (
+        "Reported standard errors come from the fit without the shape rules; "
+        f"for that unconstrained fit: {said}"
+    )
+
+
+def lss_unfinished_errors_message(family_name: str) -> str:
+    """Return the disclosure when the unconstrained fit behind published errors did not converge."""
+    return (
+        f"SuperLSS {family_name} fit: reported standard errors come from the fit without the "
+        "shape rules, and that unconstrained fit did not converge, so those standard errors may "
+        "be unreliable. Without the shape rules, the likelihood may have no finite maximum "
+        "(for example, a level with identical responses) or may need more steps. Refit with "
+        "fit_reml(), raise max_inner_iter, or simplify the affected terms."
+    )
+
+
 def lss_null_model_nonconvergence_message(family_name: str, reason: str) -> str:
     """The disclosure a SuperLSS fit makes when its intercept-only null fit did not converge."""
     return (

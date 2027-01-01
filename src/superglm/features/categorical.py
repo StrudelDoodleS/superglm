@@ -537,15 +537,17 @@ class Categorical(RuledTerm):
         sides = [side for rule in self._constraint_rules for side in cast(tuple, rule.bounds)]
         return bool(sides) and None not in sides and bool(self._capped_levels().all())
 
-    def _bounded_levels(self, gone: Collection) -> set:
-        """Return the levels a relativity cap stops running to zero beside boundary-only ``gone``.
+    def _bounded_levels(self, gone: Collection, way: str = "zero") -> set:
+        """Return levels a fit-time cap stops from separating beside ``gone`` along ``way``.
 
-        A relativity floor stops a level unless the base also runs off, which a relativity ceiling
-        prevents while any capped level remains. Caps require a log link, where no level runs up.
+        ``way == "zero"`` is downward divergence: a lower bound holds capped non-base levels
+        unless the base level also separates, which an upper bound prevents while any capped
+        level stays outside ``gone``. ``way == "one"`` is upward divergence, swapping the sides.
         """
         if not gone or not self._constraint_rules:
             return set()
         floor, ceiling = cast(tuple, next(iter(self._constraint_rules)).bounds)
+        floor, ceiling = (ceiling, floor) if way == "one" else (floor, ceiling)
         tied = set(itertools.compress(self._non_base, self._capped_levels()))
         if self._base_level in gone and (ceiling is None or tied <= set(gone)):
             return set()
@@ -668,17 +670,17 @@ class Categorical(RuledTerm):
         *,
         stacklevel: int = 2,
         feature_name: str | None = None,
-        informative: Sequence[NDArray[np.bool_]] = (),
+        stops: Sequence[tuple[str, NDArray[np.bool_]]] = (),
     ) -> tuple[GroupInfo, NDArray]:
         """``build``, and every row's code against the fitted level universe.
 
         The codes index ``_levels`` (base and pinned levels included) and are never
         negative: a row outside the universe is refused above.  A caller that scans the
         same rows (the separation scan) reads them instead of coding the column again.
-        ``stacklevel`` is the frame, counted from this method, that the build's warnings
-        are attributed to. ``informative`` gives per-boundary masks of informative
-        rows (``_predictor_compiler._Build.informative``) used to weight the blank-row
-        average via ``missing.shares``.
+        ``stacklevel`` is the frame, counted from this method, to which build warnings are
+        attributed. ``stops`` supplies ``(direction, mask)`` pairs of anchoring rows
+        (``_predictor_compiler._Build.stops``) for weighting the blank-row average via
+        ``missing.shares``.
         """
         import pandas as pd
 
@@ -761,11 +763,12 @@ class Categorical(RuledTerm):
 
         info = GroupInfo(columns=None, n_cols=n_levels, cat_codes=cat_codes)
         if averaged:
-            claimed = codes[informative[0]] if len(informative) else codes
-            claims = np.bincount(claimed, minlength=len(self._levels))
-            bounded = self._bounded_levels({self._levels[i] for i in np.flatnonzero(claims == 0)})
-            held = [level in bounded for level in self._levels]
-            row = shares(effective, codes, informative, held)[emitted]
+            held = np.zeros(len(self._levels), dtype=bool)
+            for way, rows in stops:
+                gone = np.bincount(codes[rows], minlength=len(held)) == 0
+                bounded = self._bounded_levels(set(itertools.compress(self._levels, gone)), way)
+                held |= gone & [level in bounded for level in self._levels]
+            row = shares(effective, codes, [rows for _, rows in stops], held)[emitted]
             self._blank = replace(self._blank or Blank(False, None, 0), row=row)
             blank = codes == len(self._levels) - 1
             info.row_support = coded_support(cat_codes, blank, row) if blank.any() else None

@@ -24,6 +24,7 @@ from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._predictor_compiler import CompiledPredictorDesign
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
+    RISE_ON_ZEROS,
     TEN_CLAIMS,
     UNITS,
     LevelClaims,
@@ -142,7 +143,7 @@ def _way_on_zeros(names: Collection[str], name: str, boundaries: Collection[str]
     """
     if "one" in boundaries:
         return -1.0
-    if name in ("dispersion", "zero", "extra_zero", "zero_level"):
+    if name in RISE_ON_ZEROS:
         return 1.0
     return -1.0 if {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
 

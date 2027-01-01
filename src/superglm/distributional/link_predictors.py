@@ -29,6 +29,7 @@ from superglm._warn import warn_caller
 from superglm.distributional._common import row_index
 from superglm.distributional.family import ClassFamily, WallDisclosingFamily
 from superglm.distributional.fit_state import rows_at_walls
+from superglm.distributional.inference import open_directions
 from superglm.distributional.offsets import offset_changes, prediction_offsets, sources_of
 from superglm.distributional.prediction_design import DesignRows
 from superglm.distributional.predictor import designs_of
@@ -185,17 +186,10 @@ def with_aliases(
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
-    result = fitted.fit_state.solver_result
-    face = result.coefficient_face
-    rank = kept(result, "terminal_rank" if face is None else "terminal_reduced_rank")
-    nulls = [] if fitted.layout.lost is None else [fitted.layout.lost]
-    if rank.rank < rank.width:
-        null = rank.null_basis()
-        nulls.append(null if face is None else kept(face, "null_basis") @ null)
-    if nulls:
-        diagonal = kept(result, "terminal_penalized_curvature").diagonal()
-        scale = np.sqrt(np.where(diagonal > 0.0, diagonal, 1.0))
-    duals = [np.linalg.qr(null * scale[:, None])[0] for null in nulls]
+    fit = fitted.fit_state
+    # Under binding shape rules, published covariance comes from the unconstrained fit, so
+    # unidentifiable directions must come from that fit as well.
+    duals, scale = fit.inference.rule_free_open or open_directions(fitted.layout, fit.solver_result)
     found, limits = [], _at_a_limit(fitted) if robust else {}
     for predictor in predictors:
         own, open_ones = predictor.state.coefficient_slice, [*limits.get(predictor.name, ())]

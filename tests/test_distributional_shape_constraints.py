@@ -257,6 +257,79 @@ def test_a_binding_rule_reports_the_covariance_of_the_fit_without_it(kind):
     assert np.max(se / np.maximum(face_se, 1e-300)) > 1.05
 
 
+@pytest.mark.parametrize("fit", ["fit", "fit_reml"])
+def test_a_level_only_a_cap_settles_ends_at_its_bound_without_an_error(fit):
+    """A cap settles a zero-spread scale level at its bound without reporting an SE of zero for it.
+
+    Every response in level E equals 1, so only the cap bounds its spread under both ``fit``
+    and ``fit_reml``, while the other levels keep their unconstrained SEs; without this,
+    ``fit_reml`` leaves E unconverged at the base spread and ``fit`` reports a zero SE for E.
+    E's SE is blank, except where rounding left the unconstrained ``fit`` some curvature at a spread
+    of about ``exp(-167)``; the model then says that fit did not converge.
+    """
+    rng = np.random.default_rng(5)
+    g = rng.choice(list("ABCDE"), 2000)
+    y = np.where(g == "E", 1.0, rng.gamma(4.0, np.where(g == "B", 3.0, 1.0) / 4.0))
+    family, effects = GammaLS(), []
+    for rule in None, Constraint.fit.cap(0.5, 2.0):
+        scale = family.scale(cat("g", base="A", constraint=rule))
+        model = SuperLSS(family, family.mean(cat("g", base="A")), scale)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            getattr(model, fit)(pd.DataFrame({"g": g}), y)
+        effects.append(model.term_inference("scale", "g"))
+    free, capped = effects
+    assert model.result_.converged
+    assert capped.effect[4] == pytest.approx(np.log(0.5), abs=1e-9)
+    np.testing.assert_allclose(capped.se[:4], free.se[:4], rtol=0.01)
+    warned = any("unconstrained fit did not converge" in text for text in model.result_.warnings)
+    assert np.isnan(capped.se[4]) or (fit == "fit" and capped.se[4] > 0.0 and warned)
+
+
+def test_errors_of_a_rule_free_fit_that_did_not_converge_are_called_so():
+    """An unconverged rule-free fit behind a binding shape rule emits a convergence warning.
+
+    Pins that stopping the rule-free fit short triggers the warning while a converged one does
+    not; without this, unreliable unconstrained SEs appear beside a converged status silently.
+    """
+    X, y = _data("gamma")
+    family = GammaLS()
+    said = []
+    for steps in 1, 100:
+        term = s("x", kind="cr", k=10, constraint=INCREASING)
+        model = SuperLSS(family, family.mean(term), family.scale())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X, y, lambdas=1.0, max_inner_iter=steps)
+        assert _state(model).shape_fit.n_binding > 0
+        said.append(any("without the shape rules" in text for text in model.result_.warnings))
+    assert said == [True, False]
+
+
+def test_a_rule_beside_levels_without_events_converges_to_superglms_fit():
+    """A shape rule beside all-zero levels converges quickly and matches ``SuperGLM``.
+
+    Pins convergence, iteration count, and predictions on non-zero levels when separated levels
+    have zero curvature; without damping, the QP resets them to zero and stalls convergence.
+    """
+    from superglm import LambdaPolicy, PoissonLS, SuperGLM
+
+    rng = np.random.default_rng(1)
+    g, x = rng.integers(0, 60, 8000), rng.uniform(0.0, 1.0, 8000)
+    y = np.where(g < 12, 0.0, rng.poisson(0.3 * np.exp(0.8 * np.sin(5.0 * x)))).astype(float)
+    X = pd.DataFrame({"g": [f"L{level:02d}" for level in g], "x": x})
+    curve = s("x", k=8, constraint=INCREASING, lambda_policy=LambdaPolicy.fixed(1.0))
+    terms, family = [cat("g", base="L59"), curve], PoissonLS()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperLSS(family, mean=terms).fit_reml(X, y)
+        other = SuperGLM(family="poisson", selection_penalty=0.0, terms=terms).fit_reml(X, y)
+    assert model.result_.converged
+    assert _state(model).shape_fit.iterations <= 8
+    seen = g >= 12
+    np.testing.assert_allclose(model.predict(X)[seen], other.predict(X)[seen], rtol=1e-6)
+
+
 @pytest.mark.slow
 def test_bands_cover_a_rising_curve_where_the_rule_holds_the_fit_flat():
     """Seeded coverage of the pointwise 95% band at the points an increasing rule holds flat.
