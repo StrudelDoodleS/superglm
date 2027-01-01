@@ -314,12 +314,11 @@ def knot_stiffness(specs: Iterable[Any]) -> float:
     stiffest = 0.0
     for spec in specs:
         spline = getattr(spec, "_basis_spline", spec)
-        even = getattr(spline, "_knot_strategy_actual", "uniform") == "uniform"
-        if even or spline._penalty_semantics == "difference":
+        if getattr(spline, "_knot_strategy_actual", "uniform") == "uniform":
             continue
         order = max(spline._m_orders)
         widths = np.diff(np.unique([spline._lo, *spline.fitted_base_knots, spline._hi]))
-        if order <= 2 and widths.size:
+        if spline._penalty_semantics != "difference" and order <= 2 and widths.size:
             stiffest = max(stiffest, (2 * order - 1) * np.log2(widths.mean() / widths.min()))
     return 2.0 ** round(stiffest)
 

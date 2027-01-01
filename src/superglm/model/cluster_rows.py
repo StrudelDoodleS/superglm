@@ -149,8 +149,7 @@ class Rows:
         # Match the search box floor, using each curve's own knot stiffness.
         for group in self.groups:
             own = specs.get(group.feature_name)
-            stiffness = knot_stiffness(specs.values() if own is None else [own])
-            unit[1 + group.start : 1 + group.end] /= stiffness
+            unit[1:][group.sl] /= knot_stiffness(specs.values() if own is None else [own])
         return unseen_columns(spread, self._sizes, unit)
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
