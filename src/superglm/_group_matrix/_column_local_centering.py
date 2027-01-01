@@ -327,13 +327,6 @@ def column_local_centering(
     entry only at second order in ``u``.
     """
     weighted_z = rejected.weighted_z
-    if (
-        weighted_z is None
-        or rejected.xtw is None
-        or rejected.raw_gram is None
-        or rejected.raw_rhs is None
-    ):
-        return None
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         sum_weighted_z = rejected.sum_weighted_z
         if sum_weighted_z is None:
@@ -422,8 +415,6 @@ def recentred_gram_rows(
     its projections in ``supports``.
     """
     kept, recentred = repair.kept, repair.recentred
-    if not recentred:
-        return
     if masses is None:
         masses = [
             np.bincount(group.codes, weights=weights, minlength=group.values.shape[0])
