@@ -9,6 +9,7 @@ import time
 import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields, is_dataclass, replace
+from functools import partial
 from typing import Any, Literal, cast, get_args
 
 import numpy as np
@@ -2383,18 +2384,14 @@ def _fit_pirls_inner(
     penalty_rows = _selected_penalty_rows(
         gms, groups, selected_groups, lambda2, None, penalty, beta
     )
+    data_rows = partial(
+        grouped_weighted_factor, selected_dm, W_final, center=centre, center_lo=centre_lo
+    )
     # Unpenalized, the data rank is also the Hessian's, whose decomposition
     # the standard errors read: it keeps the full factor route.
     data_rank = decide_data_rank(
         centered.data_gram,
-        lambda: decompose_factor(
-            grouped_weighted_factor(
-                selected_dm,
-                W_final,
-                center=centre,
-                center_lo=centre_lo,
-            )
-        ),
+        lambda: decompose_factor(data_rows()),
         project=lambda basis: grouped_projected_factor(
             selected_dm, W_final, basis, center=centre, center_lo=centre_lo
         ),
@@ -2447,9 +2444,7 @@ def _fit_pirls_inner(
             centered.data_gram,
             centered.penalty,
             selected_dm.n,
-            lambda: grouped_weighted_factor(
-                selected_dm, W_final, center=centre, center_lo=centre_lo
-            ),
+            data_rows,
             penalty_rows or (lambda: penalty_factor(centered.penalty)),
         )
         selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
