@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 import superglm.solvers._structured.moments as structured_moments
-from superglm import RandomEffect, Spline, SuperGLM
+from superglm import FactorSmooth, RandomEffect, Spline, SuperGLM, interaction, s
 from superglm._frame import as_eager_frame
 from superglm.dm_builder import build_design_matrix, should_discretize
 from superglm.group_matrix import (
@@ -477,3 +477,24 @@ def test_an_estimated_random_effect_may_start_at_zero(discrete, solver, start):
 
     zero = fit({start: 0.0}) if start == "spline_penalty" else fit({}, **{start: 0.0})
     np.testing.assert_allclose(zero.predict(X), fit({}).predict(X), rtol=1e-5)
+
+
+@pytest.mark.pins_behaviour
+def test_a_zero_start_is_the_least_smoothing_the_search_allows():
+    """NEON: Pin that a start at zero gives the fit a start at the search's own lower limit gives.
+
+    Few events put that limit at 1.25e-7. A start at 1e-6 ends at a higher criterion here.
+    """
+    rng = np.random.default_rng(35)
+    x, _ = rng.random((2, 1_200))
+    area = rng.integers(10, size=1_200)
+    bend = rng.normal(size=10)[area] * np.sin(9 * x) * 0.45
+    y = rng.poisson(np.exp(-2.2 + 0.45 * np.sin(7 * x) + bend)).astype(float)
+    X = pd.DataFrame({"x": x, "area": pd.Categorical(area)})
+
+    def fit(start):
+        curves = interaction(FactorSmooth("x", group="area", basis="sz", k=5))
+        model = SuperGLM(family="poisson", terms=[s("x", k=7), curves])
+        return model.fit_reml(X, y, lambda2_init=start).predict(X)
+
+    np.testing.assert_allclose(fit(0.0), fit(1.25e-7), rtol=1e-9)

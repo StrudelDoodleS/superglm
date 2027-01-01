@@ -39,7 +39,6 @@ import json
 import math
 import operator
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from copy import copy
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from itertools import pairwise
@@ -294,9 +293,9 @@ class _Predictor:
     link: Any
     # Starting smoothing parameter of a single-search refit for a group's named penalty (0.0 at the
     # flexible end), used when the refit does not search for the lowest minimum.
-    start: Callable[[Any, str], float] = lambda group, penalty: 0.0  # noqa: E731
+    start: Callable[[Any, str], float]
     # Whether a refit widened by ``added`` searches for the lowest minimum.
-    twice: Callable[[float], bool] = lambda added: False  # noqa: E731
+    twice: Callable[[float], bool]
 
 
 @dataclass
@@ -1350,9 +1349,8 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
     rule = {"reml": "reml", "ncv": "heldout", None: "fixed"}[fit_method.search_criterion(model)]
     given = fit_method.named_starts(model)
     # The smoothing search sets fit-time shape rules aside, so copy the groups without them.
-    searched = [copy(group) for group in model._groups]
-    ruled = bool(strip_qp_constraints(searched))
-    once = given or (ruled and getattr(model, "_change_points", None) is not None)
+    searched = [replace(group) for group in model._groups]
+    ruled = strip_qp_constraints(searched)
 
     @cache
     def twice(added: float) -> bool:
@@ -1360,12 +1358,12 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
         # limit unless a random effect or factor smooth is solved in compact form, or a fit-time
         # rule has a change point to find. Other REML fits keep the flexible-end start. A
         # ``lambda2_init`` mapping leaves either method with one search from its named starts.
-        if rule != "reml":
+        if given or rule != "reml":
             return not given
         width = model._dm.p + round(added)
         return (
-            not once
-            and width <= _SECOND_SEARCH_MAX_COEFFICIENTS
+            width <= _SECOND_SEARCH_MAX_COEFFICIENTS
+            and not (ruled and getattr(model, "_change_points", None) is not None)
             and not resolve_structured_backend(
                 list(model._dm.group_matrices),
                 searched,
