@@ -666,7 +666,9 @@ class ModelMetrics:
         from superglm.solvers.dispersion import model_weight_semantics
 
         self._weight_semantics = model_weight_semantics(model)
-        self._y, self._weights = rows_of(model, np.asarray(y, dtype=np.float64), sample_weight)
+        self._y, self._weights = np.asarray(y, dtype=np.float64), cast("NDArray", sample_weight)
+        if y is not _mu:  # NEON: ``training_leverage`` gives the mean in place of a response.
+            self._y, self._weights = rows_of(model, self._y, sample_weight)
         n = len(self._y)
         self._offset = np.zeros(n) if offset is None else np.asarray(offset, dtype=np.float64)
         fitted, guard = (getattr(model, at, None) for at in ("_fit_weights", "_fit_geometry_guard"))
