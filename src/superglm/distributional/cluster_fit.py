@@ -453,14 +453,14 @@ def publish_shared_noise(
         (state.coefficient_slice, state.intercept_index is not None) for state in layout.predictors
     )
     silent = np.concatenate([OwnNoise(*its).silent for its in zip(parameters, *zip(*places))])
-    tests, errors, scatter = (
-        _turned(each[1:, 1:], turn, silent) for each in (tests, errors, whole.left_out.covariance)
-    )
+    tests, scatter = (turn @ each[1:, 1:] @ turn.T for each in (tests, whole.left_out.covariance))
+    for each in (tests, scatter):
+        each.setflags(write=False)
     return JointNoise(
         column=column,
         horizon=horizon,
         labels=clusters.count,
-        errors=errors,
+        errors=_turned(errors[1:, 1:], turn, silent),
         tests=tests,
         scatter=scatter,
         parameters=parameters,
@@ -484,17 +484,19 @@ def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64
 def _turned(
     covariance: NDArray[np.float64], turn: NDArray[np.float64], silent: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
-    """NEON: Return ``turn @ covariance @ turn.T``, a variance that is none made exactly zero.
+    """NEON: Return ``turn @ covariance @ turn.T``, never negative along any direction.
 
-    A coefficient that one cluster settles (``silent``) may have none, as an intercept at a base
-    level seen in that cluster only. Rounding leaves a trace of it, as often below zero as above,
-    and no draw takes a negative variance.
+    Turned as a root of ``covariance``: a direction that one cluster settles has no variance, and the
+    product itself leaves a trace of rounding there, as often below zero as above, which no draw
+    survives. Where such a direction is a coefficient (``silent``: an intercept at a base level seen
+    in that cluster only), its variance is exactly 0.
     """
-    found = turn @ covariance @ turn.T
-    found = 0.5 * (found + found.T)
-    size = np.abs(turn) @ np.sqrt(np.maximum(np.diag(covariance), 0.0))
-    trace = len(turn) * np.finfo(np.float64).eps * size**2
-    none = (silent & (np.diag(found) <= trace)) | (np.diag(found) < 0.0)
-    found[none], found[:, none] = 0.0, 0.0
+    size = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    unit = np.where(size > 0.0, size, 1.0)
+    values, axes = np.linalg.eigh(covariance / unit / unit[:, None])
+    root = turn @ (size[:, None] * axes * np.sqrt(np.maximum(values, 0.0)))
+    trace = np.sqrt(len(turn) * np.finfo(np.float64).eps) * (np.abs(turn) @ size)
+    root[silent & (np.linalg.norm(root, axis=1) <= trace)] = 0.0
+    found = root @ root.T
     found.setflags(write=False)
     return found

@@ -19,7 +19,10 @@ import superglm as sg
 from superglm.distributional.family import ObservationContract
 from superglm.distributional.observation import ResponseBounds
 from superglm.distributional.prediction_design import DesignRows
-from superglm.distributional.solver.derivatives import require_cluster_curvature
+from superglm.distributional.solver.derivatives import (
+    _with_the_same_total,
+    require_cluster_curvature,
+)
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.group_matrix import DenseGroupMatrix, DesignMatrix
 from superglm.model.cluster_finish import Finished, Predictor, shared_noise_of
@@ -321,6 +324,12 @@ def test_the_responses_unit_does_not_move_the_curvature():
     found, wanted = scaled.rows_at(scaled.beta)[1], fit.rows_at(fit.beta)[1]
     size = np.array([1 / unit, unit**-0.5, 1.0])
     np.testing.assert_allclose(found / size, wanted, rtol=0, atol=1e-9 * np.max(wanted))
+
+
+def test_a_direction_in_which_every_row_is_negative_is_left_empty():
+    """NEON: The power of a Tweedie fit may end where the likelihood bends up along it."""
+    rows = np.array([[1.0, 0.0, 0.0, 1.0, 0.0, -2.0], [1.0, 0.0, 0.0, 1.0, 0.0, -1.0]])
+    np.testing.assert_allclose(_with_the_same_total(rows), rows * [1, 1, 1, 1, 1, 0], atol=1e-12)
 
 
 def test_leaving_a_label_out_of_a_constant_spread_is_right_to_second_order():

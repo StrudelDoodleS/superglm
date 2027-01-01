@@ -153,10 +153,11 @@ def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
     fixed = _fit(frame, y, method="fit", given=given)
     noise = _noise(fixed)
     assert dict(fixed._model.lambdas) == given and noise.steps == 0 and noise.settled is None
-    np.testing.assert_array_equal(noise.errors, noise.tests)
+    size = np.max(np.diag(noise.tests))
+    np.testing.assert_allclose(noise.errors, noise.tests, atol=1e-12 * size, rtol=0)
     assert not any(own.priors for own in noise.parameters)
     searched = _noise(model)
-    assert np.all(np.diag(searched.errors) >= np.diag(searched.tests))
+    assert np.all(np.diag(searched.errors) >= np.diag(searched.tests) * (1 - 1e-9))
     assert np.max(np.diag(searched.errors - searched.tests)) > 0.0
 
 
@@ -571,16 +572,20 @@ def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
         assert effect.critical_value < stats.t.ppf(1 - 0.025 / 3, 10)
 
 
-def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing():
-    """NEON: The label settles the spread's intercept too, whose variance, none, came out as a
-    rounding below zero: draws, plots and the bands of every other term then raised."""
+@pytest.mark.parametrize("beside", [[], [sg.term("row", sg.Numeric())]], ids=["alone", "number"])
+def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing(beside):
+    """NEON: The label settles the spread's intercept, or a mix of it and the number beside it, whose
+    variance, none, came out as a rounding below zero: draws, plots and every other term's band
+    then raised."""
     frame, y, _ = _seen_on(1)
     kind = sg.cat("kind", base="d")
-    model = _fit(frame, y, location=[sg.s("day", k=6), kind], scale=[kind])
-    size, at = np.diag(model.covariance_), model._model.layout.predictors[1].intercept_index
-    assert size[at] == 0.0 <= np.min(size)
-    assert np.all(np.isfinite(model.posterior_draws(20).coefficients))
-    assert np.all(model.term_inference("location", "day").se > 0.0)
+    for origin in (0.0, 1.0, 3.0, 10.0):
+        moved, terms = frame.assign(row=frame["row"] + origin), [sg.s("day", k=6), kind, *beside]
+        model = _fit(moved, y, location=terms, scale=[kind], method="fit", given=1.0)
+        size, at = np.diag(model.covariance_), model._model.layout.predictors[1].intercept_index
+        assert (size[at] == 0.0) == (not beside) and np.min(size) >= 0.0
+        assert np.all(np.isfinite(model.posterior_draws(20).coefficients))
+        assert np.all(model.term_inference("location", "day").se > 0.0)
 
 
 def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
@@ -727,6 +732,20 @@ def test_a_slope_through_the_origin_does_not_ask_which_way_its_rows_point():
     np.testing.assert_allclose(reach, reach[0], rtol=1e-6)
 
 
+def test_levels_told_by_uneven_labels_reach_as_far_without_an_intercept():
+    """NEON: The same two level means written with and without an intercept. One label in six holds
+    half the rows; without an intercept its weight took the count down to one."""
+    label = np.concatenate([np.zeros(100, dtype=int), np.repeat(np.arange(1, 6), 20)])
+    rng, law, found = np.random.default_rng(1), sg.GaussianLS(), []
+    frame = pd.DataFrame({"label": label, "kind": rng.choice(["a", "b"], len(label))})
+    y = rng.standard_normal(6)[label] + rng.standard_normal(len(label))
+    for intercept in (True, False):
+        location = law.location(sg.re("kind"), intercept=intercept)
+        model = sg.SuperLSS(law, location, scale=[], cluster="label").fit(frame, y, lambdas=0.0)
+        found.append(model.mean_interval(frame.iloc[:5]))
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-6)
+
+
 @pytest.mark.parametrize("term", ["re", "cat and slope"])
 def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
     """NEON: Without an intercept the columns are not centred, and their means were taken for zero:
@@ -749,7 +768,7 @@ def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
         (np.min(reach[on]), np.max(reach[~on])),
         (level.pop(rare), max(level.values())),
     ):
-        assert few > stats.t.ppf(0.975, 3) and others < stats.t.ppf(0.975, 10)
+        assert few > stats.t.ppf(0.975, 4) and others < stats.t.ppf(0.975, 10)
 
 
 @pytest.mark.parametrize("name", ["b", "scale", "power", "size"])

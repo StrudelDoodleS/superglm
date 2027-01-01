@@ -456,8 +456,9 @@ def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
     the repair alone would add information that no row has.
 
     Nearest where their sum is the identity, so that no linear change of the predictors decides
-    anything: another unit of the response mixes a Tweedie's dispersion and power. Only rows that a
-    Cholesky factor, a tenth of the work of eigenvalues, does not show to be positive are asked.
+    anything. Another unit of the response mixes a Tweedie's dispersion and power so, but for the
+    bend of the power's link. Only rows that a Cholesky factor, a tenth of the work of eigenvalues,
+    does not show to be positive are asked.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     (left, right), total = np.array(packed_pairs(width)).T, np.zeros((width, width))
@@ -470,7 +471,9 @@ def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
     found[at] = nearest_semidefinite_curvature(found[at])
     total[left, right] = total[right, left] = np.sum(found, axis=0)
     more, turn = np.linalg.eigh(total)
-    back = (size[:, None] * axes * values) @ (turn / np.sqrt(more)) @ turn.T
+    # Along a direction in which every row is negative nothing is left to move.
+    less = np.where(more > LEAST_PIVOT, 1.0 / np.sqrt(np.maximum(more, LEAST_PIVOT)), 0.0)
+    back = (size[:, None] * axes * values) @ (turn * less) @ turn.T
     return congruent(found, back)
 
 
