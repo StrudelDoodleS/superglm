@@ -572,12 +572,9 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
                 spread = structured_factor.selected_inverse_diagonal(np.arange(p))
             # The profiled factor works on centred columns, so raw column sizes (such as a
             # timestamp) do not enter its rounding. Measure inflation with the centred data
-            # diagonal plus the smoothing penalty's (penalised minus raw).
+            # diagonal plus the smoothing penalty's.
             centred = compact_operator_diagonal(centred_data_operator(structured_final))
-            penalty = compact_operator_diagonal(penalized_operator) - compact_operator_diagonal(
-                XtWX_beta
-            )
-            inflation = float(spread @ (centred + penalty))
+            inflation = float(spread @ (centred + fit.penalty_curvature()))
             edf_rounding = solve_rounding(inflation, p, dm.n)
         else:
             p_eff = edf_rounding = 0.0

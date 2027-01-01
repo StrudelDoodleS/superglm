@@ -996,8 +996,8 @@ def test_a_fit_solved_in_blocks_measures_its_error_as_a_dense_one_does():
     ``solve_rounding`` on ``diag((X_c' X_c + S)^-1)`` paired with ``diag(X_c' X_c + S)`` from the
     dense design, matching ``edf_rounding`` within ``rel=1e-6``.
 
-    Mutation: taking raw column sizes or omitting the smoothing penalty in ``_structured.py``, or
-    leaving the level or border penalties out of ``compact_operator_diagonal``, fails this test.
+    Mutation: taking raw column sizes or omitting the smoothing penalty in ``_structured.py``
+    fails this test.
     """
     from superglm.solvers.rank import solve_rounding
 

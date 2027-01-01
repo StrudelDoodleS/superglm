@@ -833,13 +833,8 @@ def compact_operator_diagonal(
     operator: CompactSymmetricOperator,
 ) -> NDArray:
     """Return an exact compact-operator diagonal in O(Kq + q²) memory."""
-    from superglm.solvers._structured.nested import NestedDataOperator, NestedPenalizedOperator
+    from superglm.solvers._structured.nested import NestedDataOperator
 
-    if isinstance(operator, NestedPenalizedOperator):
-        diagonal = compact_operator_diagonal(operator.data)
-        diagonal[operator.structured_indices] += np.concatenate(operator.node_penalty)
-        diagonal[operator.small_indices] += np.diag(operator.border_penalty)
-        return diagonal
     if isinstance(operator, SumBlockOperator):
         return sum(
             (compact_operator_diagonal(item) for item in operator.operators),
