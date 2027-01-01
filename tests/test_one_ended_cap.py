@@ -68,10 +68,12 @@ def _levels(rule, empty="", method="fit", crossed=False):
     return model, table, any(issubclass(each.category, SeparationWarning) for each in caught)
 
 
-def test_a_floor_of_one_is_for_levels_and_not_for_a_curve():
+def test_a_bound_of_one_is_for_levels_and_not_for_a_curve():
+    """NEON: With a bound on either side too, such a curve came out flat without a word."""
     assert _levels(C.cap(1, None))[1].min() == pytest.approx(1.0)
-    for given in (None, {0: 1.0, 10: 1.5}):
-        curve = sg.s("x", constraint=C.cap(1, None, against=given))
+    against = {0: 1.0, 10: 1.5}
+    for rule in (C.cap(1, None), C.cap(1, None, against=against), C.cap(1, 1.5), C.cap(0.5, 1)):
+        curve = sg.s("x", constraint=rule)
         with pytest.raises(ValueError, match="averages 1.0, so the curve could only be flat"):
             sg.SuperGLM(family="poisson", terms=[curve]).fit(*_rows()[:2])
 
