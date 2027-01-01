@@ -516,11 +516,11 @@ def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, col
 
 @pytest.mark.parametrize("kind", ["factor", "number"])
 def test_a_blank_read_as_the_average_can_give_a_level_of_ones_an_estimate(kind):
-    """NEON: Guard a level of ones that a blank row with a count above 1 reads a share of.
-
-    Under ``missing="average"`` the mean of a blank is an average over the levels, so a count of 3
-    there keeps every one of them from running to 0. Named all the same, a fit with a finite
-    estimate warned, or was refused under ``separation="error"``.
+    """Pin that under ``missing="average"`` a ``Categorical`` level or two-value ``Numeric``
+    value whose own positive counts are all 1 is not named as separated when a blank row has a
+    count above 1 (and is still refused when blank counts are at most 1); without checking
+    averaged blank rows, a fit with a finite estimate would warn or be refused under
+    ``separation="error"``.
     """
     frame = pd.DataFrame({"g": ["a"] * 4 + ["b"] * 2 + [None] * 2})
     if kind == "number":

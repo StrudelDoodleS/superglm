@@ -1035,7 +1035,8 @@ def name_levels_of_ones(
     more = (y > 1.0) & (weights > 0.0)
 
     def tied(name: str, spec: Any) -> bool:
-        # NEON: A blank read as the average reads a share of every level, and a count above 1 ties it.
+        # An averaged blank row carries a share of every level, special or value, so a
+        # positive-weight blank row with count > 1 keeps every mean estimate finite.
         averaged = spec is not None and reads_average(spec)
         return averaged and bool(np.any(more & blank_rows(spec, frame.column_array(name))))
 
