@@ -3283,9 +3283,7 @@ def decompose_gram_if_authoritative(
         return None
     formed = _growth(decomposition.rank, rows) * _EPS
     unsettled = formed * decomposition.pre_truncation_condition**2 >= 1.0
-    if rows and decomposition.rank and unsettled:
-        return None
-    return decomposition
+    return None if rows and decomposition.rank and unsettled else decomposition
 
 
 # Grey-subspace certification (``decompose_gram_deflated``): the split is

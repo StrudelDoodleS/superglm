@@ -830,12 +830,11 @@ class _CoefTable:
         from superglm.solvers.constrained_qp import _inverse_root
 
         info = getattr(self.result, "rank_info", None)
-        if info is None or info.augmented.method != "qr_svd" or self.shared_noise is not None:
+        if info is None or self.fit_inverse is not self.XtWX_inv_aug:
             return None
-        on_face = info.face is not None and info.covariance_policy == "face"
-        if on_face or self.fit_inverse is not self.XtWX_inv_aug:
+        if info.face is not None and info.covariance_policy == "face":
             return None
-        root = _inverse_root(info.augmented)
+        root = _inverse_root(info.augmented) if info.augmented.method == "qr_svd" else None
         return None if root is None else root[columns]
 
     def wood_statistic(self, term_groups, coef, design, covariance, rank, residual_df, columns):
