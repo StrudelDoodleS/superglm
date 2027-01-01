@@ -48,10 +48,10 @@ from superglm.types import FeatureSpec, PenaltyComponent
 class ShapeConstraintIgnoredWarning(UserWarning):
     """A feature asked for a fit-time shape constraint the fit cannot apply.
 
-    NEON: SuperLSS warns when a term states no constraint rows for the rule or when the rule
-    cannot be applied as written; ``SuperGLM.fit_path`` warns because it takes
-    no constraint rows. Each fits the term unconstrained, for the rules it
-    cannot apply, and says so.
+    ``SuperLSS`` warns when a term emits no constraint rows for the rule or when
+    the rule cannot be applied as written; ``SuperGLM.fit_path`` warns because
+    path fits take no constraint rows. Each fits the affected term without the
+    unapplied rules and discloses the omission.
     """
 
 

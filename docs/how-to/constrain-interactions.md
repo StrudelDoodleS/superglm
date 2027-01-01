@@ -135,9 +135,9 @@ sg.interaction(age.below(30), area, constraint=C.cap(1, None))
 
 Limits:
 
-- NEON: Works on every link. The number is a factor on a log link, an odds ratio on a logit link and
-  an amount added on any other, where 0 stands for no effect in place of 1 and a cap reads
-  `C.cap(-2, 3)` ([what the numbers mean](constrain-a-smooth.md#what-the-numbers-of-a-rule-mean)).
+- Works on every link: bounds are multiplicative factors on a log link, odds ratios on a logit
+  link, and additive amounts on any other link, where `0` stands for no effect instead of `1`
+  ([Caps and step limits on other links](#caps-and-step-limits-on-other-links)).
 - Bounds the interaction alone; main effects multiply on top.
 - A bound of exactly 1.0 (`C.cap(1, None)` or `C.cap(None, 1)`) needs a point
   where the interaction *is* 1.0 (a base level or outside a stretch). Along a
@@ -232,8 +232,8 @@ every region.
 
 Limits:
 
-- NEON: `down` defaults to `up`, and both are above 0, with `down` below 1 on a log or logit link.
-  On any other link both are amounts.
+- `down` defaults to `up`, and both must be above 0 (with `down < 1` on a log or logit link). On
+  any other link, both are additive amounts.
 - Bounds the interaction alone; main effects step on top.
 - On two splines, `per=` applies along each input in that input's own units
   (for example, 2% per year of age and 2% per unit of power).
@@ -298,6 +298,40 @@ year = sg.term("year", sg.Numeric(boundary=(2019, 2025)))
   without `.with_interactions` (which is refused when `last_year` already pairs
   the curve with a number). The two caps multiply: 3% on each allows up to about
   6% combined away from the average year.
+
+### Caps and step limits on other links
+
+The examples above use a log link, where caps and step limits bound
+multiplicative factors. On a logit link they bound odds ratios (`1` is no
+effect), and on any other link (identity, probit, inverse, square root) they
+bound additive amounts on the link scale (`0` is no effect). See
+[Caps, step limits and anchors on other links](constrain-a-smooth.md#caps-step-limits-and-anchors-on-other-links)
+for the full table of link scales.
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+x, group = sg.s("x", k=8), sg.cat("group")
+
+# Logit link: keep the interaction's odds ratio within [0.5, 2.0]
+binomial_model = sg.SuperGLM(
+    family="binomial",
+    selection_penalty=0.0,
+    terms=[x, group, sg.interaction(x, group, constraint=C.cap(0.5, 2.0))],
+)
+
+# Identity link: keep the interaction within [-1.5, 1.5] and its slope within 0.2 per unit of x
+gaussian_model = sg.SuperGLM(
+    family="gaussian",
+    selection_penalty=0.0,
+    terms=[
+        x,
+        group,
+        sg.interaction(x, group, constraint=C.cap(-1.5, 1.5) & C.max_step(0.2, per=1)),
+    ],
+)
+```
 
 ### Reading the summary of an interaction rule
 
@@ -505,7 +539,7 @@ In `SuperLSS`, `.with_interactions` holds inside the parameter predictor where
 the term is declared, without affecting a term of the same name on another
 parameter.
 
-- NEON: A cap or step limit holds on every parameter, on the scale of that parameter's link.
+- A cap or step limit holds on every parameter, interpreted on that parameter's link scale.
 - A rule the term itself cannot take warns (`ShapeConstraintIgnoredWarning`)
   and drops from the term and its interactions; an unreachable interaction
   raises `ValueError` as in `SuperGLM`.

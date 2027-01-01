@@ -208,8 +208,9 @@ def blank_beside(fitted, X, parameter, levels):
 def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter, bounds, counted):
     """Only an upper cap bound keeps an upward-separating level in the blank-row average.
 
-    All-zero responses drive Tweedie dispersion upward and right-censored rows drive a Gamma
-    mean upward; without an upper bound, including that level biases the blank-row average.
+    All-zero responses drive Tweedie dispersion and a hurdle zero predictor upward, and
+    right-censored rows drive a Gamma mean upward; without an upper bound, including that
+    level biases the blank-row average.
     """
     X, _, _ = book()
     gone, rng = (X.region == "D").to_numpy(), np.random.default_rng(3)

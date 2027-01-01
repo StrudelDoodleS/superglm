@@ -825,7 +825,7 @@ REMEDIES = {
     "slopes": "group the level with a similar one, or drop the interaction",
 }
 CAPS = {
-    "levels": ", or NEON: bound it with Constraint.fit.cap(...).with_interactions against a base "
+    "levels": ", or bound it with Constraint.fit.cap(...).with_interactions against a base "
     "with responses off the boundary",
     "values": ", or enter it as a Categorical with Constraint.fit.cap",
     "cells": ", or bound one of its two terms with Constraint.fit.cap(...).with_interactions",

@@ -1545,7 +1545,11 @@ def _before_remedy(kind, family):
     ],
 )
 def test_each_remedy_gives_the_policies_an_estimate(kind, words, instead, family):
-    """Every remedy printed in a separation warning must produce a converged, warning-free fit with finite estimates. NEON: Caps are offered on every link, but not for ordered levels."""
+    """Every printed separation remedy produces a converged, warning-free fit with finite estimates.
+
+    Pins that caps are suggested on both Poisson and binomial links (excluding ordered levels);
+    without this, separation advice either omits valid non-log caps or offers broken remedies.
+    """
     X, y, gone, terms, pairs = _separated_book(kind)
     y = np.minimum(y, 1.0) if family == "binomial" else y
     notice, left = _before_remedy(kind, family)

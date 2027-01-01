@@ -1731,9 +1731,11 @@ def compile_predictor_design(
     curve held past its last response on the curve as scored, so the level's main effect
     is its average relativity as predicted (``SplineCategorical._centred_as_scored``).
     SuperLSS keeps the shared centring.  Each spline curve is centred, and any
-    relativity cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the predictor, whose own
-    curves a cap against a fitted model reads, and NEON: ``rule_link`` the name of its link, on which
-    the numbers of a cap, a step limit and an anchor are read (``read_on_link``).  ``claims`` supplies per-row response counts
+    cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the
+    predictor whose own curves a cap against a fitted model reads, and
+    ``rule_link`` names that predictor's link, on which cap, step-limit and
+    anchor values are interpreted (``read_on_link``).  ``claims`` supplies
+    per-row response counts
     determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
     level's curve).  ``group_pricing`` and ``alias_prune`` are as
     ``build_design_matrix`` documents them; ``ranged_margins`` as

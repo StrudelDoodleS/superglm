@@ -652,7 +652,10 @@ def test_a_cap_is_centred_on_the_rows_under_prior_weights():
 
 
 def test_a_cap_on_a_link_that_adds_bounds_the_amount_beside_the_shape():
-    """NEON: The cap was dropped with a warning there. It bounds the curve around its average."""
+    """An additive cap on an identity-link parameter bounds the centred curve beside a shape rule.
+
+    Without non-log cap support, ``SuperLSS`` drops the cap with a warning and fits unconstrained.
+    """
     from superglm import GaussianLS, LambdaPolicy
 
     x = np.linspace(0.0, 1.0, 100)
@@ -721,7 +724,10 @@ def test_a_step_limit_with_no_distance_on_a_spline_is_disclosed_and_names_per():
 
 
 def test_a_slope_limit_on_a_link_that_adds_is_an_amount_a_unit():
-    """NEON: The limit was dropped with a warning there."""
+    """A slope limit on an identity-link parameter bounds the additive slope per input unit.
+
+    Without non-log step-limit support, ``SuperLSS`` drops the limit with a warning instead.
+    """
     X, y = _data("gamma")
     family = GaussianLS()
     rule = INCREASING & Constraint.fit.max_step(0.01, per=1).below(5)

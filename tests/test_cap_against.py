@@ -952,7 +952,7 @@ def test_what_against_refuses():
         ),
         (ValueError, "has no curve for this term", lambda: _fit(rule)),
         (ValueError, "needs a relativity for the base level, 'A'", lambda: _levels(rule)),
-        # NEON: A model on a link that adds shows amounts, and not factors.
+        # A comparator on an additive link produces amounts rather than factors.
         (ValueError, "shows an amount added", lambda: _levels(C.cap(0.9, 1.1, against=by_area))),
     ]:
         with pytest.raises(error, match=re.escape(message)):

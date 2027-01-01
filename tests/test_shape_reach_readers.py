@@ -574,7 +574,10 @@ def test_the_superlss_summary_says_why_a_split_tensor_has_no_bilinear_part():
 
 
 def test_a_cap_on_a_link_that_adds_is_named_on_every_surface_it_reaches():
-    """NEON: SuperLSS dropped a cap there, from the term and from its interactions; now it holds."""
+    """A reaching additive cap in ``SuperLSS`` is reported in summary and diagnose without warnings.
+
+    Without non-log support, ``SuperLSS`` drops the cap from the term and its interactions.
+    """
     df, rng, _ = _frame(400)
     y = 2.0 + np.where(df["r"] == "S", -0.2, 0.15) * df["a"] + rng.normal(0, 0.5, len(df))
     family = sg.GaussianLS()

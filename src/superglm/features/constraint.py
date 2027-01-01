@@ -29,7 +29,7 @@ _FIT_TIME_ONLY = (
     "{what} is fit-time only: write it with Constraint.fit, because Constraint.postfit "
     "repairs one monotone or curvature shape after the fit and cannot combine rules"
 )
-# NEON: What a rule's numbers must be, by the number that means no effect on the fit's link.
+# Valid bound hints keyed by (rule kind, no-effect value: 1.0 for ratios, 0.0 for amounts).
 _NEEDS = {
     ("cap", 1.0): "bounds above 0 that contain 1, such as cap(0.8, 1.25)",
     ("cap", 0.0): "bounds that contain 0, such as cap(-2, 3)",
@@ -75,7 +75,8 @@ class ConstraintSpec:
     ``against`` is what a ``cap`` is measured from in place of no effect.
     ``at`` and ``value`` are the input an ``anchor`` holds and the number shown there, measured
     as a spline's ``cap`` is.
-    NEON: ``link`` is the name of the link the numbers are read on, set as the model is built.
+    ``link`` names the link on which numeric rule bounds are interpreted, set
+    when the model is compiled.
     ``interactions`` says the rule holds for the term together with every
     interaction that contains it, at every value of the other inputs, where a
     plain rule holds for the term alone. Rules join with ``&`` into
@@ -128,11 +129,11 @@ class ConstraintSpec:
 
     @property
     def _shown(self) -> DisplayTransform:
-        """NEON: How the term is shown on the rule's link; as on a log link until it has one."""
+        """Return the display transform for this rule's link, defaulting to a log link."""
         return transform_named(self.link or "log")
 
     def _fits(self, no_effect: float) -> bool:
-        """NEON: Whether the numbers can be factors (``no_effect`` 1) or amounts added (0)."""
+        """Return whether this rule's bounds are valid for ``no_effect`` (1 ratio, 0 additive)."""
         least = 0.0 if no_effect else -math.inf
         if self.kind == "cap":
             lo, hi = cast(tuple, self.bounds)
@@ -143,26 +144,33 @@ class ConstraintSpec:
         return self.kind != "anchor" or cast(float, self.value) > least
 
     def on(self, link: str) -> ConstraintSpec:
-        """NEON: The rule with its numbers read on the link of this name (``link_name``), refused
-        where they have no meaning there."""
+        """Return this rule bound to ``link`` (a :func:`link_name`).
+
+        Raises ``ValueError`` when the rule's numeric values are invalid on ``link``.
+        """
         rule = replace(self, link=link)
         shown = rule._shown
         if not rule._fits(shown.no_effect):
             needs = _NEEDS[self.kind, shown.no_effect]
             raise ValueError(
-                f"NEON: {self.describe()} is read here as {shown.number}; give {needs}, or drop it"
+                f"{self.describe()} is interpreted as {shown.number}; give {needs}, "
+                "or drop the rule."
             )
         return rule
 
     def _on_predictor(self, shown: Any) -> Any:
-        """NEON: Shown numbers as changes of the linear predictor: a factor's logarithm, or the
-        amount itself."""
+        """Convert displayed values to linear-predictor changes.
+
+        Takes the logarithm for multiplicative ratios and leaves additive amounts unchanged.
+        """
         return shown if self._shown.kind == "additive" else np.log(shown)
 
     @property
     def _slope(self) -> tuple[float, float]:
-        """NEON: The least and the most a ``max_step`` lets the linear predictor change per unit of
-        the input, or without ``per`` from one level to the next."""
+        """Return lower and upper linear-predictor step limits.
+
+        Measured per input unit when ``per`` is set, or per adjacent level step otherwise.
+        """
         (up, down), at = cast(tuple, self.bounds), self._shown.no_effect
         if at and self.per is not None:
             return math.log1p(-down) / self.per, math.log1p(up) / self.per
@@ -171,7 +179,7 @@ class ConstraintSpec:
 
     @property
     def _predictor_bounds(self) -> NDArray[np.float64]:
-        """NEON: A cap's floor and ceiling on the linear predictor, infinite at an open side."""
+        """Return a cap's ``[lower, upper]`` linear-predictor bounds (``+-inf`` if open)."""
         ends = zip(cast(tuple, self.bounds), (-np.inf, np.inf), strict=True)
         return np.array([away if x is None else self._on_predictor(x) for x, away in ends])
 
@@ -346,7 +354,7 @@ class ConstraintRules:
         return ConstraintRules(typed), ConstraintRules(found).at(positions)
 
     def on(self, link: str) -> ConstraintRules:
-        """NEON: The rules, each with its numbers read on the link of this name."""
+        """Return a copy with each rule bound to ``link`` (a :func:`link_name`)."""
         return ConstraintRules(tuple(r.on(link) for r in self.rules))
 
     def describe(self) -> str:
@@ -452,12 +460,12 @@ class ConstraintRules:
 
 
 def _anchor(*, at: float, value: float) -> ConstraintSpec:
-    """NEON: Hold the number a continuous spline shows at the input ``at`` to ``value``.
+    """Pin a continuous spline's displayed effect at ``at`` to ``value``.
 
-    ``value`` is a factor on a log link, an odds ratio on a logit link and an amount added on any
-    other, measured as a ``cap``'s bounds are, from the curve's average over the training rows on
-    the link's scale. It fixes the term's main effect at that point, inside the training range, and
-    not the prediction there, which the intercept and the other terms still move.
+    ``value`` is a factor on a log link, an odds ratio on a logit link, or an additive amount on
+    any other link, measured from the spline's training-row average on the link scale. Fixes the
+    term's main effect at ``at`` inside the training range; the intercept and other terms still
+    shift the overall prediction.
     """
     for name, number in (("at", at), ("value", value)):
         if (
@@ -470,16 +478,13 @@ def _anchor(*, at: float, value: float) -> ConstraintSpec:
 
 
 def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> ConstraintSpec:
-    """NEON: Keep the number a term shows between ``lo`` and ``hi``.
+    """Bound a term's displayed effect within ``[lo, hi]`` (``None`` leaves a side open).
 
-    It is a factor on a log link and an odds ratio on a logit link, with 1 inside the bounds, and the
-    amount added on any other, with 0 inside. ``None`` leaves a side open: ``cap(None, 1.5)``.
-
-    ``against`` puts the bounds on the ratio to another curve, or on the difference from it. It is a
-    fitted ``SuperGLM`` or ``SuperLSS``, whose term of the same name shows the same kind of number,
-    or a table (a dict or a pandas Series) from values, bands or levels to such numbers. Both are
-    measured from one reference on the rows fitted: a spline's average, a factor's base level. On an
-    interaction it is a model with an interaction of the same two terms or a table by level pairs.
+    Bounds are factors on a log link or odds ratios on a logit link (containing 1), or additive
+    amounts on any other link (containing 0). ``against`` instead bounds the ratio or difference
+    relative to a fitted ``SuperGLM`` or ``SuperLSS`` showing the same kind of number, or a
+    table (dict or pandas Series) keyed by values, bands, levels, or level pairs, measured from
+    the same reference (spline average or categorical base level).
     """
     if lo is None and hi is None:
         raise ValueError("cap(None, None) bounds nothing; give a floor, a ceiling or both")
@@ -489,8 +494,9 @@ def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> Constrai
     rule = ConstraintSpec("fit", "cap", bounds=(low, high))
     if not (rule._fits(1.0) or rule._fits(0.0)):
         raise ValueError(
-            "NEON: a cap must contain no effect, which is 1 for a factor or an odds ratio (log and "
-            f"logit links) and 0 for an amount added (other links), got {rule.describe()}"
+            "a cap must contain no effect (1 for a factor or odds ratio on log/logit links, "
+            f"0 for an additive amount on other links), got {rule.describe()}; pass bounds "
+            "such as cap(0.8, 1.25) or cap(-2, 3)."
         )
     if against is None:
         return rule
@@ -500,19 +506,19 @@ def _cap(lo: float | None, hi: float | None, *, against: Any = None) -> Constrai
 
 
 def _max_step(up: float, down: float | None = None, *, per: float | None = None) -> ConstraintSpec:
-    """NEON: Limit how fast the number a term shows changes: per step between levels, or per distance.
+    """Limit how quickly a term's displayed effect changes per level step or input distance.
 
-    NEON: On a log or a logit link ``max_step(0.15)`` keeps the ratio of adjacent levels of an
-    ordered term inside ``[1 - down, 1 + up]``, with ``down`` below 1. ``max_step(0.02, per=1)`` is
-    for a spline too: over any distance ``d`` the number changes by a factor inside
-    ``[(1 - down) ** (d / per), (1 + up) ** (d / per)]``. On any other link the limits are amounts:
-    adjacent levels at most ``up`` above and ``down`` below each other, and a spline at most
-    ``up * d / per`` and ``down * d / per``. ``down`` is ``up`` by default.
+    ``down`` defaults to ``up`` (both positive). On log and logit links, ``down`` must be below
+    1: adjacent ordered levels stay within ``[1 - down, 1 + up]``, and with ``per=d`` a spline
+    moves within ``[(1 - down) ** (step / d), (1 + up) ** (step / d)]`` over any ``step``. On
+    other links the limits are additive: ``[-down, up]`` per level step, or scaled by
+    ``step / per`` on a spline.
     """
     down = up if down is None else down
     if not (0 < up < math.inf and 0 < down < math.inf):
         raise ValueError(
-            f"NEON: max_step needs finite up and down above 0, got up={_fmt(up)}, down={_fmt(down)}"
+            "max_step requires finite up and down above 0, got "
+            f"up={_fmt(up)}, down={_fmt(down)}; pass positive limits such as max_step(0.15)."
         )
     rule = ConstraintSpec("fit", "max_step", bounds=(float(up), float(down)))
     if per is None:
@@ -548,14 +554,14 @@ class _FitKindNamespace(_ConstraintKindNamespace):
 
 
 class _ConstraintNamespace:
-    """NEON: The shape constraints a feature can carry, reached through ``Constraint``.
+    """Entry point ``Constraint`` for fit-time and post-fit shape rules.
 
     ``Constraint.fit`` enforces rules during fitting (``"cr"``, ``"ps"``, ``"bs"`` with
-    ``select=False``), ``Constraint.postfit`` repairs after it (also ``"cr_cardinal"``) and ``"ns"``
-    takes neither. Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``. ``Constraint.fit`` adds ``flat``,
-    ``cap(lo, hi, against=None)``, ``max_step(up, down=None, per=None)`` and ``anchor(at, value)``,
-    which hold a factor, an odds ratio (logit link) or an amount added, ``increasing_differences``
-    and its opposite (interactions), ``&``, stretches and ``.with_interactions``.
+    ``select=False``); ``Constraint.postfit`` repairs curves afterwards (also ``"cr_cardinal"``);
+    ``"ns"`` supports neither. Both offer ``increasing``, ``decreasing``, ``convex``, ``concave``.
+    ``Constraint.fit`` adds ``flat``, ``cap``, ``max_step`` and ``anchor`` (factors on log, odds
+    ratios on logit, additive amounts elsewhere), ``increasing_differences`` and
+    ``decreasing_differences`` for interactions, ``&``, stretches and ``.with_interactions``.
     >>> import superglm as sg
     >>> sg.s("BonusMalus", constraint=sg.Constraint.fit.increasing)  # doctest: +SKIP
     """
@@ -608,10 +614,11 @@ def declared_rules(spec: Any) -> ConstraintRules:
 
 
 def read_on_link(specs: Mapping[Any, Any], link: str, parameter: str) -> None:
-    """NEON: Give every rule on ``specs`` the link its numbers are read on, before any row is built.
+    """Bind every rule on ``specs`` to ``link`` (a :func:`link_name`) before building rows.
 
-    ``link`` is the name of ``parameter``'s link (``link_name``). The specs are changed in place, an
-    ordered term's on its spline; a rule whose numbers have no meaning on the link is refused.
+    Mutates specs in place (on the underlying spline for an ordered term) and raises
+    ``ValueError`` naming the feature or interaction and ``parameter`` if any rule's values
+    are invalid on ``link``.
     """
     for name, spec in specs.items():
         part = getattr(spec, "_declared_basis", spec)

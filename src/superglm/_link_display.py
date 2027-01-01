@@ -89,7 +89,7 @@ class DisplayTransform:
 
     @property
     def number(self) -> str:
-        """NEON: What the shown value is, in words: a factor, an odds ratio or an amount added."""
+        """Describe the displayed quantity in prose (factor, odds ratio, or additive amount)."""
         if self.kind == "additive":
             return f"an amount added on the scale of the {self.link} link"
         return "an odds ratio" if self.link == "logit" else "a factor"
@@ -103,7 +103,8 @@ ADDITIVE = DisplayTransform("additive", "identity")
 def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10) -> bool:
     """Whether ``link`` maps the probe points to ``expected`` within ``rtol``.
 
-    NEON: A link whose declared domain leaves one of them out does not, and is not called there.
+    Returns ``False`` without calling ``link.inverse`` if any probe point falls outside the
+    link's declared ``eta`` domain.
     """
     if (outside := outside_eta_domain(link)) is not None and outside(_LINK_PROBE).any():
         return False
@@ -117,8 +118,8 @@ def _inverse_is(link: Link, expected: NDArray[np.float64], rtol: float = 1.0e-10
 
 
 def link_name(link: Link) -> str:
-    """The short name of ``link`` that labels read: ``log``, ``floored_log``, ``logit``,
-    ``identity``, else the class name without ``Link`` in snake case, NEON: and a power's exponent.
+    """Return the short display name of ``link`` (``log``, ``floored_log``, ``logit``,
+    ``identity``, or snake-case class stem with exponent for :class:`PowerLink`).
 
     A link is named by what its inverse does, never by its class, so a subclass that
     changes the mapping is not read as its parent.
@@ -140,7 +141,7 @@ def link_name(link: Link) -> str:
 
 
 def transform_named(name: str) -> DisplayTransform:
-    """NEON: How a term is shown on the link that ``link_name`` calls ``name``."""
+    """Return the :class:`DisplayTransform` for a link name returned by :func:`link_name`."""
     if name in ("log", "identity"):
         return RELATIVITY if name == "log" else ADDITIVE
     return DisplayTransform("relativity" if name in ("floored_log", "logit") else "additive", name)

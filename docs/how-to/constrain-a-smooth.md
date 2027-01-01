@@ -9,8 +9,8 @@ over repairing a fitted spline afterwards with `Constraint.postfit`.
 | Rise, fall, curve up or curve down (join with `&`) | `C.increasing`, `C.decreasing`, `C.convex`, `C.concave` | [Two shapes on one curve](#two-shapes-on-one-curve) |
 | Apply a rule to part of the input | `.below(x)`, `.above(x)`, `.within(a, b)` | [A rule on a stretch](#a-rule-on-a-stretch) |
 | Hold part of a curve level | `C.flat.within(25, 40)` | [Flat stretches](#flat-stretches) |
-| NEON: Bound a term's effect (or allow only increases on levels) | `C.cap(0.6, 1.8)`, `C.cap(1, None)` | [Caps](#caps) |
-| NEON: Fix a spline's effect at one input | `C.anchor(at=8, value=1.1)` | [Point anchors](#point-anchors) |
+| Bound a term's effect (or allow only increases on levels) | `C.cap(0.6, 1.8)`, `C.cap(1, None)` | [Caps](#caps) |
+| Fix a spline's effect at one input | `C.anchor(at=8, value=1.1)` | [Point anchors](#point-anchors) |
 | Stay close to last year's curve | `C.cap(0.9, 1.1, against=last_year)` | [A cap against last year's curve](#a-cap-against-last-years-curve) |
 | Limit the slope on a curve | `C.max_step(0.02, per=1)` | [A limit on the slope](#a-limit-on-the-slope) |
 | Limit the step between ordered bands | `C.max_step(0.15)` | [Ordered categoricals](#ordered-categoricals) |
@@ -24,31 +24,6 @@ over repairing a fitted spline afterwards with `Constraint.postfit`.
 | Put an interaction on part of a term (1.0 outside) | `sg.interaction(age.below(30), area)` | [An interaction on part of a term](specify-interactions.md#an-interaction-on-part-of-a-term) |
 | Rule an interaction's own table | `C.decreasing_differences`, `C.cap`, `C.max_step` | [A rule on an interaction](constrain-interactions.md#a-rule-on-an-interaction) |
 | Repair an already-fitted spline | `Constraint.postfit.*` with `apply_shape_postfit()` | [Post-Fit Repair](#post-fit-repair) |
-
-## What the numbers of a rule mean
-
-NEON: `C.cap`, `C.max_step` and `C.anchor` hold the number the term shows. What that number is
-depends on the link of the parameter the term is in, in `SuperGLM` and in `SuperLSS`:
-
-| Link | The number | No effect | Example |
-|---|---|---|---|
-| log | a factor on the prediction | 1 | `C.cap(0.8, 1.25)` |
-| logit | an odds ratio | 1 | `C.cap(0.5, 2)` keeps a level's odds within half and twice the base level's |
-| any other (identity, probit, square root, ...) | the amount the term adds on the link's scale | 0 | `C.cap(-2, 3)` |
-
-NEON: A cap must contain the number for no effect. `C.cap(2, 3)` contains neither and is refused when it
-is written. `C.cap(0.8, 1.25)` on an identity link is refused when the model is fitted, as is
-`C.cap(-2, 3)` on a log or logit link. Where the term adds:
-
-- `C.max_step(0.5)`: neighbouring levels are at most 0.5 apart. `C.max_step(0.5, 0.2, per=1)`: a
-  curve rises by at most 0.5 and falls by at most 0.2 a unit of the input.
-- `C.anchor(at=40, value=0)`: the curve is at its average at 40. Any finite value is allowed.
-- `C.cap(-1, 1, against=last_year)`: at most 1 below or above last year's curve. The other model
-  must show the same kind of number; a table holds amounts.
-
-NEON: The sections below describe a log link and show factors. On a logit link they hold for odds
-ratios. Elsewhere read "1" as "0" and a ratio as a difference. There `relativities()` has the amount
-added in its column `log_relativity`; the column `relativity` is the exponential of it.
 
 ## Rules on one curve and on levels
 
@@ -192,7 +167,7 @@ The printed relativity stays inside `[lo, hi]` across the training range.
 
 Limits:
 
-- NEON: Works on every link ([what the numbers mean](#what-the-numbers-of-a-rule-mean)). At most
+- Works on every link ([on other links](#caps-step-limits-and-anchors-on-other-links)). At most
   one cap per term.
 - Measured on the printed relativity: for a spline, the native curve whose log
   relativity averages 0 over positive-weight training rows (`SuperLSS` with
@@ -202,8 +177,9 @@ Limits:
   `C.cap(1, None)` and `C.cap(None, 1)` because its curve averages 1 and could
   only be flat. On categorical levels, `C.cap(1, None)` allows loadings only.
 - A level with no positive responses has no finite estimate. A floor gives it
-  one; under a ceiling alone, the fit still warns of separation. NEON: In a binomial model a level
-  whose responses are all 1 has none either, and a ceiling gives it one.
+  one; under a ceiling alone, the fit still warns of separation. In a binomial model, a level
+  whose responses are all 1 has no finite estimate either, and an upper cap bound (ceiling) gives
+  it one.
 - Exact at the ends of a monotone spline. On a non-monotone spline, the cap
   holds everywhere, and can bind up to about 1% early where the curve bends near
   the cap (measured on at least 32 knot intervals; up to 0.3% rate difference
@@ -249,8 +225,8 @@ an anchor of 1.1 at 5.1 forces a line to reach `1.1**50` (about 117) at
 10. Check the whole curve and compare predictions with the anchor removed.
 
 Anchors work in `fit` and `fit_reml`, including distributional predictors,
-and survive `to_python()` export. NEON: They require finite `at` within the training range and a finite `value`, above 0 on a log or
-logit link. Supported bases are continuous `cr`, `ps` and `bs` splines with
+and survive `to_python()` export. They require a finite `at` within the training range and a finite
+`value` (strictly above 0 on a log or logit link; any finite number on an additive link). Supported bases are continuous `cr`, `ps` and `bs` splines with
 `select=False`. The ordinary fit-time rules still require
 `selection_penalty=0`. They do not support post-fit repair, a stretch,
 `.with_interactions`, jumps, kinks, polynomial ranges, categorical levels or
@@ -372,8 +348,8 @@ C.max_step(0.01, per=1).below(30) & C.max_step(0.03, per=1).above(30)
 
 Limits:
 
-- NEON: `down` defaults to `up`, and both are above 0. On a log or logit link `down` is below 1, so
-  give it explicitly when `up >= 1`.
+- `down` defaults to `up`, and both must be finite and above 0. On a log or logit link, `down` must
+  also be below 1, so pass it explicitly when `up >= 1`.
 - Works on `cr`, `ps` and `bs` splines of `degree >= 1`, beside any other
   fit-time rule. On a spline, omitting `per=` is refused.
 - Several `max_step` rules are allowed on non-overlapping stretches. On a
@@ -570,6 +546,70 @@ On that book, every consecutive monthly ratio — including December to January
   those knots stays inside the cap; the refusal names the change across the
   join and advises refitting last year's model with `period=`, widening the cap
   or dropping a rule.
+
+### Caps, step limits and anchors on other links
+
+The sections above use a log link, where `C.cap`, `C.max_step` and `C.anchor`
+bound multiplicative factors. On every other link — in `SuperGLM` and on every
+parameter of `SuperLSS` — they bound the quantity the term displays on that
+link:
+
+| Link | Displayed quantity | No effect | Example |
+|---|---|---|---|
+| log (including floored log) | multiplicative factor | `1` | `C.cap(0.8, 1.25)` |
+| logit | odds ratio | `1` | `C.cap(0.5, 2.0)` |
+| any other (identity, probit, inverse, square root, ...) | additive amount on the link scale | `0` | `C.cap(-2, 3)` |
+
+A cap must contain the link's no-effect value (`1` or `0`). `C.cap(2, 3)`
+contains neither and is refused immediately; `C.cap(0.8, 1.25)` on an identity
+link or `C.cap(-2, 3)` on a log or logit link is refused when the model fits.
+
+On a logit link, bounds are odds ratios:
+
+```python
+import superglm as sg
+
+C = sg.Constraint.fit
+
+# Keep every group's odds between half and twice the base group's odds
+binomial_model = sg.SuperGLM(
+    family="binomial",
+    selection_penalty=0.0,
+    terms=[sg.cat("group", constraint=C.cap(0.5, 2.0))],
+)
+```
+
+On an identity, probit, inverse or square-root link, bounds are additive amounts
+on the link scale:
+
+```python
+# Bound the centred curve to [-2, 3], limit slope to 0.5 per unit, and pin x=40 to its average (0)
+gaussian_model = sg.SuperGLM(
+    family="gaussian",
+    selection_penalty=0.0,
+    terms=[
+        sg.s(
+            "x",
+            kind="cr",
+            k=8,
+            constraint=C.cap(-2, 3) & C.max_step(0.5, per=1) & C.anchor(at=40, value=0),
+        )
+    ],
+)
+```
+
+Where a term adds on the link scale:
+
+- `C.max_step(0.5)` keeps adjacent ordered levels within `0.5` of each other;
+  `C.max_step(0.5, 0.2, per=1)` lets a spline rise by at most `0.5` and fall by
+  at most `0.2` per unit of the input.
+- `C.anchor(at=40, value=0)` accepts any finite `value`, measured from the
+  curve's training average.
+- `C.cap(-1, 1, against=reference)` keeps the fitted effect within `1` of the
+  reference curve; a comparator model must display the same kind of quantity,
+  and a table supplies additive amounts.
+- `relativities()` reports the additive amount in `log_relativity` and its
+  exponential in `relativity`.
 
 ### What the rules do not do
 
@@ -924,8 +964,9 @@ the refit if the unconstrained fit already satisfies every rule).
 - `diagnose()` prints one sentence per constrained term: binding checkpoints
   and largest change from the unconstrained fit.
 - Non-convergence is disclosed, never refused. A rule a term cannot apply warns
-  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained. NEON: An
-  anchor, and numbers that have no meaning on the parameter's link, are refused instead.
+  with `ShapeConstraintIgnoredWarning` and fits that term unconstrained. An
+  anchor, or numeric bounds that are invalid for the parameter's link, are
+  refused with `ValueError` instead.
 - Smoothing is not yet chosen jointly under the rules. The editor marks where
   the rules of a numeric spline bind; see [below](#see-where-a-rule-binds).
 - Change points also work on `SuperLSS`; see [above](#on-a-distributional-model).

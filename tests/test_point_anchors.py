@@ -415,7 +415,10 @@ def test_anchor_roundtrips_plain_data_pickle_and_python():
     "at,value", [(np.nan, 1.0), (np.inf, 1.0), (True, 1.0), (2, np.inf), (2, True)]
 )
 def test_anchor_rejects_nonfinite_positions_or_values(at, value):
-    """NEON: Pins that an anchor's point and its value are finite numbers, refused as it is written."""
+    """Pins that ``anchor`` rejects non-finite or boolean ``at`` and ``value`` at construction.
+
+    Without immediate validation, invalid anchor arguments defer failure until compilation.
+    """
     with pytest.raises(ValueError, match="anchor"):
         C.anchor(at=at, value=value)
 
@@ -448,7 +451,10 @@ def test_incompatible_anchors_are_refused_before_fitting(rules):
 
 @pytest.mark.parametrize("value", [0, -1])
 def test_anchor_rejects_nonpositive_factors_at_the_fit(value):
-    """NEON: On a log link the value is a factor, and no factor is 0 or below."""
+    """Non-positive anchor values are refused at fit time on a log link.
+
+    Without link validation, taking the log of 0 or a negative factor fails or corrupts bounds.
+    """
     X, y, _ = _book()
     basis = Spline(kind="cr", k=6, constraint=C.anchor(at=8, value=value))
     with pytest.raises(ValueError, match="anchor.*a factor; give a value above 0"):
@@ -457,7 +463,10 @@ def test_anchor_rejects_nonpositive_factors_at_the_fit(value):
 
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_anchor_holds_an_amount_on_additive_links(engine):
-    """NEON: On an identity link the curve is ``value`` above its average at the point."""
+    """On an identity link, an anchor pins the centred curve to an additive amount at ``at``.
+
+    Pins both ``SuperGLM`` and ``SuperLSS``; without additive handling, negative values are refused.
+    """
     X, y, _ = _book()
     term = s("x", kind="cr", k=6, constraint=C.anchor(at=8, value=-0.1))
     if engine == "glm":

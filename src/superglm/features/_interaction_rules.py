@@ -230,8 +230,11 @@ def attach_interaction_rows(
 def _refuse_unheld(
     name: Hashable, rules: ConstraintRules, ispec: Any, specs: Mapping, sides: Sequence[Side]
 ) -> None:
-    """Refuse a rule that needs an order the interaction's inputs do not have, NEON: and a cap with
-    a bound at no effect along a whole curve, which averages no effect."""
+    """Refuse interaction rules unsupported by parent kinds, or caps bounded at no effect.
+
+    A cap with a bound at the link's no-effect value (1 or 0) along an unstretched spline,
+    ordered or numeric parent leaves only a constant surface.
+    """
     stretches = getattr(ispec, "_stretch", (None, None))
     for rule in rules:
         at = rule._shown.no_effect
@@ -249,9 +252,9 @@ def _refuse_unheld(
                 only = at if rule.against is None else "what it is against"
                 stretched = "" if kind == "numeric" else f", or put {parent!r} on a stretch"
                 raise ValueError(
-                    f"NEON: Interaction {name!r}: {rule.describe()} has a bound at {at}, and the "
+                    f"Interaction {name!r}: {rule.describe()} places a bound at {at}, and the "
                     f"interaction averages {at} along {parent!r}, so it could only be {only} "
-                    f"everywhere. Move the bound away from {at}{stretched}"
+                    f"everywhere. Move the bound away from {at}{stretched}."
                 )
             if rule.kind in DIFFERENCES_KINDS and side.rises is None:
                 raise ValueError(

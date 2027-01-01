@@ -1045,10 +1045,10 @@ def _rising_bands(n: int = 200, seed: int = 47) -> tuple[pd.DataFrame, np.ndarra
 
 
 def test_ordered_cap_refused_under_identity_link():
-    """NEON: A factor's bounds on an ordered term's basis are refused under an identity link, naming it.
+    """Factor cap bounds on an ordered term's basis are refused under an identity link.
 
-    The one link check every capped term passes through covers ordered terms.
-    Mutation: before the check the identity-link fit ran with no refusal.
+    Pins that link validation covers ordered terms and names the feature; without it,
+    factor bounds on an additive link fit silently on the wrong scale.
     """
     X, y = _rising_bands()
     model = SuperGLM(
@@ -1435,9 +1435,9 @@ def test_ordered_flat_warning_names_levels():
 
 
 def test_ordered_max_step_bounds_the_difference_under_identity_link():
-    """NEON: Under an identity link a step limit bounds how far neighbouring levels are apart.
+    """Under an identity link, ``max_step`` bounds the additive gap between adjacent ordered levels.
 
-    Mutation: read as a ratio, the limit would be ``log(1.15)``.
+    Without link-aware step conversion, the limit is logged as a ratio and binds at the wrong gap.
     """
     X, y = _band_rows(_steep_effect(), n=2_000)
 

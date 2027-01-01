@@ -200,7 +200,11 @@ def test_a_rule_that_cannot_be_held_is_refused(counts, case):
 
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_where_the_terms_add_a_cap_bounds_what_the_interaction_adds(counts, engine):
-    """NEON: The cap was refused there. A bound without 0 still is, with what to write instead."""
+    """An additive interaction cap holds on an identity link while factor bounds are refused.
+
+    Pins both ``SuperGLM`` and ``SuperLSS``; without this, valid additive caps fail or bounds
+    excluding 0 run on the wrong scale.
+    """
 
     def added(rule):
         terms, family = [x, s, sg.interaction(x, s, constraint=rule)], sg.GaussianLS()

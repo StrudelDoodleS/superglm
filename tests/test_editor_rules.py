@@ -290,7 +290,10 @@ def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, 
 
 @pytest.mark.parametrize("term", ["x", "area", "power:x"])
 def test_a_cap_of_factors_is_refused_where_the_curve_is_an_amount(term):
-    """NEON: The change is refused as it is staged, and not at the refit."""
+    """Factor bounds on an additive-link term are refused when staged rather than at refit.
+
+    Without link validation during staging, invalid bounds queue up and fail only on refit.
+    """
     X, y = _rows(SMALL)
     family = sg.TweedieLSS()
     if ":" in term:

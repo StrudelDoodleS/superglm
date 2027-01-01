@@ -3409,14 +3409,12 @@ def _reject_monotone_fit_conflicts(model, penalty, has_lambda1_targets) -> None:
 
 
 def _validate_rule_fit_conflicts(model) -> None:
-    """NEON: Refuse caps, step limits and anchors a term cannot hold and disclose what a cap leaves out.
+    """Refuse unsupported caps, step limits and anchors, and warn on uncapped spline tails.
 
-    A capped spline that extends linearly past its training range is capped
-    on that range only, so the fit warns once per feature that its tails are
-    not. Reads every main-effect and interaction spec by its rule objects: an
-    ordered term with special levels (``_refuse_level_rules``) and a spline term
-    given a rule it cannot hold (``refuse_spline_rules``) refuse it, before the
-    build reads its numbers on the link (``read_on_link``).
+    Inspects every main-effect and interaction spec before ``read_on_link`` validates bounds
+    against the link: ordered terms with special levels (``_refuse_level_rules``) and splines
+    with unsupported rules (``refuse_spline_rules``) raise, and a capped spline with
+    ``extrapolation="extend"`` warns once that values beyond the training range are uncapped.
     """
     from superglm._warn import feature_build_messages, warn_feature
     from superglm.features._spline_subclass_ops import refuse_spline_rules

@@ -7,12 +7,13 @@ term together with every interaction that contains it, or give an interaction
 `Constraint.fit` offers
 `increasing`, `decreasing`, `convex`, `concave`, `flat`,
 `cap(lo, hi, against=)`, `anchor(at=, value=)` and
-`max_step(up, down, per=)`, which limits how fast the relativity changes over a
+`max_step(up, down, per=)`, which limits how fast the displayed effect changes over a
 distance `per` in the input's units, or, without `per=`, from one ordered level
 to the next. A [point anchor](../../how-to/constrain-a-smooth.md#point-anchors)
-fixes the number a continuous spline shows at one input. NEON: The numbers of a cap, a step limit
-and an anchor are factors on a log link, odds ratios on a logit link and amounts added on any other.
-Join several with `&`. The predicted rate also depends
+fixes a continuous spline's displayed effect at one input. Numeric bounds for
+`cap`, `max_step` and `anchor` are multiplicative factors on a log link, odds
+ratios on a logit link, and additive amounts on any other link.
+Join several with `&`. The overall prediction also depends
 on the intercept and other terms.
 For spline terms
 declared with `Constraint.postfit`,

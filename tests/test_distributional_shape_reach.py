@@ -523,7 +523,10 @@ def _location_data(n=1500):
     [("spline", "cap"), ("ordered", "cap"), ("ordered", "step"), ("factor", "cap")],
 )
 def test_a_reaching_rule_on_a_link_that_adds_bounds_every_slice_by_an_amount(owner, limit):
-    """NEON: The rule was dropped there from the term and its interactions, with a warning."""
+    """A reaching cap or step limit on an identity-link parameter bounds every interaction slice.
+
+    Without non-log support, ``SuperLSS`` drops the rule from both the term and its interactions.
+    """
     df, y = _location_data()
     limit = C.cap(-0.1, 0.1) if limit == "cap" else C.max_step(0.05)
     column, at = {
@@ -544,7 +547,7 @@ def test_a_reaching_rule_on_a_link_that_adds_bounds_every_slice_by_an_amount(own
     free = slices(_location(owner, None, df, y))
     if limit.kind == "max_step":
         sizes, most = [np.abs(np.diff(each, axis=1)).max() for each in (free, held)], 0.05
-    elif owner == "spline":  # NEON: each slice stays within 0.2 from its lowest to its highest
+    elif owner == "spline":  # Each slice stays within 0.2 peak-to-peak under cap(-0.1, 0.1).
         sizes, most = [np.ptp(each, axis=1).max() for each in (free, held)], 0.2
     else:
         base = list(at).index(rest[column])

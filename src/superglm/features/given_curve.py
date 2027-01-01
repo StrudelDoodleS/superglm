@@ -33,13 +33,12 @@ _STEP = 1e-9
 
 @dataclass(frozen=True, eq=False)
 class GivenCurve:
-    """NEON: An effect on the linear predictor, a polynomial between neighbours in ``ends`` and past both.
+    """Piecewise polynomial linear-predictor effect defined across intervals of ``ends``.
 
-    ``pieces`` has a column of Chebyshev coefficients for each, and for several curves at once a
-    third axis. ``closed_right`` says that the value at an end is the piece's below it, as in a
-    band ``(25, 30]``. ``span`` holds the outer edges of bands; ``period`` is the turn length of a
-    closed curve; ``jump`` records ``(last, first, change)`` where an open comparator read round a
-    circle steps across the join.
+    ``pieces`` stores Chebyshev coefficients per interval (with a third axis for multiple
+    curves). ``closed_right`` places cut endpoints in the left interval (as in ``(25, 30]``),
+    ``span`` holds outer band edges, ``period`` is the turn length of a closed curve, and
+    ``jump`` records ``(last, first, change)`` where an open comparator steps across a join.
     """
 
     ends: NDArray
@@ -111,12 +110,13 @@ class GivenCurve:
 
 @dataclass(frozen=True, eq=False)
 class Given:
-    """NEON: What ``against=`` read: the curve, or the effects by level, of each (parameter, term).
+    """Comparator data extracted from ``against=``: curves, level maps and interactions.
 
-    A table's are under None. ``crossed`` has a model's interactions, each as a part by column,
-    curves or rows by level: the effect is the product of the two. None is a part of a
-    kind that takes no cap. NEON: ``links`` names each parameter's link, None in a cap saved when
-    only log links were read. ``table`` is a table as given, read once the cap's link is known.
+    Table entries are keyed by ``None``; model entries are keyed by ``(parameter, term)``.
+    ``crossed`` stores each interaction as two factorised parts (``None`` for kinds that take
+    no cap). ``links`` maps each parameter to its link name (or ``None`` when omitted in a
+    saved cap, defaulting to the cap's link). ``table`` retains raw table values until
+    :meth:`on` converts them onto the cap's link scale.
     """
 
     label: str
@@ -127,16 +127,15 @@ class Given:
     table: pd.Series | None = None
 
     def on(self, cap: ConstraintSpec, parameter: str) -> Given:
-        """NEON: The same as effects on ``cap``'s link; refuses a model that shows another kind of
-        number on ``parameter``."""
+        """Return comparator effects on ``cap``'s link, raising on incompatible model links."""
         if self.table is not None:
             return _read_table(self.table, cap)
         link = (self.links or {}).get(parameter, cap.link)
         own, theirs = cap._shown.number, replace(cap, link=link)._shown.number
         if own != theirs:
             raise ValueError(
-                f"NEON: {cap.describe()} bounds {own}, and the {parameter} of the model it is "
-                f"against shows {theirs}; give a model on the same link, or a table"
+                f"{cap.describe()} bounds {own}, whereas the {parameter} of the model it is "
+                f"against shows {theirs}; pass a comparator model on the same link, or a table."
             )
         return self
 
@@ -176,7 +175,7 @@ def given(against: Any) -> Given:
 
 
 def _from_terms(label: str, predictors: Iterable[tuple]) -> Given:
-    """NEON: The splines, the sets of levels and the interactions of the predictors."""
+    """Extract curves, level effects, interactions and link names from fitted predictors."""
     from superglm.features.categorical import Categorical
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.features.spline import _SplineBase
@@ -421,7 +420,7 @@ def _pairs_by_level(specs: Sequence[Any], parts: Sequence[Mapping]) -> tuple[dic
 
 
 def _checked_table(table: pd.Series) -> pd.Series:
-    """NEON: A table by numbers, by bands or by levels, in order; refuses one that is none of them."""
+    """Validate and sort an ``against=`` table keyed by numbers, adjacent intervals, or levels."""
     labels = pd.Index(table.index.tolist(), tupleize_cols=False)  # a pair of levels is one label
     table = pd.Series(table.to_numpy(dtype=np.float64), index=labels)
     bands = isinstance(table.index, pd.IntervalIndex)
@@ -433,17 +432,18 @@ def _checked_table(table: pd.Series) -> pd.Series:
     )
     if len(table) < 2 or not (meet and index.is_unique and numbers) or index.hasnans:
         raise ValueError(
-            "NEON: against= needs a table of two or more values, levels, or bands that meet, each "
-            "given once with a finite number"
+            "against= requires a table with two or more unique, non-missing values, levels, "
+            "or adjacent intervals that meet, each mapped to a finite number."
         )
     return table
 
 
 def _read_table(table: pd.Series, cap: ConstraintSpec) -> Given:
-    """NEON: A checked table as effects on ``cap``'s link, straight between numbers on that scale."""
+    """Convert a validated table to linear-predictor effects on ``cap``'s link scale."""
     if cap._shown.no_effect and not (table > 0).all():
         raise ValueError(
-            f"NEON: {cap.describe()} bounds {cap._shown.number}, so its table needs numbers above 0"
+            f"{cap.describe()} bounds {cap._shown.number}, so its table needs numbers above 0; "
+            "replace non-positive entries or drop the cap."
         )
     logs, index, curves = cap._on_predictor(table.to_numpy()), table.index, {}
     if isinstance(index, pd.IntervalIndex):

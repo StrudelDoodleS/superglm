@@ -1,4 +1,4 @@
-"""NEON: Caps, step limits and anchors off the log link: odds ratios on a logit, amounts elsewhere."""
+"""Fit-time caps, step limits and anchors across logit, identity, probit and square-root links."""
 
 import functools
 import pickle
@@ -19,7 +19,7 @@ from superglm.editor.payloads import session_payload
 C = sg.Constraint.fit
 EFFECT = dict(zip("ABCDE", [0.0, 0.9, -0.9, 0.3, -0.2], strict=True))
 GLM = {"logit": "binomial", "probit": "binomial", "identity": "gaussian", "sqrt": "poisson"}
-# NEON: The family, its parameter and whether that parameter's link is a logit.
+# Distributional cases: (family constructor, constrained parameter name, uses logit link).
 LSS = {
     "location": (sg.GaussianLS, "location", False),
     "zero part": (lambda: sg.Hurdle(sg.PoissonLS()), "zero", True),
@@ -30,13 +30,13 @@ GRID = np.linspace(0.0, 10.0, 401)
 
 
 def _odds(case):
-    """NEON: Whether the term shows an odds ratio in ``case``, and not an amount added."""
+    """Return whether ``case`` displays odds ratios rather than additive link-scale amounts."""
     return case == "logit" or (case in LSS and LSS[case][2])
 
 
 @functools.cache
 def _rows(case, n=3000):
-    """NEON: Rows whose linear predictor is a wave in ``x`` plus an effect of ``area``."""
+    """Generate rows whose linear predictor combines a sine wave in ``x`` with ``area`` effects."""
     rng = np.random.default_rng(7)
     X = pd.DataFrame({"x": rng.uniform(0, 10, n), "area": rng.choice(list("ABCDE"), n)})
     eta = 0.6 * np.sin(X["x"]) + X["area"].map(EFFECT)
@@ -55,9 +55,9 @@ def _rows(case, n=3000):
 
 
 def _fitted(case, terms, X=None):
-    """NEON: The model of ``case`` with ``terms`` on its parameter, and that linear predictor.
+    """Fit ``case`` with ``terms`` on its target parameter and return ``(model, predict_eta)``.
 
-    The column ``typed`` is an offset on it.
+    The ``typed`` column is passed as a fixed offset on that parameter.
     """
     rows, y = _rows(case)
     X = rows if X is None else X
@@ -79,7 +79,7 @@ def _fitted(case, terms, X=None):
 
 
 def _curve(case, rule=None, X=None):
-    """NEON: The model and its curve of ``x`` over ``GRID``, from its average on the rows."""
+    """Fit ``x`` with ``rule`` and return ``(model, centred_curve_on_GRID)``."""
     x = sg.s("x", kind="ps", knots=[2, 4, 6, 8], boundary=(0, 10), constraint=rule)
     model, eta = _fitted(case, [x], X)
     at = pd.DataFrame({"x": GRID, "area": "A", "typed": 0.0})
@@ -87,14 +87,18 @@ def _curve(case, rule=None, X=None):
 
 
 def _effects(eta):
-    """NEON: Each area's effect against A."""
+    """Return each ``area`` level's link-scale effect relative to base level ``"A"``."""
     at = eta(pd.DataFrame({"x": 5.0, "area": list("ABCDE"), "typed": 0.0}))
     return dict(zip("ABCDE", at - at[0], strict=True))
 
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_capped_level_is_the_level_typed_at_its_bound(case):
-    """NEON: Guards against a bound read in the wrong unit, or dropped: the fit is then another."""
+    """Capped levels bind at their link-scale bounds and match fixing them via an offset.
+
+    Pins ``SuperGLM`` and ``SuperLSS`` across links; without link-aware bounds, the cap is
+    dropped or converted on the wrong scale and changes the fitted linear predictor.
+    """
     lo, hi = (0.6, 1.5) if _odds(case) else (-0.5, 0.4)
     floor, ceiling = np.log([lo, hi]) if _odds(case) else (lo, hi)
     x = sg.s("x", k=6)
@@ -116,7 +120,10 @@ def test_a_capped_level_is_the_level_typed_at_its_bound(case):
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_curve_keeps_its_cap_its_slope_limit_and_its_anchor(case):
-    """NEON: Guards against a rule on a curve read as a factor where the term adds."""
+    """Spline caps, slope limits and anchors bind on the link's own scale across all cases.
+
+    Without link-aware conversion, additive rules are logged as factors and bind at wrong values.
+    """
     odds = _odds(case)
     cap = C.cap(0.8, 1.25) if odds else C.cap(-0.1, 0.12)
     step = C.max_step(0.3, 0.2, per=1)
@@ -138,7 +145,10 @@ def test_a_curve_keeps_its_cap_its_slope_limit_and_its_anchor(case):
 
 @pytest.mark.parametrize("case", CASES)
 def test_neighbouring_levels_keep_their_step(case):
-    """NEON: Guards against a step between levels that is a logarithm where the term adds."""
+    """Ordered-categorical ``max_step`` bounds adjacent level gaps on each link's scale.
+
+    Without link-aware step conversion, additive gaps are logged as ratios and bind wrongly.
+    """
 
     def steps(rule):
         basis = sg.Spline(kind="cr", k=5, constraint=rule)
@@ -151,7 +161,7 @@ def test_neighbouring_levels_keep_their_step(case):
     assert fall - 1e-9 <= held.min() < 0.99 * fall and 0.99 * rise < held.max() <= rise + 1e-9
 
 
-# NEON: What each fit minimises, as a function of the linear predictor, and its slope.
+# Per-row negative log-likelihood and its derivative with respect to the linear predictor.
 LOSS = {
     "logit": lambda e, y: (np.logaddexp(0, e) - y * e, expit(e) - y),
     "probit": lambda e, y: (
@@ -167,7 +177,10 @@ LOSS = {
 
 @pytest.mark.parametrize("case", GLM)
 def test_a_capped_line_is_the_best_line_inside_the_cap(case):
-    """NEON: Guards against a fit that keeps the cap and is not the best one: SciPy finds another."""
+    """A capped piecewise linear fit matches SciPy L-BFGS-B on the exact objective.
+
+    Without correct active-set optimality, a feasible fit can satisfy the cap yet miss the optimum.
+    """
     X, y = _rows(case)
     knots, base = np.array([0.0, 2.0, 4.0, 6.0, 8.0, 10.0]), 2
     lo, hi = (0.8, 1.25) if case == "logit" else (-0.2, 0.25)
@@ -176,7 +189,7 @@ def test_a_capped_line_is_the_best_line_inside_the_cap(case):
     )
     _, eta = _fitted(case, [sg.term("x", line)])
     hats = np.column_stack([np.interp(X["x"], knots, row) for row in np.eye(len(knots))])
-    hats[:, base] = 1.0  # NEON: the intercept, in the place of the base knot
+    hats[:, base] = 1.0  # Replace the base-knot column with the intercept.
     bounds = [tuple(np.log([lo, hi]))] * len(knots) if case == "logit" else [(lo, hi)] * len(knots)
     bounds[base] = (None, None) if case != "sqrt" else (0.5, None)
 
@@ -206,13 +219,19 @@ def test_a_capped_line_is_the_best_line_inside_the_cap(case):
     ],
 )
 def test_numbers_that_mean_nothing_on_the_link_are_refused_at_the_fit(case, rule, says):
-    """NEON: Guards against a rule that is dropped or read in the wrong unit without a word."""
+    """Rule values invalid for the fitted link are refused with a clear ``ValueError``.
+
+    Without link validation at compile time, invalid bounds are dropped or misread silently.
+    """
     with pytest.raises(ValueError, match=re.escape(says)):
         _fitted(case, [sg.s("x", k=6, constraint=rule())])
 
 
 def test_a_cap_that_contains_no_effect_of_neither_kind_is_refused_as_it_is_written():
-    """NEON: Guards against a typing error that is only found at the fit."""
+    """A cap containing neither 0 nor 1 is refused immediately at construction.
+
+    Without early validation, impossible bounds surface only later during model fitting.
+    """
     for lo, hi in [(2, 3), (0.5, 0.9), (-3, -1), (1.1, None), (None, -0.5)]:
         with pytest.raises(ValueError, match="must contain no effect"):
             C.cap(lo, hi)
@@ -220,7 +239,10 @@ def test_a_cap_that_contains_no_effect_of_neither_kind_is_refused_as_it_is_writt
 
 @pytest.mark.parametrize("case", ["identity", "logit", "location"])
 def test_a_cap_against_a_curve_bounds_the_difference_where_the_term_adds(case):
-    """NEON: Guards against a comparator read only on a log link, and a table read as factors."""
+    """``against=`` bounds ratios on logit links and additive differences on additive links.
+
+    Pins both comparator models and tables; without link awareness, comparators assume log scale.
+    """
     limits = (0.9, 1.1) if _odds(case) else (-0.1, 0.1)
     floor, ceiling = np.log(limits) if _odds(case) else limits
     rows = _rows(case)[0]
@@ -234,7 +256,10 @@ def test_a_cap_against_a_curve_bounds_the_difference_where_the_term_adds(case):
 
 
 def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
-    """NEON: Guards against an odds ratio compared with an amount added."""
+    """``against=`` refuses comparator models on incompatible link scales and non-positive tables.
+
+    Without scale checks, a cap could silently compare odds ratios against additive scales.
+    """
     last, _ = _curve("identity")
     with pytest.raises(ValueError, match="the mean of the model it is against shows an amount"):
         _curve("logit", C.cap(0.9, 1.1, against=last))
@@ -265,9 +290,12 @@ def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
     ],
 )
 def test_on_a_logit_link_each_side_stops_the_level_that_runs_to_it(response, rule, warned, method):
-    """NEON: Guards against a level that all responded in, called finite under a floor alone: by the
-    fit, or by the model once loaded, which took the floor for one that stops it, as it does a level of
-    zeros, and gave the level an error of 126."""
+    """On a logit link, a floor bounds all-0 levels and a ceiling bounds all-1 levels.
+
+    Pins separation warnings and blank SEs before and after pickling under ``fit`` and
+    ``fit_reml``; without directional cap handling, an all-1 level under a floor alone is
+    treated as finite with a spurious SE.
+    """
     X, y = _rows("logit")
     y = np.where(X["area"] == "E", response, y)
     terms = [sg.s("x", k=6), sg.cat("area", base="A", constraint=rule)]
@@ -284,8 +312,11 @@ def test_on_a_logit_link_each_side_stops_the_level_that_runs_to_it(response, rul
 
 
 def test_a_capped_zero_part_says_what_its_errors_rest_on():
-    """NEON: Nobody in E has a zero, so without the cap its odds run to 0 and its error says nothing.
-    The fit without the cap warns of it; the capped one showed an error of about 1,000 in silence."""
+    """A capped hurdle zero part still emits the rule-free disclosure for all-positive levels.
+
+    Without forwarding rule-free warnings, unconstrained SEs appear silently even though the
+    unconstrained odds diverge to zero.
+    """
     X, y = _rows("zero part")
     y = np.where((X["area"] == "E") & (y == 0), 1.0, y)
     family = sg.Hurdle(sg.PoissonLS())
@@ -299,7 +330,10 @@ def test_a_capped_zero_part_says_what_its_errors_rest_on():
 
 
 def test_a_model_with_an_added_cap_opens_in_the_editor_saves_and_writes_its_code():
-    """NEON: Guards against an editor that takes the logarithm of a bound below 0."""
+    """An identity-link model with an additive cap loads in the editor, pickles and exports cleanly.
+
+    Without additive support in editor marks and export, negative bounds fail when taking logs.
+    """
     X = _rows("identity")[0]
     y = 0.1 * X["x"] + np.random.default_rng(3).normal(0, 0.05, len(X))
     rule = C.increasing & C.cap(-0.1, 0.12) & C.max_step(0.5, per=1)
