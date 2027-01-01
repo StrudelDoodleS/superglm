@@ -771,10 +771,10 @@ def test_any_label_the_fit_accepts_is_grouped():
 
 
 def test_each_rows_variance_is_simulated_once_for_every_table(monkeypatch):
-    """NEON: Actual over expected simulates each row's variance for a law that has a quantile function
-    and states no variance, here a two-piece normal without its own. Every table reads the same rows at the
-    same seed, so the body draws them once for its band table and its two input tables, and each
-    table's interval is the library's own. Mutation check: drawing per table draws three times."""
+    """For a family with a quantile function and no stated variance (here a two-piece normal with
+    ``variance`` removed), actual over expected simulates each row's variance once for its band
+    table and two input tables, matching ``actual_expected()``'s standard errors. Mutation check:
+    drawing per table calls the simulator three times."""
 
     class NoVariance(TwoPieceNormalLSS):
         variance = None

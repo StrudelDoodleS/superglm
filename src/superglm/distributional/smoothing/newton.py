@@ -560,8 +560,8 @@ class _TrialFitter:
                 _reuse_source=reuse_source,
             )
         except CurvaturePolicyError:
-            # NEON: A step this long ends where no curvature can be read: the accepted fit
-            # stands, with no work of its own, and the caller tries a shorter step.
+            # Unreadable curvature refuses the trial so the caller can try a shorter step; return
+            # the accepted fit with zeroed work and fallback counts so nothing is double-counted.
             curvature = replace(reuse_source.terminal_curvature, fallback_count=0)
             idle = {"iterations": 0, "history": (), "backtracking_steps": 0}
             return replace(reuse_source, terminal_curvature=curvature, **idle), None

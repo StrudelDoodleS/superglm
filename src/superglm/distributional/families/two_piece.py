@@ -662,7 +662,7 @@ class TwoPieceLogNormalLSS(
     stacked_curvature_directions: ClassVar[bool] = True
     # The response is strictly positive.
     response_support: ClassVar[ParameterSupport] = ParameterSupport(lower=0.0)
-    # NEON: Every moment of this law is finite, so an infinite one is float64 overflow.
+    # Every moment of this law is finite, so an infinite mean or variance is float64 overflow.
     finite_moments: ClassVar[bool] = True
 
     parametrisation: Parametrisation = "mean"
@@ -1030,7 +1030,7 @@ class TwoPieceLogNormalLSS(
         return mean_of_location(values[:, 0], values[:, 1], values[:, 2])
 
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
-        """NEON: Return ``Var(Y)`` per row."""
+        """Return ``Var(Y)`` per row in either natural parametrisation."""
         values = self._theta(theta, None)
         return log_normal_variance(self.default_prediction(values), values[:, 1], values[:, 2])
 
@@ -1395,7 +1395,7 @@ class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPre
         return real_line_mean(values[:, 0], values[:, 1], values[:, 2])
 
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
-        """NEON: Return ``Var(Y)`` per row."""
+        """Return ``Var(Y)`` per row from ``(location, scale, skew)``."""
         values = self._theta(theta, None)
         return readonly(values[:, 1] ** 2 * standard_variance(values[:, 2]))
 

@@ -280,8 +280,10 @@ def test_default_prediction_cdf_quantile_and_information_in_every_form():
 
 @pytest.mark.parametrize("parametrisation", ["line", "location", "mean"])
 def test_variance_is_that_of_the_law(parametrisation):
-    """NEON: Against the first two moments by quadrature over the density. Without a stated variance,
-    ``cross_validate()`` gave these families a CRPS of ``nan`` in every fold."""
+    """Pin ``variance()`` in all three parametrisations against the first two moments by
+    quadrature over the density, and check small-scale log-normal variances as ratios so an
+    absolute tolerance cannot mask values near ``1e-16``; without a stated variance, numeric
+    CRPS in ``cross_validate()`` returns ``nan`` in every fold."""
     line = parametrisation == "line"
     family = TwoPieceNormalLSS() if line else TwoPieceLogNormalLSS(parametrisation=parametrisation)
     for mu, sigma, eps in [(0.7, 0.8, 0.4), (0.7, 0.3, -0.7), (0.7, 0.5, 0.0)]:

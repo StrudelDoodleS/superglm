@@ -1311,8 +1311,8 @@ def test_the_check_needs_the_rows_offset(poisson_fit):
 
 
 def test_rows_whose_tail_has_no_mean_are_named():
-    """NEON: Some fitted Lomax tails are too heavy to have a mean, so no total is expected; the message
-    was "denominator must be finite"."""
+    """``offset_check()`` reports rows whose fitted Lomax tail has no finite predicted mean;
+    without the guard, ``grouped_ratio()`` fails with ``"denominator must be finite"``."""
     rng = np.random.default_rng(1)
     X = pd.DataFrame({"o": rng.uniform(-0.5, 0.5, 600)})
     y = 100 * rng.pareto(1.3 * np.exp(X["o"].to_numpy()))

@@ -156,7 +156,9 @@ Every density below, together with its derivatives, is checked on every pull req
 | | own reference | 75 rows to order 4 (210-digit arithmetic: derivatives `9e-13`, windows `3e-13`, mean `4e-14`, CRPS `2e-9`); regressions without `skew` terms within `4e-12` in log-likelihood and `1e-6` relative SEs; all 40 awkward designs converge (36 within `1e-6`, four within `1.6e-5`); REML smooth within `7e-4` | | by hand, 30 December 2026 |
 | | none | Terms in `scale`, `skew` or `tail` define a different regression model from mgcv's `shash` and gamlss's `SHASHo2`, so no outside package checks them | | |
 | `TwoPieceNormalLSS` | gamlss, gamlss.dist density | A slope in each parameter, as `LogNormalLS` | `test_outside_answers.py`; `outside_answers_gamlss.R` | PR |
-| `TwoPieceLogNormalLSS` | none | Without skew it is `LogNormalLS`, which is our own code | | |
+| | own reference | Variance against quadrature over the density: 1e-9 | `test_two_piece_lss_family.py` | PR |
+| `TwoPieceLogNormalLSS` | own reference | Variance in both forms against quadrature over the density: 1e-9 | `test_two_piece_lss_family.py` | PR |
+| | none | Whole fits: without skew it is `LogNormalLS`, which is our own code | | |
 | `MultinomialLSS` | statsmodels, scikit-learn | Plain model: log-odds 1e-8, standard errors 1e-6 | `test_multinomial_engines.py` | PR |
 | | mgcv | One curve by REML: standard errors 0.1% | the same; `multinomial_mgcv_reference.R` | PR |
 | | mgcv | All terms: 12 of 14 agree | | sweep |

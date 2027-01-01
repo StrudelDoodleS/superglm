@@ -1003,8 +1003,9 @@ def test_a_derivative_free_step_that_rounds_onto_the_current_point_takes_the_exa
 
 
 def test_a_trial_step_whose_curvature_cannot_be_read_is_shortened(monkeypatch):
-    """NEON: A long step can predict coefficients so far off that no curvature can be read there. The
-    error ended the whole fit (a tied zero-inflated Tweedie whose mean had no effect)."""
+    """When a trial step lands where no curvature can be read (``CurvaturePolicyError``), the
+    Newton endgame refuses it, tries a shorter step, and reaches the same predictions; without
+    this guard, the error aborts the whole fit."""
     real, trials = newton._fit_fixed_state, []
 
     def unreadable_at_first(*args, **kwargs):

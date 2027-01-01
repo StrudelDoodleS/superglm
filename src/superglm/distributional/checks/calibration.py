@@ -689,11 +689,10 @@ def _actual_expected(
     width = binning.n_groups
     weights = rows.weights
     if endless := np.count_nonzero(~np.isfinite(mean)):
-        # NEON: wording of the message.
         raise ValueError(
-            f"{endless} of {len(mean)} rows have no finite predicted mean (the fitted tail is too "
-            "heavy to have one), so there is no expected total to compare; calibration() and "
-            "scores() compare whole distributions"
+            f"{endless} of {len(mean)} rows have no finite predicted mean, so there is no "
+            "expected total to compare (a fitted tail too heavy to have a mean, or float64 "
+            "overflow). Use calibration() or scores() to check the fitted distributions instead."
         )
 
     actual, exposure, _ = grouped_ratio(
