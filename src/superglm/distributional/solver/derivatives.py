@@ -452,13 +452,13 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
 
 
 def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return each row's nearest non-negative matrix, moved so that the rows add up as before:
-    the repair alone would add information that no row has.
+    """Project indefinite rows onto the semidefinite cone and rescale to preserve their total sum.
 
-    Nearest where their sum is the identity, so that no linear change of the predictors decides
-    anything. Another unit of the response mixes a Tweedie's dispersion and power so, but for the
-    bend of the power's link. Only rows that a Cholesky factor, a tenth of the work of eigenvalues,
-    does not show to be positive are asked.
+    Whitens by the total curvature sum before calling ``nearest_semidefinite_curvature`` on rows
+    rejected by ``row_cholesky``, so the projection is invariant to invertible linear transforms of
+    the predictors (including response rescaling in Tweedie up to the power link's curvature).
+    Rescaling back restores the total along every positive direction while zeroing directions where
+    all rows have negative curvature.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     (left, right), total = np.array(packed_pairs(width)).T, np.zeros((width, width))
@@ -478,21 +478,21 @@ def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> None:
-    """NEON: Raise ``ValueError`` where ``cluster_curvature`` has nothing sound to give.
+    """Raise ``ValueError`` if ``family`` and ``plan`` lack valid curvature for ``cluster=``.
 
-    A family needs expected information, on complete rows. ``TweedieLSS`` has none and is served by
-    its observed curvature, rescaled: its noise factors came within 8% of the right ones.
+    Requires complete observations and expected Fisher information, except for ``TweedieLSS``,
+    which uses rescaled observed curvature via ``_with_the_same_total``.
     """
     name = family_label(family)
     if not plan_observation(plan).is_complete:
         raise ValueError(
-            f"NEON: cluster= does not yet support truncated or censored rows in {name}: it needs "
-            "the expected curvature of every row. Fit without cluster=."
+            f"cluster= does not yet support truncated or censored rows in {name}, because it "
+            "requires expected curvature for every row. Fit without cluster=."
         )
     if expected_information_provider(family, plan) is None and name != "TweedieLSS":
         raise ValueError(
-            f"NEON: cluster= does not yet support {name}, which has no expected curvature. Fit "
-            "without cluster=, or use a family that has one."
+            f"cluster= does not yet support {name}, because this family has no expected curvature. "
+            "Fit without cluster=, or use a family with expected curvature."
         )
 
 
@@ -504,15 +504,15 @@ def cluster_curvature(
     eta: NDArray,
     links: Sequence[Link],
 ) -> NDArray[np.float64]:
-    """NEON: Return each row's packed predictor curvature for ``cluster=``, never negative.
+    """Return packed positive semidefinite per-row predictor curvature for ``cluster=``.
 
-    Expected curvature. Where every parameter after the first is a spread (``is_spread``), its mean
-    with the observed one, in ``evaluation``: the average information of Gilmour, Thompson and
-    Cullis (*Biometrics* 51, 1995). Leaving a cluster out of a constant log spread changes it by
-    ``-log(1 - x) / 2``; a step with expected curvature gives ``x / 2``, with observed
-    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. The mean
-    and the observed curvature of a ``TweedieLSS``, which has no expected one, may be negative on a
-    row (``_with_the_same_total``). Raises as ``require_cluster_curvature``.
+    Uses expected Fisher information by default. Where every parameter after the first is a spread
+    (``is_spread``) and the family's parameters are not classes or shares (``labelled``), averages
+    it with the observed curvature in ``evaluation`` (Gilmour, Thompson and Cullis, *Biometrics*
+    51, 1995): the one step that leaves a cluster out then moves a constant log spread right to
+    second order, where either curvature alone is right to first order. Indefinite rows of that
+    average, or of ``TweedieLSS``'s observed curvature, go through ``_with_the_same_total``. Raises
+    as ``require_cluster_curvature``.
     """
     from superglm.distributional.layout import is_spread, labelled
 

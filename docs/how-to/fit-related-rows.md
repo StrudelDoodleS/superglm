@@ -1,6 +1,6 @@
 # Fit models when rows are grouped or related
 
-When rows come in groups — hourly readings of a day, visits of a patient, trees of a plot, share prices on a date — they share noise. Left to itself, `fit_reml` takes that shared noise for real shape, so curves come out too wiggly and their confidence bands (the shaded range showing how far a curve could move on another sample) come out too narrow. Pass `cluster=` with the grouping column's name when creating `SuperGLM` to put both right.
+When rows come in groups — hourly readings of a day, visits of a patient, trees of a plot, share prices on a date — they share noise. Left to itself, `fit_reml` takes that shared noise for real shape, so curves come out too wiggly and their confidence bands (the shaded range showing how far a curve could move on another sample) come out too narrow. Pass `cluster=` with the grouping column's name when creating `SuperGLM` or `SuperLSS` to put both right.
 
 ```{figure} ../images/related-rows/demand_by_temperature.png
 :name: fig-related-rows-demand-by-temperature
@@ -128,16 +128,25 @@ A column that contains the price — a dividend yield, or price to book — brea
 
 ## Model the spread too: `cluster=` in `SuperLSS`
 
-NEON: `SuperLSS` takes `cluster=` and `horizon=` with the same meaning. They change the smoothing of every parameter's curves, their standard errors, bands and tests, and every interval read from the parameters together, such as a quantile's.
+`SuperLSS` takes `cluster=` and `horizon=` with the same meaning as `SuperGLM`. Both adjust the
+smoothing of every parameter's curves, their standard errors, confidence bands and p-values, and
+every interval read from the parameters together, such as a quantile.
 
-NEON: The volatility trap. A long spell of rough days is noise to a mean and signal to a spread. The table above says that a spell which changes only the size of the noise does a mean's curve no harm; a spread's curve takes the spell for the effect of whatever column happened to be high during it. So for a spread, `horizon=` has to be as long as roughness lingers, not only as long as one response. Simulated with rough spells of half-life 23 dates (150 data sets each), a spread's curve that is not there was called real at the 5% level this often:
+For a spread curve, set `horizon=` to how long spells of high or low volatility last, not only to
+how many dates one response covers. In the mean model above, a spell that changes only the size of
+the noise does no harm. For a spread parameter, a spell of rough days is signal rather than noise,
+so a spread curve can fit that spell to whichever column happened to be high at the time. Across
+150 simulated datasets each with rough spells of half-life 23 dates (half of a spell remains after
+23 dates), a spread curve with no real effect was called real at the 5% level at these rates:
 
-| NEON: Responses | `cluster="date"` | `horizon=` as long as a response | `horizon=21` | `horizon=30` | `horizon=60` |
+| Responses | `cluster="date"` | `horizon=` as long as one response | `horizon=21` | `horizon=30` | `horizon=60` |
 |---|---:|---:|---:|---:|---:|
 | Daily (two curves) | 74%, 45% | | 6.0%, 3.3% | | |
 | Over the next 10 dates (two curves) | | 11.3%, 8.0% | | 6.0%, 4.7% | 3.3% |
 
-NEON: The example: 750 dates of 10 shares, daily returns whose size comes in spells, and a column with one value a date that has nothing to do with either.
+The example below simulates 750 dates of 10 shares with daily returns whose volatility comes in
+spells, alongside a column (`mood`) with one value per date that predicts neither the mean nor the
+spread:
 
 ```python
 rng = np.random.default_rng(12)
@@ -160,36 +169,62 @@ risk = sg.SuperLSS(
 risk.fit_reml(daily_returns, daily_returns["today"])
 ```
 
-NEON: The p-value of `mood` in the spread, `risk.term_test("scale", "mood").p_value`: 0.37 here; 0.25 with `horizon=21`; 0.0001 with `cluster="date"` alone; 1e-30 with rows taken as independent. Both curves rest on 5 or 6 equal clusters, and the fit warns of it: three years hold about six spells that tell as much as separate ones would.
+With `horizon=60`, the p-value of `mood` in the spread (`risk.term_test("scale", "mood").p_value`)
+is 0.37. It is 0.25 with `horizon=21`, 0.0001 with `cluster="date"` alone, and 1e-30 with rows
+taken as independent. Both curves rest on 5 or 6 equal clusters and the fit warns about it: three
+years hold about six spells that tell as much as separate ones would.
 
-NEON: `print(risk.summary())` has the noise line under each curve of each parameter, and `risk.summary()["clusters"]` the same keys, with `noise` and `equal_clusters` by parameter and then by smoothing parameter. The warning below 10 equal clusters names parameter and curve.
+Calling `print(risk.summary())` prints the noise line under each curve of each parameter. The
+dictionary `risk.summary()["clusters"]` uses the same keys as `SuperGLM`, with `noise` and
+`equal_clusters` grouped by parameter and then by smoothing parameter. When fewer than 10 equal
+clusters carry a curve, the warning names both the parameter and the curve.
 
-NEON: What it buys, on simulated groups of 25 rows whose noise is shared in both parameters (error of a curve against the fit without `cluster=`, how often its 95% band holds):
+Across simulated groups of 25 rows sharing noise in both the mean and the spread (200 datasets per
+line, 100 for the quantile), `cluster=` cuts curve error against a fit without `cluster=` and
+brings 95% bands close to nominal coverage:
 
-| NEON: lead, from the acceptance table, line 5 | 40 groups | 150 groups |
+| | 40 groups: error, 95% band (without) | 150 groups: error, 95% band (without) |
 |---|---|---|
-| The mean's curve of a column with one value a group: error, band, band without `cluster=` | | |
-| The same column's curve in the spread | | |
-| The 5% quantile: band, band without `cluster=` | | |
+| Gaussian, mean curve of a column with one value per group | 0.74, 92.1% (49%) | 0.74, 95.6% (51%) |
+| Gaussian, spread curve of the same column | 0.60, 93.0% (49%) | 0.66, 96.0% (47%) |
+| 5% quantile, its 95% interval | 0.73, 90.9% (51%) | 0.76, 94.4% (53%) |
+| Student-t, mean and spread | 0.73 and 0.58, 94.2% and 95.4% (52%, 51%) | 0.78 and 0.63, 95.2% and 96.6% (56%, 51%) |
 
-NEON: Facts to work in:
+Plan for at least 80 dates for a spread curve, and 150 where you can: across 200 simulated
+datasets each, a curve with no real effect on a column with one value per date is called real at
+the 5% level at 7.0% in the mean and 12.5% in the spread with 40 dates, 6.0% and 8.5% with 80
+dates, 4.5% and 7.0% with 150 dates, and 5.5% and 6.0% with 300 dates (against 92% to 97% without
+`cluster=`).
 
-- Rows that are unrelated lose next to nothing: with 40 or 150 groups every curve's error is 1.00 to 1.01 times the one without `cluster=` (Gaussian, gamma and counts, 200 data sets each). A label per row (`cluster="row_id"`) is also the way to fit a family that is only roughly right: the errors then rest on what the rows show, not on what the family implies.
-- `select=True` works too: both of a curve's smoothing parameters take the groups' noise.
-- A curve of a size, tail, shape or degrees-of-freedom parameter is never smoothed less than `fit_reml` alone smooths it, so one that the groups hide stays hidden.
-- The search ends at a fit solved once more at its own smoothing, as `fit_reml` ends one; on 60,000 rows a fit takes about twice as long as one without `cluster=` with 300 groups, and about 2.5 times as long with 3,000 (`discrete=True`).
-- `fit()` with smoothing you give: errors, bands and tests only.
+- **Unrelated rows lose almost nothing.** Across 200 simulated datasets each for Gaussian, gamma
+  and negative binomial fits (40 or 150 groups), every curve's error is 1.00 to 1.01 times that of
+  a fit without `cluster=`. Giving each row its own label (`cluster="row_id"`) is also a way to
+  fit a family that only approximates the data: standard errors then follow what the rows show
+  rather than what the family assumes.
+- **`select=True` works in every parameter.** Both smoothing parameters of a double-penalised
+  curve adjust to the noise measured from the groups.
+- **Size, precision, shape, skew, tail and degrees-of-freedom curves are never smoothed less than
+  in `fit_reml`.** A curve of such a parameter that shared group noise hides from `fit_reml` stays
+  flat.
+- **Refitting finishes with one full solve at the chosen smoothing.** On 60,000 rows
+  (`discrete=True`), a fit takes about twice as long as one without `cluster=` with 300 groups,
+  and about 2.5 times as long with 3,000 groups.
+- **`fit()` with smoothing you give adjusts inference only.** Curves keep the smoothing you
+  supply, while standard errors, confidence bands and p-values use the groups.
 
-NEON: Refused before the fit, each with its own message:
+The following are refused before the fit, each with its own message:
 
-- families without expected curvature: `GB2LSS`, `GammaMixtureLSS`, `LogLogisticLSS`, `ZIP`, `ZINB`, `ZIT`, `Hurdle`; `TweedieLSS` with terms on `power`;
-- `truncation=` and `censored=`;
-- a random effect or factor smooth with a level that lies inside one group, or with `horizon=` inside one stretch of twice the horizon, so also `sg.re("dealer")` with `cluster="dealer"`;
-- shape rules, held in the fit or applied after it, and change points;
-- more coefficients, over all parameters, than fit `max_memory` as one dense matrix;
-- `Splice` with such a piece: fit the piece alone as a `SuperLSS`.
+- families without expected curvature (`GB2LSS`, `GammaMixtureLSS`, `LogLogisticLSS`, `ZIP`,
+  `ZINB`, `ZIT`, `Hurdle`), and `TweedieLSS` with terms on `power`,
+- `truncation=` and `censored=`,
+- a random effect or factor smooth with any level inside one group (or, with `horizon=`, inside
+  one stretch of twice the horizon), including `sg.re("dealer")` with `cluster="dealer"`,
+- shape rules (held during the fit or applied after it) and estimated change points,
+- more coefficients across all parameters than fit in `max_memory` as one dense matrix,
+- a `Splice` with any piece made with `cluster=` (fit the piece alone as a `SuperLSS` instead).
 
-NEON: No p-value under `cluster=`: a factor smooth with a curve a level (`basis="fs"`).
+A factor smooth with one curve per level (`basis="fs"`) keeps its fitted curves and standard
+errors under `cluster=`, without a p-value.
 
 ## When to use `cluster=`, a random effect (`re()`), or both
 

@@ -281,9 +281,10 @@ def keyword_predictors(
     """Build predictor declarations from ``<parameter>=...`` keywords passed to ``SuperLSS``.
 
     Constructor keyword names in ``options`` take precedence over any parameter
-    with the same name; passing terms under such a name raises ``TypeError``. NEON: so does a class
-    named ``cluster``, whose term may be a column's name as the option's value is, unless the
-    predictors ``placed`` before the keywords declare it.
+    with the same name, raising ``TypeError`` if passed terms. A parameter named
+    ``cluster`` also raises ``TypeError`` when ``cluster=`` is non-None (because
+    both accept a column name), unless that parameter is already declared
+    positionally in ``placed``.
     """
     names = [parameter.name for parameter in validate_family(family)]
     kind = family_label(family)

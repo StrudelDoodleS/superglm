@@ -712,9 +712,10 @@ In `SuperGLM` and `SuperLSS`, passing the grouping column as `cluster=` handles 
 smoothing as well as the standard errors, confidence bands and p-values (see
 [Fit models when rows are grouped or related](../how-to/fit-related-rows.md)).
 
-NEON: for a family that `cluster=` does not support yet, adding a random effect for the group on
-the mean (`sg.re("group")`) lets a `SuperLSS` absorb the shared group noise
-instead of bending smooth curves to follow it. On simulated data of 1,000 rows
+For a family that `cluster=` does not support yet, adding a random effect for
+the group on the mean (`sg.re("group")`) lets a `SuperLSS` absorb the shared
+group noise instead of bending smooth curves to follow it. On simulated data of
+1,000 rows
 in 100 groups with noise correlated 0.5 inside each group, adding
 `sg.re("group")` on the mean cut the curve error across all `SuperLSS` fits by
 about 40%. With flat true curves, 28 of 100 fits drew a false curve without the

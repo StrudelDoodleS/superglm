@@ -219,12 +219,12 @@ POPULATION_NOTE = (
 UNTOLD_NOTE = "no test: the training rows do not tell it from the other terms"
 #: Note reported in place of a term test for an ``"fs"`` interaction under non-unit case weights.
 CASE_WEIGHTS_NOTE = "no test: null distribution is unknown for case weights other than 1"
-#: NEON: Note for a curve a level (``"fs"``) under ``cluster=``. On 40 clusters, 12 curves without any
-#: effect came out real at 5% in 8 (mean) and 19 (spread) of 100 data sets by the test a closed curve
-#: gets, and the simulated one draws rows that share nothing.
+#: Note reported in place of a term test for an ``"fs"`` factor smooth under ``cluster=``.
+#: The simulated test draws rows that share nothing, and the closed-curve test called real, at 5%, 12
+#: curves without any effect in 8 (mean) and 19 (spread) of 100 datasets of 40 clusters.
 CLUSTER_CURVES_NOTE = (
-    "NEON: no test under cluster=: with a curve a level, effects that are not there come out real "
-    "too often"
+    "no test under cluster=: with one curve per level, curves that have no effect come out "
+    "significant too often"
 )
 #: Note reported in place of a term test when the test's effective degrees of freedom are below 0.
 NO_RANK_NOTE = (
@@ -373,8 +373,8 @@ class _BlankContrast:
 
     ``shown`` is true when the fit identifies the contrast; ``runs_off`` is true when
     the reference value (base level or a two-value numeric's zero) is separated.
-    ``own`` records whether the blank-row indicator coefficient alone is identified. NEON: ``alone``
-    is true when the contrast rests on a single cluster of a ``cluster=`` fit.
+    ``own`` records whether the blank-row indicator coefficient alone is identified, and ``alone``
+    flags whether a single cluster settles the contrast under ``cluster=``.
     """
 
     columns: NDArray[np.intp]
@@ -386,7 +386,7 @@ class _BlankContrast:
 
     @property
     def read(self) -> NDArray[np.intp]:
-        """NEON: the columns that the contrast reads: its zeros are not behind its error."""
+        """Return the active columns of ``columns`` carrying non-zero weights in ``row``."""
         return self.columns[self.row != 0.0]
 
     def value(self, beta: NDArray) -> float:
@@ -435,8 +435,8 @@ class _PreparedTermEffect:
     contrasts: NDArray[np.float64] | None = None
     # Rows whose reported standard error is blank (unidentified, separated or without training rows).
     blank: NDArray[np.bool_] | None = None
-    # NEON: under ``cluster=``: the degrees of freedom behind each point, the fewest of which its
-    # simultaneous band takes, and those behind the blank-row level.
+    # Under ``cluster=``, per-point degrees of freedom (whose minimum sets the simultaneous band)
+    # and the degrees of freedom behind any blank-row level.
     freedom: NDArray[np.float64] | None = None
     blank_freedom: float | None = None
 
@@ -487,7 +487,7 @@ class _PreparedTermTest:
     # Coefficient contrasts held by ``beta`` for a factor with per-level numeric slopes
     # (``_level_contrasts``), or ``None``.
     contrasts: NDArray[np.float64] | None = None
-    # NEON: the fit's ``JointNoise`` under ``cluster=``, or ``None``.
+    # Persisted ``JointNoise`` when fitted with ``cluster=``, or ``None``.
     shared: JointNoise | None = None
 
 
@@ -1550,9 +1550,11 @@ def _prepare_term_effect(
 def _point_freedom(
     shared: JointNoise, read: NDArray, design: DesignRows, levels: bool
 ) -> NDArray[np.float64]:
-    """NEON: Return the degrees of freedom behind each point of a term, as ``design`` reads the
-    coefficients or contrasts ``read``: a curve's points share the fewest behind it, a level has
-    those of its own coefficients, and a reference level needs none."""
+    """Return Student's t degrees of freedom for each row of ``design`` over coefficients ``read``.
+
+    Curve points share the minimum across all read coefficients, while level terms take the
+    minimum over the active coefficients in each row (``inf`` at a zero reference row).
+    """
     if read.ndim == 1:
         own = shared.each_freedom(read)
     else:
@@ -1564,9 +1566,11 @@ def _point_freedom(
 
 
 def _knot_freedom(shared: JointNoise, read: NDArray, design: DesignRows) -> NDArray[np.float64]:
-    """NEON: ``_point_freedom`` of a broken line. At a knot, those of its own coefficient; between two,
-    their reciprocals weighed by each one's share of the variance, as a predicted mean has them
-    (``MeanFreedom.of``)."""
+    """Return Student's t degrees of freedom along a ``Piecewise`` term.
+
+    Returns each knot's own degrees of freedom at the knots, and weights reciprocal degrees of
+    freedom by each column's absolute variance share between knots (matching ``MeanFreedom.of``).
+    """
     rows, at = np.asarray(design), read
     if read.ndim == 2:
         rows, at = rows @ read.T, np.arange(len(read))
@@ -1963,9 +1967,11 @@ def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
 
 
 def _tested_columns(prepared: _PreparedTermTest) -> NDArray[np.intp]:
-    """NEON: Return the coefficients of the term that its test reads: of its ``identified`` levels
-    where some are not tested. A level beside slopes of its own has its clusters counted where it is
-    reported, at their averages, so the slopes are not asked."""
+    """Return global coefficient indices tested for ``prepared`` (restricted to ``identified``).
+
+    Excludes per-level numeric slopes because factor levels are already counted at the numeric
+    training average where they are reported.
+    """
     columns = np.arange(prepared.term_slice.start, prepared.term_slice.stop)
     return columns if prepared.identified is None else columns[prepared.identified]
 
@@ -2380,8 +2386,8 @@ class SummaryRow:
     ``notes`` stores ``(text, show_under_row)`` pairs in table order; fit-wide notes and
     per-level separation lists set ``show_under_row=False`` because the report places them
     elsewhere. ``fit`` is the pre-edit estimate, and ``why`` records ``"separated"`` or
-    ``"withheld"`` when a missing standard error is already known. NEON: ``freedom`` is Student's t
-    degrees of freedom behind a single estimate under ``cluster=``.
+    ``"withheld"`` when a missing standard error is already known. ``freedom`` holds the Student's
+    t degrees of freedom for a single-coefficient row under ``cluster=``.
     """
 
     cells: dict[str, Any]

@@ -613,8 +613,9 @@ def posterior_covariance(fitted: Any, *, kind: CovarianceChoice = "fixed") -> ND
     throughout (Wood, Pya and Saefken 2016 §3.3.1; Wood and Fasiolo 2017 §3),
     disclosed with a ``ConvergenceWarning``.
 
-    NEON: under ``cluster=`` both kinds are the covariance that leaves each cluster out in turn, with
-    its allowance for not knowing the smoothing.
+    Under ``cluster=``, both ``"fixed"`` and ``"corrected"`` return the joint
+    leave-one-cluster-out covariance including the smoothing-estimation
+    allowance.
     """
     return np.array(_resolved_posterior_covariance(fitted, kind)[0], dtype=np.float64)
 
@@ -1584,9 +1585,10 @@ def posterior_bounds(
     ``quantity`` requests a single parameter other than the first; individual posterior
     draws are not checked, matching ``mean_interval``.
 
-    NEON: under ``cluster=``, ``lower`` and ``upper`` read the same draws with every row's predictors
-    stretched from normal to Student's t on that row's degrees of freedom; ``mean``, ``sd`` and the
-    draws returned are the unstretched ones.
+    Under ``cluster=``, ``lower`` and ``upper`` re-evaluate the same draws with
+    each row's predictors stretched from normal to Student's t on that row's
+    cluster degrees of freedom, while ``mean``, ``sd`` and any returned draws
+    keep the unstretched normal draws.
     """
     from superglm.distributional.link_predictors import (
         draw_stretch,
@@ -1686,8 +1688,11 @@ def posterior_bounds(
     def keep(
         rows: slice, values: NDArray[np.float64], lost: NDArray[np.bool_], ends_only: bool = False
     ) -> None:
-        """Summarise ``rows``, whose draws are the rows of ``values``. NEON: stretched draws give the
-        ends only, so a row that they alone lose keeps its mean, spread and draws."""
+        """Summarise ``rows`` from draw matrix ``values``.
+
+        When ``ends_only=True`` (stretched draws), updates only ``lower`` and ``upper`` so a row
+        that loses a valid law only under stretching keeps its unstretched mean, spread and draws.
+        """
         (no_ends if ends_only else no_value)[rows] |= lost
         values = np.where(lost[:, None], np.nan, values) if lost.any() else values
         if not callable(quantity):
@@ -1784,7 +1789,7 @@ def posterior_bounds(
     no_ends &= ~no_value
     for rows, what in (
         (no_value, "their posterior summaries are NaN"),
-        (no_ends, "NEON: their lower and upper ends are NaN"),
+        (no_ends, "their lower and upper ends are NaN"),
     ):
         if np.any(rows):
             _warn_no_posterior_value(fitted, rows, lost_parameters, what, draws=True)
@@ -1840,8 +1845,8 @@ def mean_interval(
     When the mean is a single parameter, transforms its link-scale interval through the
     inverse link without draws; when it combines several parameters, delegates to
     ``posterior_bounds(X, "mean")`` with ``_MEAN_DRAWS`` draws. Endpoints bracket ``mean``
-    or are ``NaN`` on undetermined rows. NEON: under ``cluster=``, Student's t on each row's degrees
-    of freedom replaces the normal.
+    or are ``NaN`` on undetermined rows. Under ``cluster=``, intervals use Student's t on each
+    row's cluster degrees of freedom rather than the standard normal.
     """
     from superglm.distributional.link_predictors import link_errors
     from superglm.inference.prediction_errors import mean_ends, mean_frame, normal_quantile
@@ -2450,8 +2455,8 @@ def simultaneous_critical_value(
     The ``(1 - alpha)`` quantile of ``max_j |G (beta_d - beta_hat)|_j / s_j``
     over the posterior draws (Ruppert, Wand and Carroll 2003, section 6.5).  It
     is always at least the pointwise normal value, and one routine serves term
-    effects and risk curves alike. NEON: a finite ``freedom`` turns the draws, and the pointwise
-    value, into those of Student's t.
+    effects and risk curves alike. A finite ``freedom`` scales the draws by
+    chi-square denominators and uses the Student's t pointwise floor.
     """
     from scipy import stats
 

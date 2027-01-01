@@ -97,10 +97,10 @@ def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkP
 def interval_reach(
     fitted: Any, level: float, kind: str = "fixed"
 ) -> list[Callable[[DesignRows], NDArray[np.float64]]]:
-    """NEON: Return for each parameter how many errors a two-sided interval at ``level`` reaches.
+    """Return one per-row critical-value callable per parameter at coverage ``level``.
 
-    The normal quantile, or under ``cluster=`` Student's t on each row's own degrees of freedom.
-    ``kind`` is that of the covariance the errors come from.
+    Uses the standard normal quantile by default or under ``kind="robust"``, and Student's t on
+    each row's cluster degrees of freedom under ``cluster=``.
     """
     count, shared = len(fitted.layout.predictors), shared_of(fitted)
     if shared is None or kind == "robust":
@@ -110,8 +110,10 @@ def interval_reach(
 
 
 def draw_stretch(fitted: Any, frame: EagerFrame, level: float) -> NDArray[np.float64] | None:
-    """NEON: Return ``interval_reach`` over the normal quantile, by row and parameter, or ``None``
-    without ``cluster=``: what turns the ends of normal draws into those of Student's t."""
+    """Return per-row Student's t-to-normal quantile ratios, or ``None`` without ``cluster=``.
+
+    Used to stretch normal predictor draws so interval endpoints reflect row-level cluster df.
+    """
     if shared_of(fitted) is None:
         return None
     names = [state.name for state in fitted.layout.predictors]
@@ -126,9 +128,9 @@ def draw_stretch(fitted: Any, frame: EagerFrame, level: float) -> NDArray[np.flo
 
 
 def _level_priors(fitted: Any, term: Mapping[str, Any]) -> dict[Any, LevelPrior]:
-    """Build between-level priors (``1 / lambda``) for one parameter's terms keyed by qualified group name.
+    """Build between-level priors (``1 / lambda``) for one parameter's terms by group name.
 
-    NEON: ``c / lambda`` where the smoothing was chosen from noise of factor ``c`` (``cluster=``).
+    Under ``cluster=``, scales each searched component by its noise factor ``c`` (``c / lambda``).
     """
     from superglm.inference.random_effects import COLLAPSED_EDF
 
@@ -153,7 +155,7 @@ def _with_directions(
 ) -> list[LinkPredictor]:
     """Attach terminal curvature null directions and boundary-only-row directions to each predictor.
 
-    NEON: under ``cluster=`` also the test for rows a single cluster settles.
+    Under ``cluster=``, also attaches the check withholding rows settled by a single cluster.
     """
     found, shared = [], None if robust else shared_of(fitted)
     predictors = with_aliases(fitted, predictors, robust)
@@ -348,8 +350,8 @@ def _figures(
 
     Restricts evaluation to parameter ``index`` when supplied; ``drawn`` forwards to
     ``undetermined.warn_of``. Suppresses the excess-spread warning when ``robust=True``, as
-    robust errors already allow for dispersion mismatch. NEON: with ``level``, the errors come back as
-    the half-widths of intervals at that level (``interval_reach``).
+    robust errors already allow for dispersion mismatch. When ``level`` is supplied, returns
+    two-sided interval half-widths via ``interval_reach`` in place of standard errors.
     """
     predictors = _with_directions(fitted, link_predictors(fitted, covariance), robust)
     if level is not None:
@@ -422,7 +424,7 @@ def _held_whole(fitted: Any, frame: EagerFrame) -> NDArray[np.bool_]:
 
 
 def _drawn_covariance(fitted: Any) -> Matrix:
-    """NEON: Return the covariance coefficients are drawn from: how loose a parameter is in draws."""
+    """Return the covariance used for posterior coefficient draws and loose-parameter checks."""
     shared = shared_of(fitted)
     return kept(fitted.inference, "covariance") if shared is None else shared.errors
 
@@ -845,7 +847,8 @@ class RowDraws:
     A ``tail`` predictor whose log-scale SE exceeds ``_LOOSE_SIZE`` or is unavailable steps
     ``theta`` itself along its tangent, floored at ``0``.
 
-    NEON: ``stretch`` (``draw_stretch``) multiplies each row's step from the fitted predictor.
+    When ``stretch`` (``draw_stretch``) is supplied, scales each row's draw deviation from its
+    fitted predictor to match Student's t interval endpoints.
     """
 
     def __init__(

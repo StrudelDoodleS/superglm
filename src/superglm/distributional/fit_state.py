@@ -330,9 +330,9 @@ class DistributionalFitState:
     at_limit: Mapping[str, Any] | None = None
     # Cached simulated ``"fs"`` tests (``terms._drawn_curves_test``) by qualified term; None until first queried.
     drawn_tests: Mapping[str, tuple[float, float, float]] | None = None
-    # NEON: what a ``cluster=`` fit measured, for every reader of an error; the class default reads
-    # a fit without it and one saved before it. ``result.covariance`` is then its ``errors``, and
-    # ``inference`` keeps the covariance of rows that share nothing.
+    # Shared-noise state measured for a ``cluster=`` fit (None without ``cluster=`` or in older
+    # pickles). When present, ``result.covariance`` holds ``shared_noise.errors`` while
+    # ``inference`` retains the independent-row covariance.
     shared_noise: JointNoise | None = None
 
     def know_spread(self, family: DistributionalFamily) -> tuple[float, ...]:
@@ -345,7 +345,7 @@ class DistributionalFitState:
     def excess_spread(self, family: DistributionalFamily, index: int | None = None) -> str:
         """Return the overdispersion warning for parameter ``index`` (or all parameters if ``None``), or ``""``.
 
-        NEON: silent under ``cluster=``, whose errors allow for what the family gets wrong.
+        Returns ``""`` under ``cluster=``, where standard errors already account for excess spread.
         """
         if self.shared_noise is not None:
             return ""

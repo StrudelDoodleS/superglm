@@ -7,10 +7,9 @@ import operator
 import numpy as np
 from numpy.typing import NDArray
 
-# NEON: least pivot of a row's curvature once every predictor's own is 1. The factor divides the
-# score by its root and the row multiplies by it, so a direction without curvature keeps its score
-# while its curvature stays nothing beside the others'. The size decides nothing: with 1e-300 the
-# sums over clusters are the same.
+# Minimum normalised Cholesky pivot per row curvature block. Raising zero pivots keeps
+# zero-curvature directions carrying their score with negligible added curvature. The size decides
+# nothing: sums over clusters are the same at 1e-300.
 LEAST_PIVOT = 1e-12
 
 
@@ -33,7 +32,7 @@ def packed_pairs(k_parameters: int) -> tuple[tuple[int, int], ...]:
 
 
 def congruent(packed: NDArray[np.float64], by: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return ``by W by'`` for every row's packed ``W``, packed."""
+    """Return each row's packed symmetric congruence ``by @ W @ by.T``."""
     left, right = np.array(packed_pairs(len(by))).T
     a, b = left[:, None], right[:, None]
     turn = by[left, a] * by[right, b] + (a != b) * by[left, b] * by[right, a]
@@ -43,14 +42,14 @@ def congruent(packed: NDArray[np.float64], by: NDArray[np.float64]) -> NDArray[n
 def row_cholesky(
     curvature: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
-    """NEON: Return ``(size, L, positive)``: every row's packed curvature is ``C C'``, with the
-    lower triangular ``C = size[:, :, None] * L``.
+    """Return ``(size, L, positive)`` factoring each row's packed curvature as ``C @ C.T``.
 
-    ``size`` is each predictor's own root curvature, so that the response's unit decides nothing; a
-    predictor without any takes the row's largest, and a row without any has ``size`` 0. A pivot
-    under ``LEAST_PIVOT`` is raised to it: ``positive`` flags the rows where none was, whose curvature has
-    no negative direction. Without pivoting a row that is nearly singular in two directions is off
-    by ``u / LEAST_PIVOT`` of its own curvature at most.
+    Here ``C = size[:, :, None] * L`` is lower triangular. ``size`` holds each parameter's root
+    diagonal curvature (falling back to the row maximum when a diagonal is zero, or zero for an
+    all-zero row) so factorisation is invariant to parameter scaling. Any pivot at or below
+    ``LEAST_PIVOT`` is raised to it and clears ``positive``, which so marks the rows shown to have no
+    negative direction. Because the factorisation is unpivoted, a row that is nearly singular in
+    multiple directions can lose relative accuracy of order ``u / LEAST_PIVOT``.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     pairs = packed_pairs(width)

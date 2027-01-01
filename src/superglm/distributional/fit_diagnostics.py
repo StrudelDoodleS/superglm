@@ -242,8 +242,8 @@ def _evidence_set(
 
 StopKind = Literal["practical", "stationary", "strict"]
 
-#: NEON: ends of the search under ``cluster=``, which goes on from REML's answer: what REML's own
-#: rounds, residual and slopes showed says nothing about them.
+#: Convergence reasons for the ``cluster=`` smoothing search that continues past REML's optimum,
+#: where REML residuals and Fellner--Schall trajectories no longer describe the terminal point.
 _NOISE_ENDS = ("shared_noise_settled", "shared_noise_unsettled")
 
 
@@ -266,11 +266,11 @@ def _stationary_statement(smoothing: DistributionalEFSResult) -> str:
 
 
 def _noise_statement() -> str:
-    """NEON: where a search under ``cluster=`` ends, in one sentence."""
+    """Return a one-sentence summary of a settled ``cluster=`` smoothing search."""
     return (
-        "NEON: the smoothing search ended where the noise measured from the clusters no longer "
-        "moves it: every smoothing parameter would change by less than 0.5%, or its curve by less "
-        "than 0.01 effective degrees of freedom."
+        "The smoothing search ended where the noise measured from the clusters no longer moves it: "
+        "every smoothing parameter would change by less than 0.5%, or its curve by less than 0.01 "
+        "effective degrees of freedom."
     )
 
 
@@ -414,9 +414,9 @@ def _not_converged_finding(
             else f"{stopped} with reason {reason!r}."
         ),
         interpretation=(
-            "NEON: the noise measured from the clusters (cluster=) was still changing the smoothing "
-            "when the search ended, so curves, errors and effective degrees of freedom are those of "
-            "the last step."
+            "The noise measured from the clusters (cluster=) was still changing the smoothing when "
+            "the search ended, so the curves, standard errors and effective degrees of freedom are "
+            "those of the last step."
             if reason == "shared_noise_unsettled"
             else "The solver could not find any step that improved the fit, so it stopped at the last "
             "coefficients it reached. The fitted numbers are not at a maximum."

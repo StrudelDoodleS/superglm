@@ -2024,8 +2024,7 @@ def _stacked_columns(frames, template) -> tuple[list[str], dict[str, str]]:
 
 
 def _label_columns(template) -> set[str]:
-    """The columns ``template`` reads as labels: its level terms', its factor smooths' groups and, NEON:
-    its ``cluster=``."""
+    """Return columns ``template`` reads as labels: levels, factor smooths and ``cluster=``."""
     labelled = {
         column_of(template, name)
         for name, spec in template._specs.items()

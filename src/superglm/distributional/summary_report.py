@@ -133,8 +133,8 @@ class Parameter:
 class SummaryReport:
     """Self-contained report data for text and HTML display, holding no model or training rows.
 
-    NEON: ``law`` heads the column of coefficients over errors: ``"t"`` under ``cluster=``, whose
-    facts are in ``clusters`` (``JointNoise.facts``).
+    ``law`` names the test-statistic column (``"t"`` under ``cluster=``, ``"z"`` otherwise), and
+    ``clusters`` holds the ``JointNoise.facts`` summary dictionary when ``cluster=`` is active.
     """
 
     heading: tuple[tuple[str, str], ...]
@@ -173,8 +173,7 @@ class SummaryTable(pd.DataFrame, metaclass=_AnyFrame):
         return pd.DataFrame
 
     def __getitem__(self, key: Any) -> Any:
-        """NEON: ``["clusters"]`` is the noise that ``cluster=`` measured, as in ``SuperGLM``'s
-        summary; any other key is a column's, as in a plain ``DataFrame``."""
+        """Return the ``clusters`` summary dict for ``"clusters"``, or a ``DataFrame`` column."""
         if isinstance(key, str) and key == "clusters" and self._report.clusters is not None:
             return self._report.clusters
         return super().__getitem__(key)
@@ -465,10 +464,7 @@ class _Reader:
         return rows if base is None else rows.minus(rows[base : base + 1])
 
     def _errors(self, rows: DesignRows) -> NDArray[np.float64]:
-        """Return contrast standard errors, with ``NaN`` where an unidentifiable direction is open.
-
-        NEON: also where a single cluster settles the contrast.
-        """
+        """Return contrast standard errors, or ``NaN`` on unidentifiable or single-cluster rows."""
         errors = contrast_errors(self.predictor.covariance)(rows)
         for direction in self.predictor.directions:
             errors = np.where(direction.open_in(rows), np.nan, errors)
@@ -490,9 +486,9 @@ class _Reader:
     ) -> list[Line]:
         """Build value lines for ``rows``, using ``known`` to override error labels at given indices.
 
-        ``moved`` adds any link-scale hand edit carried beside the coefficients. NEON: ``counted`` is
-        what the degrees of freedom are read at where that is not ``rows``: a level's own column
-        beside its slopes, as its clusters are counted at their averages.
+        ``moved`` adds any link-scale hand edit carried beside the coefficients. ``counted``
+        supplies alternate contrasts for cluster degree-of-freedom lookup when different from
+        ``rows`` (for example, factor-level columns without per-level numeric slopes).
         """
         errors = self._errors(rows)
         separated = rows.only(self.separated).nonzero()
@@ -546,7 +542,7 @@ def _value(
     """Build one value line from a coefficient, its standard error and the pre-edit fitted value.
 
     ``printed`` selects how many numeric columns appear: 6 (all), 4 (no z or p), or 2 (coef and se only).
-    NEON: with a finite ``freedom`` the p-value and the interval are Student's t.
+    A finite ``freedom`` computes the p-value and 95% interval from Student's t.
     """
     if known == _BASE:
         return Line("value", name, ("0",), _BASE, under=under, coef=0.0, se=0.0)

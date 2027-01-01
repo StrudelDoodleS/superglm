@@ -1799,8 +1799,9 @@ def fit_dense_distributional(
     ``revision`` numbers the published fitted state; a facade that refits in
     place passes its next revision so successive fits stay distinguishable.
     ``_input_positions``, when given, receives the input positions of the
-    retained rows. NEON: ``cluster`` names the column of ``X`` whose rows share noise and
-    ``horizon`` how many of its labels one response covers.
+    retained rows. ``cluster`` names the column of ``X`` identifying rows that
+    share noise, and ``horizon`` gives how many consecutive sorted labels each
+    response covers.
     """
     if not isinstance(family, DistributionalFamily):
         raise TypeError("family must implement DistributionalFamily")

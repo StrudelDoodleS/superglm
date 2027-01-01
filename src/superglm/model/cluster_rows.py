@@ -1,9 +1,11 @@
-"""NEON: ``SuperGLM``'s coefficient fit at given smoothing, as the ``cluster=`` search asks for it.
+"""Fixed-smoothing coefficient refits for ``SuperGLM`` under ``cluster=``.
 
-``Rows`` fits the penalised mode and builds its ``Mode``; ``start_of`` and ``adopted`` read the
-search's start from a ``REMLResult`` and write its answer back.
+``Rows`` implements ``cluster_search.Refits`` by solving the penalised mode and building its
+``Mode``; ``start_of`` and ``adopted`` convert between ``SuperGLM``'s ``REMLResult`` and the
+search's ``Start`` and ``Found`` values.
 
-Not here: the search (``model.cluster_search``) and the fitted mode (``reml.cluster_mode``).
+Not here: the shared smoothing search (``model.cluster_search``) and the fitted mode
+(``reml.cluster_mode``).
 """
 
 from __future__ import annotations
@@ -65,7 +67,7 @@ class Rows:
     def of(
         cls, model, y, weights, offset, penalties, *, reml_tol=None, pirls_tol, max_pirls_iter
     ) -> Rows:
-        """NEON: ``Rows`` of a ``SuperGLM`` whose design is built, on its solver's rows."""
+        """Build ``Rows`` from a ``SuperGLM`` with a compiled design on its solver rows."""
         return cls(
             model,
             model._dm,
@@ -119,20 +121,20 @@ class Rows:
         return solved[0], mode.without(self.unseen(mode))
 
     def published(self, near, clusters: Clusters) -> None:
-        """NEON: Nothing: every fit here is closed as the model publishes one."""
+        """Return ``None`` because every ``Rows.fit`` solve is already a complete published fit."""
 
     @cached_property
     def _sizes(self) -> list[tuple[slice, float]]:
         return penalty_sizes(self.design, self.penalties)
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
-        """NEON: ``unseen_columns`` of this fit."""
+        """Flag columns of curves with no real data variation using ``unseen_columns``."""
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
         return unseen_columns(spread, self._sizes, np.full(len(spread), spread[0] / rows))
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
-        """NEON: ``inside_columns`` of the design, over ``(intercept, slopes)``."""
+        """Flag single-cluster level columns in ``(intercept, slopes)`` via ``inside_columns``."""
         return inside_columns(self.design, self.groups, clusters)
 
     def reml_dispersion(self, start: Start, mode: Mode) -> float:
@@ -204,16 +206,16 @@ def _score_and_curvature(rows: Rows, result) -> tuple[NDArray, NDArray]:
 
 
 def start_of(best, estimated: Set[str]) -> Start:
-    """NEON: where a ``SuperGLM``'s search starts, from its ``REMLResult`` ``best``."""
+    """Build a ``Start`` state for ``cluster_search.settle`` from ``SuperGLM``'s ``REMLResult``."""
     box = best.lambda_box if isinstance(best.lambda_box, LambdaBox) else LambdaBox()
     return Start(best.lambdas, best.pirls_result, estimated, best.converged, box)
 
 
 def adopted(best, found: Found, profile: dict):
-    """NEON: ``SuperGLM``'s ``REMLResult`` ``best`` moved to where the search stopped.
+    """Return ``best`` updated with the smoothing parameters and terminal fit in ``found``.
 
-    Records step count and settlement status in ``profile``; a search that did not settle marks
-    the result unconverged.
+    Records step count and settlement status in ``profile``; an unsettled search marks the result
+    unconverged.
     """
     profile["shared_noise_steps"], profile["shared_noise_settled"] = found.steps, found.settled
     return replace(

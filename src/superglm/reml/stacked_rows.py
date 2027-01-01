@@ -1,18 +1,20 @@
-"""NEON: The rows of a model with several link predictors, as one design a ``Mode`` can read.
+"""Multi-predictor design rows packed as one ``DesignMatrix`` for ``Mode``.
 
-``row_factor`` splits each row's ``K`` by ``K`` curvature; ``StackedRows`` holds the ``n K``
-pseudo-rows it gives, over the stacked coefficients of a ``StackedLayout``; ``stacked_mode`` is the
-``Mode`` on them.
+``row_factor`` splits each observation's ``K x K`` curvature block into pseudo-row factors and
+residuals. ``StackedRows`` represents the resulting ``n * K`` pseudo-rows over the stacked
+coefficients of a ``StackedLayout``, and ``stacked_mode`` builds the corresponding ``Mode``.
 
-Not here: which curvature a row brings (``distributional.solver.derivatives``), the sums over
-clusters (``reml.cluster_noise``) and the fits (``model.cluster_search`` asks for them).
+Not here: per-row curvature selection (``distributional.solver.derivatives``), cluster sums and
+jackknife covariances (``reml.cluster_noise``), and the fixed-smoothing refits requested by the
+search (``model.cluster_search``).
 
-Method: row ``i`` has the score ``u_i`` (one entry a predictor), the curvature ``W_i`` and the
-``K``-row block ``Z_i`` of the design, whose line ``k`` holds predictor ``k``'s own columns. With
-``W_i = C_i C_i'`` the pseudo-rows ``C_i' Z_i``, of curvature 1 and score ``r_i = C_i^-1 u_i``, give
-``sum Z_i' W_i Z_i`` and ``sum Z_i' u_i`` over any set of rows, so sums over a cluster's rows need
-nothing else for ``K`` predictors. Scheipl (arXiv 2610.04677, appendix A.4) writes the rows of a
-Gaussian location-scale model so; the factor carries predictors whose curvatures are coupled too.
+Method: observation ``i`` carries score vector ``u_i`` (one entry per parameter), positive
+semidefinite curvature ``W_i``, and the ``K``-row design block ``Z_i`` whose row ``k`` holds
+predictor ``k``'s columns. Factoring ``W_i = C_i C_i'`` gives ``K`` pseudo-rows ``C_i' Z_i`` with
+unit curvature and residuals ``r_i = C_i^-1 u_i``, preserving ``sum Z_i' W_i Z_i`` and
+``sum Z_i' u_i`` over any subset of observations so cluster sums run unchanged across ``K``
+predictors. Scheipl (arXiv:2610.04677, appendix A.4) writes uncoupled Gaussian location-scale rows
+the same way; ``C_i`` extends this to coupled parameter curvatures.
 """
 
 from __future__ import annotations
@@ -32,20 +34,20 @@ if TYPE_CHECKING:
     from superglm._group_matrix._group_matrix_algebra import PassFactors
     from superglm.distributional.layout import PredictorState, StackedLayout
 
-# NEON: most that a column's sum of squares may exceed the one about its mean for the second to be
-# read off the first, which keeps four digits fewer than sixteen: a year around 2020 gives 1e5.
+# Maximum ratio of uncentred to centred diagonal sum of squares allowed before ``gram`` falls back
+# to accumulating centred pseudo-rows directly to avoid cancellation. At this ratio four of sixteen
+# digits are lost; a column of years near 2020 reaches 1e5.
 _CENTRED_AFTER = 1e4
 
 
 def row_factor(
     score: NDArray[np.float64], curvature: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """NEON: Return ``(C, r)`` with ``C_i C_i' = W_i`` and ``C_i r_i = u_i`` for every row.
+    """Return lower-triangular ``(C, r)`` satisfying ``C_i C_i' = W_i`` and ``C_i r_i = u_i``.
 
-    ``score`` has a row's ``u_i`` (row, predictor) and ``curvature`` its packed ``W_i``
-    (``packed_pairs``), never negative. ``C`` is (row, predictor, pseudo-row). A row without any
-    curvature, as one of zero weight, gets ``C_i = 0``. Any ``C`` serves; this one is lower
-    triangular (``row_cholesky``).
+    ``score`` has shape ``(n, K)`` and ``curvature`` holds each row's packed positive semidefinite
+    ``W_i`` (``packed_pairs``). ``C`` has shape ``(n, K, K)`` indexed by
+    ``(row, parameter, pseudo-row)`` via ``row_cholesky``. A zero-curvature row gets ``C_i = 0``.
     """
     from superglm.distributional.solver.packing import row_cholesky
 
@@ -58,15 +60,16 @@ def row_factor(
 
 
 class StackedRows(DesignMatrix):
-    """NEON: ``n K`` pseudo-rows over every predictor's coefficients, formed when they are read.
+    """Virtual ``n * K`` pseudo-row design over a ``StackedLayout``, materialised on demand.
 
-    Pseudo-row ``i K + m`` is ``sum_k C_i[k, m] (1, x_ik - middle_k)`` on predictor ``k``'s columns,
-    ``middle_k`` its columns' means weighted by its own curvature: a ``Mode`` centres about one
-    intercept, and a column such as a year would lose digits to its own. A predictor without an
-    intercept is not centred. ``group_matrices`` are the terms' own, over the ``n`` rows, for the
-    readers of penalties; only ``row_subset``, ``toarray`` and ``rmatvec`` are the pseudo-rows'.
-    ``fill``, ``summed`` and ``gram`` are what a ``Mode`` reads: rows, sums over clusters and the
-    products of all rows, the last two from the terms' bins and levels.
+    Pseudo-row ``i * K + m`` places ``C_i[k, m] * (1, x_ik - middle_k)`` on predictor ``k``'s
+    columns, where ``middle_k`` is predictor ``k``'s curvature-weighted column mean when it has an
+    intercept and zero otherwise. Centring each predictor around its own mean prevents cancellation
+    on large-origin columns because ``Mode`` centres around a single intercept only.
+
+    ``group_matrices`` exposes the underlying ``n``-row term blocks for penalty inspection, while
+    ``row_subset``, ``toarray``, ``rmatvec``, ``fill``, ``summed``, ``gram`` and ``pieces`` operate
+    on the ``n * K`` pseudo-rows.
     """
 
     def __init__(self, layout: StackedLayout, factor: NDArray[np.float64]) -> None:
@@ -78,22 +81,21 @@ class StackedRows(DesignMatrix):
 
     @staticmethod
     def slopes(state: PredictorState) -> slice:
-        """NEON: a predictor's slopes among the stacked coefficients."""
+        """Return the slice of ``state``'s non-intercept columns in the stacked layout."""
         stop = state.coefficient_slice.stop
         return slice(stop - state.design.p, stop)
 
     def own_curvature(self, k: int) -> NDArray[np.float64]:
-        """NEON: predictor ``k``'s curvature on each of the ``n`` rows."""
+        """Return parameter ``k``'s diagonal curvature on each of the ``n`` observations."""
         return np.einsum("im,im->i", self.factor[:, k], self.factor[:, k])
 
     def weight(self, k: int) -> NDArray[np.float64]:
-        """NEON: how far each pseudo-row moves when predictor ``k`` moves by one on every row, what
-        ``cluster_noise.shares`` takes for it."""
+        """Return per-pseudo-row intercept weights for parameter ``k``, as passed to ``shares``."""
         return self.factor[:, k].ravel()
 
     @cached_property
     def averages(self) -> list[NDArray[np.float64]]:
-        """NEON: each predictor's column means, weighted by its own curvature."""
+        """Return each predictor's column means weighted by its own diagonal curvature."""
         found = []
         for k, state in enumerate(self.states):
             own = self.own_curvature(k)
@@ -103,7 +105,7 @@ class StackedRows(DesignMatrix):
 
     @cached_property
     def middles(self) -> list[NDArray[np.float64]]:
-        """NEON: what each predictor's columns are centred by: their means, beside an intercept."""
+        """Return each predictor's centring vector: ``averages`` with an intercept, else zeros."""
         return [
             average * (state.intercept_index is not None)
             for average, state in zip(self.averages, self.states, strict=True)
@@ -111,7 +113,7 @@ class StackedRows(DesignMatrix):
 
     @cached_property
     def turn(self) -> NDArray[np.float64]:
-        """NEON: the map from coefficients of the centred columns to those of the columns."""
+        """Return the map from centred-column coefficients to uncentred layout coefficients."""
         turn = np.eye(self.p)
         for middle, state in zip(self.middles, self.states, strict=True):
             if state.intercept_index is not None:
@@ -125,13 +127,13 @@ class StackedRows(DesignMatrix):
         return [_design_leaf_parts(state.design).parts for state in self.states]
 
     def row_subset(self, idx: NDArray) -> DesignMatrix:
-        """NEON: Return the pseudo-rows ``idx`` as a dense design."""
+        """Return the selected pseudo-rows ``idx`` as a dense ``DesignMatrix``."""
         found = np.empty((len(idx), self.p))
         self.fill(np.asarray(idx, dtype=np.intp), np.ones(len(idx)), found)
         return DesignMatrix([DenseGroupMatrix(found)], len(found), self.p)
 
     def fill(self, at: NDArray[np.intp], scale: NDArray, out: NDArray[np.float64]) -> None:
-        """NEON: Write the pseudo-rows ``at``, each times its ``scale``, into ``out``."""
+        """Write pseudo-rows ``at``, each scaled by ``scale``, into ``out``."""
         from superglm.inference.sandwich import _fill_centred
 
         row, m = np.divmod(at, len(self.states))
@@ -152,9 +154,11 @@ class StackedRows(DesignMatrix):
             _fill_centred(dense, place, state.design.p, **about, out=out[:, slopes])
 
     def summed(self, values: NDArray, rows: NDArray[np.intp], start: NDArray) -> NDArray:
-        """NEON: Sum the pseudo-rows ``rows``, each times its entry of ``values``, over the ranges
-        ``start`` marks, behind an empty column for the ``Mode``'s own intercept. Every row comes
-        with all of its pseudo-rows, running, as in ``Clusters.order``."""
+        """Sum ``values``-weighted pseudo-rows ``rows`` over the segments delimited by ``start``.
+
+        Prepends a zero column for ``Mode``'s unused leading intercept. Expects all ``K``
+        consecutive pseudo-rows of each observation together, as produced by ``Clusters.order``.
+        """
         count = len(self.states)
         row, total = rows[::count] // count, np.zeros((len(start) - 1, 1 + self.p))
         each = np.einsum("ikm,im->ik", self.factor[row], values.reshape(-1, count))
@@ -167,11 +171,11 @@ class StackedRows(DesignMatrix):
         return total
 
     def gram(self, curvature: NDArray, factors: PassFactors | None = None) -> NDArray[np.float64]:
-        """NEON: Return the sum over all pseudo-rows of their products with themselves.
+        """Return the centred Gram matrix summed over all pseudo-rows.
 
-        ``curvature`` is the packed one that ``factor`` splits. The products come from the terms'
-        bins and levels, about 0, and are centred after; where that would cost a column its digits
-        (``_CENTRED_AFTER``) the pseudo-rows are formed instead.
+        ``curvature`` is the packed curvature factored by ``self.factor``. Uses compact term
+        summaries and transforms them with ``turn``, falling back to block-wise pseudo-row products
+        when uncentred diagonal entries exceed ``_CENTRED_AFTER`` times their centred counterparts.
         """
         from superglm.distributional.solver.assembly import grouped_curvature
 
@@ -182,16 +186,16 @@ class StackedRows(DesignMatrix):
         return 0.5 * (found + found.T)
 
     def toarray(self) -> NDArray[np.float64]:
-        """NEON: Return every pseudo-row (``n K`` by coefficients)."""
+        """Return all ``n * K`` pseudo-rows as a dense array of shape ``(n * K, p)``."""
         return self.row_subset(np.arange(self.n)).toarray()
 
     def pieces(self) -> Iterator[NDArray[np.float64]]:
-        """NEON: Yield every pseudo-row in dense blocks of bounded size."""
+        """Yield dense pseudo-row blocks within the ``cluster_mode`` batch memory limit."""
         for piece in _pieces(0, self.n, self.p):
             yield self.row_subset(np.arange(piece.start, piece.stop)).toarray()
 
     def rmatvec(self, w: NDArray) -> NDArray[np.float64]:
-        """NEON: Return the sum of the pseudo-rows, each times its entry of ``w``."""
+        """Return the transpose product of all pseudo-rows with weight vector ``w``."""
         each, found = w.reshape(-1, len(self.states)), np.zeros(self.p)
         for k, state in enumerate(self.states):
             own, slopes = np.sum(self.factor[:, k] * each, axis=1), self.slopes(state)
@@ -210,17 +214,16 @@ def stacked_mode(
     factors: PassFactors | None = None,
     tilt: NDArray[np.float64] | None = None,
 ) -> Mode:
-    """NEON: Return the ``Mode`` of all predictors at ``beta``, a fit at the penalty ``penalty``.
+    """Build a joint ``Mode`` across all predictors at ``beta`` and scaled smoothing ``penalty``.
 
-    ``score`` and ``curvature`` are as ``row_factor`` takes them, ``beta`` and ``penalty`` (its
-    smoothing parameters multiplied in, ``StackedLayout.penalty_matrix``) over the layout's
-    coefficients. A ``Mode`` has an intercept of its own, column 0: here it is empty, has no
-    variance and no covariance, and a layout's column ``j`` is the mode's ``1 + j``. Every
-    predictor's intercept is the one of its centred columns (``StackedRows.middles``). The
-    likelihood is complete, so ``phi`` is 1. ``Mode.beta`` holds 0 for the intercepts, as for a
-    response of mean zero: no error depends on them. ``factors`` keeps the terms' weight-free
-    products between the modes of one search. ``tilt`` is what the fit's criterion adds to the score
-    of each coefficient beside the rows and the penalty.
+    ``score`` and ``curvature`` follow ``row_factor``; ``beta`` and the scaled smoothing penalty
+    ``penalty`` (``StackedLayout.penalty_matrix``) lie in layout coordinates. Column 0 of the
+    returned ``Mode`` is an unused placeholder intercept with zero inverse block, so layout column
+    ``j`` sits at index ``1 + j`` and each predictor's intercept sits in its centred coordinates
+    (``StackedRows.middles``). Because the distributional likelihood is complete, ``phi`` is ``1``.
+    Intercept entries in ``Mode.beta`` are zeroed as for a zero-mean response. ``factors`` reuses
+    weight-independent term products across search refits, and ``tilt`` supplies any extra
+    first-order score from the outer LAML criterion on held columns.
     """
     factor, residual = row_factor(score, curvature)
     design = StackedRows(layout, factor)

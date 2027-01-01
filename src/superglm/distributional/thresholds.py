@@ -725,8 +725,8 @@ def _estimates(
     the walls. A shape that varies by row is reported as its mean over ``book``, with the
     delta-method standard error of that mean carried to the link's scale. The threshold-free
     scale ``scale - shape * threshold`` is reported when both are one number, with a
-    delta-method band from the two links' derivatives at the fitted predictors. NEON: under
-    ``cluster=`` both bands are Student's t on the clusters behind them.
+    delta-method band from the two links' derivatives at the fitted predictors. Under
+    ``cluster=`` both bands use Student's t on the clusters behind them.
     """
     fitted = model._require_fitted()
     result = fitted.fitted_result
@@ -784,9 +784,11 @@ def _estimates(
 
 
 def _reach(fitted: Any, level: float, columns: Any) -> float:
-    """NEON: Return how many errors a band at ``level`` on the coefficients ``columns`` reaches: the
-    normal quantile, or under ``cluster=`` Student's t on the fewest clusters behind them, ``nan``
-    where a single one settles them."""
+    """Return the two-sided critical value at ``level`` for ``columns`` (``NaN`` if single-cluster).
+
+    Uses the standard normal quantile by default, or Student's t on ``shared.freedom(columns)``
+    under ``cluster=``.
+    """
     shared = shared_of(fitted)
     if shared is None:
         return _normal_quantile(level)

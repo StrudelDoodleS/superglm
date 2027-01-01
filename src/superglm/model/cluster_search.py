@@ -1,16 +1,19 @@
 """Smoothing-parameter search for ``cluster=`` fits under cluster-level shared noise.
 
-``settle`` starts from REML's smoothing parameters and adjusts them until each curve matches the
-noise its clusters show, refitting as it goes. ``curves_of`` lists the smoothing components, ``inside_columns`` flags
-levels lying within one cluster (or one run under ``horizon=``), ``whole_factors`` gives the
-noise factor each smoothing parameter was chosen with, and ``bends_told`` flags curves whose
-penalised part carries data information beside the other columns.
+``settle`` takes any ``Refits`` provider from a REML ``Start`` to a ``Found`` solution where each
+curve's smoothing matches the noise its clusters show, refitting as it goes (including
+multi-predictor ``Mode`` instances backed by ``reml.stacked_rows``). ``curves_of`` lists smoothing
+components, ``inside_columns`` flags levels lying within one cluster (or one run under
+``horizon=``), ``whole_factors`` returns the noise factor each smoothing parameter was chosen with,
+and ``bends_told`` flags curves whose penalised part carries data information beside the other
+columns.
 
-Not here: ``SuperGLM``'s fit at given smoothing (``model.cluster_rows``), the fitted mode
-(``reml.cluster_mode``), cluster noise measurement
-(``reml.cluster_noise``), errors of levels within one cluster (``reml.cluster_inside``), pre-fit
-checks and fit publication (``model.cluster_ops``), the persisted object readers ask
-(``model.shared_noise``), and the smoothing-estimation allowance (``reml.cluster_allowance``).
+Not here: ``SuperGLM``'s fit at given smoothing (``model.cluster_rows``), ``SuperLSS``'s refits
+(``distributional.cluster_fit``), the fitted mode (``reml.cluster_mode``), cluster noise
+measurement (``reml.cluster_noise``), errors of levels within one cluster
+(``reml.cluster_inside``), pre-fit checks and fit publication (``model.cluster_ops``), the
+persisted object readers ask (``model.shared_noise``), and the smoothing-estimation allowance
+(``reml.cluster_allowance``).
 
 Method: starting from REML's solution in log-lambda space (or from ``likeliest`` for any curve
 REML drew straight), each smoothing parameter follows a generalised Fellner--Schall step (Wood and
@@ -23,10 +26,6 @@ dispersion ``phi``; unit noise factors therefore reproduce REML's solution when 
 matches what REML assumed. In a random effect or factor smooth with multi-cluster levels of
 degrees of freedom ``f``, all single-cluster levels together count as ``1 / (1 + f)`` of a level
 in these sums (``_Curve.weighed``), since each mixes its own effect with its cluster's noise.
-
-NEON: ``settle`` serves any model that offers it ``Refits``; it goes from a ``Start`` to a
-``Found``. A ``Mode`` may hold several rows for each row of the model, one per link predictor
-(``reml.stacked_rows``).
 """
 
 from __future__ import annotations
@@ -168,8 +167,8 @@ def inside_columns(
 
     With overlapping responses, that means a single run of consecutive labels left out together.
     Applies to random effects and factor smooths. Raises ``ValueError`` for a ``basis="sz"``
-    factor smooth with such a level, because its coefficients do not map one-to-one to levels.
-    NEON: ``instead`` ends that message with what the model at hand can do.
+    factor smooth with such a level, because its coefficients do not map one-to-one to levels;
+    ``instead`` supplies the model-specific action appended to that error message.
     """
     from superglm._group_matrix._group_matrix_core import FactorSmoothGroupMatrix
     from superglm.inference._sandwich_prior import GROUPED
@@ -228,18 +227,18 @@ def unseen_columns(
 
 
 class NoFitError(Exception):
-    """NEON: ``Refits.fit`` found no fit at the smoothing asked for; ``settle`` keeps the last one."""
+    """Raised by ``Refits.fit`` or ``Refits.published`` when no valid trial fit exists."""
 
 
 class Refits(Protocol):
-    """NEON: what the search asks of a model: its curves, and a fit at given smoothing.
+    """Model interface supplying curves and fixed-smoothing refits to ``settle``.
 
-    ``design`` holds the matrix of each of ``penalties`` at its ``group_index``. ``fit`` starts from
-    an earlier fit and raises ``NoFitError`` where it finds none; ``published`` gives a fit as the
-    model publishes it, where ``fit`` stops short of that, with the noise measured there, and
-    ``None`` where it does not; ``unseen`` flags the columns of ``(intercept, slopes)`` whose curve sees no
-    variation, ``inside`` those of levels that lie within one cluster; ``reml_dispersion`` is the
-    dispersion that REML's own smoothing rests on, in the units of ``Mode.phi``.
+    ``design`` exposes ``group_matrices`` aligned with ``penalties`` by ``group_index``. ``fit``
+    warm-starts from a previous fit and raises ``NoFitError`` on failure. ``published`` returns a
+    fully closed fit, its ``Mode`` and its curve ``Noise`` when ``fit`` uses a cheaper
+    intermediate solve, or ``None`` when ``fit`` is already closed. ``unseen`` flags columns of
+    curves without data variation, ``inside`` flags single-cluster level columns, and
+    ``reml_dispersion`` returns the dispersion REML assumed at ``start`` in ``Mode.phi`` units.
     """
 
     @property
@@ -261,15 +260,15 @@ class Refits(Protocol):
 
 @dataclass(frozen=True)
 class Start:
-    """NEON: REML's answer, from which the search starts.
+    """REML starting state for ``settle``.
 
-    ``fit`` is the coefficient fit at ``lambdas`` (what ``Refits.fit`` starts from);
-    ``estimated`` names the smoothing parameters to search; where REML did not converge its step
-    at ``lambdas`` is not taken off. ``limited`` names curves never smoothed less than here, and not
-    restarted when straight: curves of a parameter whose likelihood flattens towards a limit
-    (size, tail, power), where the bare step has no objective that stops it on the way. ``ends``
-    are the least and largest smoothing parameter of each curve it names, in that curve's own unit;
-    ``box`` holds any other.
+    ``fit`` is the coefficient fit at ``lambdas`` used to warm-start ``Refits.fit``, and
+    ``estimated`` names the smoothing parameters to update. When ``converged`` is ``False``, the
+    REML neutral step at ``lambdas`` is not subtracted. ``limited`` names smoothing components
+    bounded below by their starting smoothing and excluded from straight-curve restarts (such as
+    curves on boundary-limited parameters whose likelihood flattens towards a limit). ``ends`` maps
+    named components to per-component ``(floor, ceiling)`` search box bounds in their own units,
+    with ``box`` supplying defaults for all others.
     """
 
     lambdas: Mapping[str, float]
@@ -283,8 +282,7 @@ class Start:
 
 @dataclass(frozen=True)
 class Found:
-    """NEON: where the search stopped: every smoothing parameter, the last fit, the refits after
-    the start, and whether it settled."""
+    """Terminal state returned by ``settle``: smoothing parameters, fit, step count and status."""
 
     lambdas: dict[str, float]
     fit: Any
@@ -293,12 +291,13 @@ class Found:
 
 
 def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
-    """NEON: Adjust ``start`` from REML's smoothing to the one the cluster noise factors imply.
+    """Adjust ``start`` from REML smoothing to the smoothing implied by cluster noise factors.
 
-    ``clusters`` labels the model's rows, however many rows its ``Mode`` holds for each. Returns
-    ``None`` when no smoothing parameter is estimated. A refit that finds no fit ends the search at
-    the last one, not settled. The search settles only where it would stay with that fit closed as
-    the model publishes it (``Refits.published``).
+    ``clusters`` labels the model's observations and is repeated automatically when ``Mode`` holds
+    multiple pseudo-rows per observation. Returns ``None`` when no smoothing parameter is
+    estimated. If a refit raises ``NoFitError``, returns the last valid fit with
+    ``settled=False``. When ``Refits.published`` returns a closed fit, the search stops only after
+    re-checking settlement at that closed fit.
     """
     labels = clusters
     curves = curves_of(rows.design, rows.penalties, rows.inside(clusters))

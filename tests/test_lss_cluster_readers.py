@@ -1,5 +1,8 @@
-"""NEON: What a ``SuperLSS`` with ``cluster=`` tells and hands on: the summary, warnings, ``diagnose()``,
-the Python text, cross-validation, ``compare()``, tail bands and the editor."""
+"""Verify downstream readers of ``SuperLSS`` with ``cluster=``.
+
+Covers summary tables and reports, warnings, ``diagnose()``, ``to_python()``, ``cross_validate()``,
+``compare()``, ``curve_check()``, ``threshold_stability()`` and the editor.
+"""
 
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from tests._lss_cluster_book import LABELS, _book, _curves, _fit, _fitted, _mode
 
 
 def test_the_summary_says_what_the_clusters_showed():
-    """NEON: a line under each curve, Student's t beside each level, and the figures by parameter."""
+    """Pin printed noise lines, Student's t level bands and ``summary()["clusters"]`` layout."""
     frame, y = _book()
     model = _fit(frame, y, location=[*_curves(), sg.cat("kind")])
     noise, table = _noise(model), model.summary()
@@ -92,7 +95,7 @@ def test_diagnose_reads_a_settled_search_as_a_normal_end(monkeypatch):
 
 
 def test_blank_rows_of_one_label_are_not_blamed_on_other_terms():
-    """NEON: The summary said that other terms already determine those rows, and offered a remedy."""
+    """Pin that a single-cluster blank-row level cites the cluster rather than term aliasing."""
     frame, y = _book()
     on = (frame["label"] == 0) & (np.arange(len(y)) % 3 == 0)
     curve, frame = sg.s("row", k=5, missing="level"), frame.assign(row=frame["row"].mask(on))
@@ -103,8 +106,10 @@ def test_blank_rows_of_one_label_are_not_blamed_on_other_terms():
 
 @pytest.mark.parametrize("kind", ["levels", "line"])
 def test_the_printed_blank_level_has_the_tables_test_and_interval(kind):
-    """NEON: The printed line took the one degree of freedom of a neighbour that a single label
-    settles, the table and ``term_inference()`` the blank level's own."""
+    """Pin that the printed blank-row level matches the table and ``term_inference()`` df.
+
+    Previously, the printed line inherited 1 df from a neighbouring single-cluster level.
+    """
     rng, label = np.random.default_rng(1), np.repeat(np.arange(LABELS), 12)
     blank, far = np.arange(len(label)) % 5 == 0, (label == 0) & (np.arange(len(label)) % 3 == 1)
     if kind == "levels":
@@ -127,8 +132,10 @@ def test_the_printed_blank_level_has_the_tables_test_and_interval(kind):
 
 
 def test_a_broken_lines_points_take_the_labels_behind_their_own_knots():
-    """NEON: Three labels reach past the last knot but one, and the whole line had their two degrees
-    of freedom. ``SuperGLM`` reports the knots, on the same fit."""
+    """Pin per-knot and variance-weighted intermediate df on a ``Piecewise`` term vs ``SuperGLM``.
+
+    Previously, three clusters past the final interior knot pulled the whole curve down to 2 df.
+    """
     rng, label = np.random.default_rng(7), np.repeat(np.arange(LABELS), 12)
     x = np.where(label < 3, rng.uniform(0.0, 1.0, len(label)), rng.uniform(0.0, 0.7, len(label)))
     frame, y = pd.DataFrame({"label": label, "x": x}), x + 0.5 * rng.standard_normal(LABELS)[label]
@@ -153,7 +160,7 @@ def test_a_broken_lines_points_take_the_labels_behind_their_own_knots():
 
 @pytest.mark.parametrize("horizon", [None, 2])
 def test_curve_check_reads_the_clusters_of_the_fit_as_superglm_does(horizon):
-    """NEON: It took the labels' noise for a curve too small, unless they were given again."""
+    """Pin that ``curve_check()`` uses the fit's clusters and prompts once unpickled."""
     rng, label = np.random.default_rng(11), np.repeat(np.arange(80), 8)
     frame = pd.DataFrame({"label": label, "day": rng.random(80)[label]})
     y = rng.poisson(np.exp(1.0 + 0.8 * rng.standard_normal(80)[label])).astype(float)
@@ -170,13 +177,15 @@ def test_curve_check_reads_the_clusters_of_the_fit_as_superglm_does(horizon):
     restored, runs = pickle.loads(pickle.dumps(model)), 1 if horizon is None else 2 * horizon
     with pytest.raises(RuntimeError, match="Pass cluster=") as said:
         restored.curve_check()
-    assert (f"every {runs} labels" in str(said.value)) == (horizon is not None)
+    assert (f"every run of {runs} consecutive labels" in str(said.value)) == (horizon is not None)
     np.testing.assert_allclose(restored.curve_check(cluster=label // runs)[columns], found[columns])
 
 
 def test_a_wider_interval_leaves_the_mean_and_the_draws_as_they_are():
-    """NEON: Student's t stretches the draws for the ends only. Where a stretched one has no mean
-    under the link, the row lost its unstretched mean, spread and draws too."""
+    """Pin that stretched Student's t draws blank only ``lower`` and ``upper`` outside link domain.
+
+    Previously, an out-of-domain stretched draw also blanked the unstretched mean, sd and draws.
+    """
     rng, label = np.random.default_rng(9), np.repeat(np.arange(4), 30)
     x = rng.uniform(0.0, 1.0, len(label))
     root = np.maximum(0.5 + 0.8 * x + 0.12 * rng.standard_normal(4)[label], 0.25)
@@ -226,15 +235,14 @@ def test_every_fold_is_fitted_with_its_own_clusters():
 
 
 def test_the_cluster_column_is_one_that_a_model_reads():
-    """NEON: Folds kept for replay, the editor's final fit and its check of the training rows all
-    look at the columns a model reads."""
+    """Pin that fold adapters, editor stacking and row checks preserve the ``cluster`` column."""
     frame, y, model, plain = _fitted()
     assert "label" in fold_adapter(model).read_columns(as_eager_frame(frame))
     assert "label" not in fold_adapter(plain).read_columns(as_eager_frame(frame))
     view = edit(model, train_data=(frame, y)).model
     assert "label" in _stacked_columns([as_eager_frame(frame)], view)[0]
     splits = [as_eager_frame(frame.astype({"label": kind})) for kind in ("int64", "int32")]
-    # NEON: Whole numbers stay whole: as floats, two labels past 2**53 would become one.
+    # Keep integer cluster labels as int64 so values above 2**53 do not collide under float64.
     assert _stacked_columns(splits, view)[1]["label"] == "int64"
     rows = SimpleNamespace(X=frame, y=y, sample_weight=None, offset=None, n_obs=len(frame))
     assert rows_describe_fit(model, rows)
@@ -243,7 +251,7 @@ def test_the_cluster_column_is_one_that_a_model_reads():
 
 
 def test_checks_kept_for_a_fit_know_its_clusters():
-    """NEON: The same coefficients, given the smoothing, and draws that differ."""
+    """Pin that editor check cache keys separate equal-coefficient fits with distinct horizons."""
     frame, y, model, _ = _fitted()
     given = dict(model.smoothing_parameters_)
     fits = [
@@ -282,8 +290,7 @@ def test_the_bands_of_a_tail_by_threshold_are_students_t_on_its_clusters():
 
 
 def test_the_editor_prices_free_levels_and_refits_with_the_clusters_noise():
-    """NEON: Forty weeks of one band each, whose shift is as large as a row's own noise: a week's mean
-    varies by 1 + 1/6 where rows alone would give 2/6."""
+    """Pin that editor free-level bands and refits preserve ``cluster=`` and widen bands."""
     rng, week = np.random.default_rng(9), np.repeat(np.arange(40), 6)
     frame = pd.DataFrame({"week": week, "band": week % 6 + 1.0})
     y = rng.standard_normal(40)[week] + rng.standard_normal(len(week))

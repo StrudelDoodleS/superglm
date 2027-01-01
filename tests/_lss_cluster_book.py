@@ -1,4 +1,4 @@
-"""NEON: The book of labelled rows that the tests of ``cluster=`` in ``SuperLSS`` fit, and its fits."""
+"""Shared synthetic clustered dataset and fit helpers for ``SuperLSS`` ``cluster=`` tests."""
 
 from __future__ import annotations
 
@@ -15,8 +15,10 @@ LABELS = 30
 
 
 def _book(seed=1, *, labels=LABELS, rows=12):
-    """NEON: A return a row, whose labels share a shift and a roughness: ``day`` has one value a
-    label, ``row`` changes from row to row and ``kind`` is a factor."""
+    """Simulate clustered Gaussian rows sharing mean and spread noise across ``labels`` clusters.
+
+    ``day`` is constant per cluster, ``row`` varies per row and ``kind`` is a 3-level factor.
+    """
     rng = np.random.default_rng(seed)
     label = np.repeat(np.arange(labels), rows)
     count = len(label)
@@ -57,7 +59,7 @@ def _noise(model):
 
 
 def _same(one, other, rtol=1e-6):
-    """NEON: The same curves, smoothing, errors and noise."""
+    """Assert that two fitted models match in smoothing parameters, coefficients and covariance."""
     assert one.smoothing_parameters_ == pytest.approx(dict(other.smoothing_parameters_), rel=rtol)
     size = np.sqrt(np.diag(other.covariance_))
     its, own = one.result_.coefficients, other.result_.coefficients

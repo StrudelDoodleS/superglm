@@ -1,17 +1,15 @@
 """Pre-fit checks and post-fit publication for ``cluster=`` models in ``SuperGLM``.
 
-``validate_cluster`` checks the constructor arguments; ``read_clusters`` reads the labels,
-``held_out_together`` supplies the groups for ``fit_ncv`` and ``refuse_unsupported`` rejects
-unsupported designs before any solve. After a fit, ``publish_shared_noise`` computes and
-attaches ``SharedNoise``, and ``warn_shared_noise`` emits one warning when few clusters carry a
+``validate_cluster`` and ``read_clusters`` validate and parse ``cluster`` and ``horizon`` for both
+``SuperGLM`` and ``SuperLSS``; ``clusters_of`` wraps ``read_clusters`` for ``SuperGLM``.
+``held_out_together`` supplies the groups for ``fit_ncv``, and ``refuse_unsupported`` rejects
+unsupported designs before any solve. After a fit, ``publish_shared_noise`` computes and attaches
+``SharedNoise``, and ``warn_shared_noise`` emits ``few_clusters_note`` when few clusters carry a
 curve or a coefficient rests on one cluster.
 
 Not here: the smoothing search (``model.cluster_search``), what a finished fit keeps and how it is
 measured (``model.cluster_finish``), the object readers ask (``model.shared_noise``), and
 post-fit ``sandwich_covariance(cluster=...)``, which leaves the fitted smoothing unchanged.
-
-NEON: ``read_clusters`` and ``validate_cluster`` take the column and the horizon, ``clusters_of`` a
-``SuperGLM``.
 """
 
 from __future__ import annotations
@@ -81,7 +79,7 @@ def require_cluster_column(frame, column: Hashable) -> None:
 
 
 def clusters_of(model, X, weights: NDArray[np.float64]) -> Clusters | None:
-    """NEON: ``read_clusters`` for a ``SuperGLM``; ``None`` too in a trial fit of a power search."""
+    """Read ``model``'s cluster labels from ``X``, or ``None`` without ``cluster=`` or in search."""
     if getattr(model, "_in_power_search", False):
         return None
     column, horizon = getattr(model, "_cluster", None), getattr(model, "_horizon", None)
@@ -91,7 +89,7 @@ def clusters_of(model, X, weights: NDArray[np.float64]) -> Clusters | None:
 def read_clusters(
     X, weights: NDArray[np.float64], column: Hashable | None, horizon: int | None
 ) -> Clusters | None:
-    """NEON: Read the labels of ``column`` in ``X`` as ``Clusters``, or ``None`` without a column."""
+    """Read positive-weight labels from ``column`` in ``X`` as ``Clusters``, or ``None``."""
     if column is None:
         return None
     from superglm._frame import as_eager_frame
@@ -275,7 +273,7 @@ def _weight_of(given, component) -> float:
 
 
 def _only_predictor(model, rows: Rows, mode: Mode) -> Predictor:
-    """NEON: the one ``Predictor`` of a ``SuperGLM``."""
+    """Build the single ``Predictor`` descriptor for a fitted ``SuperGLM``."""
     from superglm.model.state_ops import _public_intercept_shift
 
     prepared, specs = getattr(model, "_prepared_rows", None), model._specs
@@ -318,10 +316,10 @@ def warn_shared_noise(model) -> None:
 def few_clusters_note(
     shared: SharedNoise | JointNoise, carried: Mapping[str, float], silent: NDArray[np.bool_]
 ) -> str | None:
-    """NEON: Return ``warn_shared_noise``'s text, or ``None`` where there is nothing to warn of.
+    """Return the shared-noise warning for ``warn_shared_noise``, or ``None`` if none applies.
 
-    ``carried`` gives the equal clusters behind each smoothing parameter and ``silent`` flags the
-    coefficients without an error, of one link predictor or of several.
+    ``carried`` maps each smoothing parameter to its equal-cluster count, and ``silent`` flags
+    coefficients with withheld standard errors across one or more predictors.
     """
     said = []
     thin = [

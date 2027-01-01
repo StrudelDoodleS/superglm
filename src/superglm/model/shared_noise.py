@@ -91,8 +91,8 @@ class Shares:
     pull: NDArray[np.float64]
     squares: NDArray[np.float64]
     alike: float
-    # NEON: Whether the shares of a mean sum to one, as they do where the link predictor has an
-    # intercept.
+    # Whether cluster shares of a predicted mean sum to one (true when the predictor has an
+    # intercept; false without an intercept, where shares are normalised by their sum).
     whole: bool = True
 
     def clusters(self, rows: DesignRows) -> NDArray[np.float64]:
@@ -102,11 +102,11 @@ class Shares:
         exact ``squares``, keeping single-level counts exact past 512 clusters),
         ``sum |s| / sum s^2`` (right when one cluster leads; Kish, *Survey Sampling*, 1965), and
         Satterthwaite's ``(sum s^2)^2 / sum s^4`` (right when several factors or extrapolation
-        produce shares of both signs), divided by ``alike``. When shares of opposite sign cancel
-        in a binned row of ``pull``, the ratio of binned to exact squared sums marks down the two
-        binned counts so an interval can only widen. A row that no cluster moves (one at zero in a
-        link predictor without an intercept) has infinitely many. NEON: Without an intercept the
-        shares sum to another number, and are taken over it.
+        produce shares of both signs), divided by ``alike``. Without an intercept
+        (``whole=False``), shares are normalised by their sum before evaluating those counts. When
+        shares of opposite sign cancel in a binned row of ``pull``, the ratio of binned to exact
+        squared sums marks down the two binned counts so an interval can only widen. A row that no
+        cluster moves (such as zero in a predictor without an intercept) has infinitely many.
         """
         moved = rows @ self.pull.T
         share, exact = np.abs(moved), rows.quadratic_forms(self.squares)
@@ -247,8 +247,10 @@ class SharedNoise:
     steps: int = 0
 
     def noise_of(self, group: str) -> tuple[float, float, float] | None:
-        """NEON: Return the least and the largest noise factor of a term's smoothing parameters and
-        the fewest equal clusters behind one, or ``None`` where no cluster judges the term."""
+        """Return ``(min_factor, max_factor, min_equal_clusters)`` across ``group``'s components.
+
+        Returns ``None`` when no cluster judges any smoothing parameter of ``group``.
+        """
         mine = [name for name in self.owned.get(group, ()) if self.carried[name] > 0.0]
         if not mine:
             return None

@@ -117,10 +117,10 @@ NOT_RETAINED = (
     "{1} before calling curve_check()."
 )
 _LABELS_LOST = (
-    "NEON: this model was fitted with cluster={!r}, and a model restored from a file does not carry "
-    "the rows that hold its labels. Pass cluster= one label for each row of the fit{}."
+    "This model was fitted with cluster={!r}, and a restored model does not retain the training "
+    "frame holding its labels. Pass cluster= with one label per fitted row{}."
 )
-_ONE_A_RUN = ", the same one for every {} labels in a row, which horizon={} takes together"
+_ONE_A_RUN = ", and give every run of {} consecutive labels one shared label (horizon={})"
 EDITED = (
     "Model was edited by hand or rescored on other rows, so its scores are not those of a fit; "
     "refit before calling curve_check()."

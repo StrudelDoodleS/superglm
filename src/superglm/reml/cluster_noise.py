@@ -94,8 +94,10 @@ class Clusters:
     every: bool = False
 
     def repeated(self, count: int) -> Clusters:
-        """NEON: the labels with each row written ``count`` times running, for a ``Mode`` that holds
-        ``count`` rows for each row of the model."""
+        """Return clusters with each observation label repeated ``count`` times consecutively.
+
+        Used when ``Mode`` holds ``count`` pseudo-rows per observation across ``count`` parameters.
+        """
         return self if count == 1 else replace(self, codes=np.repeat(self.codes, count))
 
     @property
@@ -384,9 +386,10 @@ def shares(
     that count holds. Past ``_SHARE_ROWS`` clusters, ``pull`` bins several clusters per row
     while ``squares`` keeps the exact unbinned ``pull' pull``.
 
-    NEON: ``weight`` says how much each row of ``mode`` gains, times its curvature, when the mean
-    moves by one; the default is one predictor's, the curvature. For one of several predictors it is
-    ``StackedRows.weight``: the shares then sum to one for that predictor and to zero for the others.
+    ``weight`` specifies the curvature-weighted shift of each row of ``mode`` under a unit shift in
+    the target predictor, defaulting to ``mode.curvature`` for a single predictor. For one
+    parameter in a multi-predictor ``StackedRows``, pass ``StackedRows.weight(k)`` so shares sum to
+    one for that parameter and zero for the others.
     """
     weight = mode.curvature if weight is None else weight
     width, spread, met = len(mode.data), Spread.empty(mode), 0

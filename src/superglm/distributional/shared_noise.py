@@ -1,12 +1,13 @@
-"""NEON: what a ``SuperLSS`` fitted with ``cluster=`` keeps, and what its readers ask of it.
+"""Persisted shared-noise state for ``SuperLSS`` models fitted with ``cluster=``.
 
-``JointNoise`` holds the covariances over the coefficients of every parameter at once and one
-``SharedNoise`` a parameter. A reader takes ``errors`` for standard errors, bands and draws,
-``tests`` for tests of a term, and Student's t from ``reach`` (a row's predictor), ``stretch`` (its
-draws) or ``freedom`` (coefficients); ``unjudged`` says where a single cluster settles the number.
+``JointNoise`` stores the joint covariances over all parameters' stacked coefficients alongside one
+``SharedNoise`` per parameter. ``OwnNoise`` adapts one parameter's ``SharedNoise`` to rows in its
+own layout slice, and ``shared_of`` retrieves ``JointNoise`` from a fitted model unless a
+caller-supplied covariance overrides it.
 
-Not here: how they are measured (``distributional.cluster_fit``) and the formulas behind each
-parameter's degrees of freedom (``model.shared_noise``).
+Not here: cluster measurement and publication (``distributional.cluster_fit``), draw-stretching
+multipliers (``distributional.link_predictors.draw_stretch``), and per-predictor degree-of-freedom
+formulas (``model.shared_noise``).
 """
 
 from __future__ import annotations
@@ -25,13 +26,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class JointNoise:
-    """NEON: the shared noise of a finished fit, over the stacked coefficients of its layout.
+    """Persisted shared-noise covariances and metadata across all parameters of a ``SuperLSS`` fit.
 
-    ``errors`` is the covariance for errors, bands and draws; ``tests`` leaves out the allowance for
-    not knowing the smoothing; ``scatter`` is the clusters' own part, a term's covariance when it
-    has no effect. ``parameters`` holds each parameter's ``SharedNoise`` over its own ``(intercept,
-    slopes)`` and ``places`` its coefficients, less its intercept's place where it has none.
-    ``steps`` counts the refits of the search and ``settled`` is ``None`` without a search.
+    ``errors`` is the joint covariance for standard errors, bands and draws. ``tests`` omits the
+    smoothing-estimation allowance for term tests, and ``scatter`` is the pure cluster-jackknife
+    null covariance. ``parameters`` holds one ``SharedNoise`` per parameter over its local
+    ``(intercept, slopes)``, and ``places`` pairs each parameter's global ``coefficient_slice``
+    with whether it has an intercept. ``steps`` counts search refits and ``settled`` is ``None``
+    when smoothing was fixed.
     """
 
     column: Hashable
@@ -47,7 +49,7 @@ class JointNoise:
 
     @property
     def warning(self) -> str | None:
-        """NEON: what a fit on few clusters says once, as ``SuperGLM`` says it, or ``None``."""
+        """Return the few-clusters or single-cluster warning text, or ``None`` if none applies."""
         from superglm.model.cluster_ops import few_clusters_note
 
         carried = {name: n for own in self.parameters for name, n in own.carried.items()}
@@ -55,12 +57,11 @@ class JointNoise:
 
     @property
     def silent(self) -> NDArray[np.bool_]:
-        """NEON: Flag the coefficients that move along a direction one cluster settles."""
+        """Flag stacked coefficients moving along a direction settled by a single cluster."""
         return np.concatenate([self.of(k).silent for k in range(len(self.parameters))])
 
     def facts(self, names: Sequence[str]) -> dict[str, Any]:
-        """NEON: Return what ``SuperGLM.summary()["clusters"]`` holds, its noise factors and equal
-        clusters under each parameter of ``names``."""
+        """Return the ``summary()["clusters"]`` dictionary keyed by parameter names ``names``."""
         pairs = list(zip(names, self.parameters, strict=True))
         return {
             "column": self.column,
@@ -71,15 +72,15 @@ class JointNoise:
         }
 
     def of(self, k: int) -> OwnNoise:
-        """NEON: Return what parameter ``k``'s design rows ask."""
+        """Return the ``OwnNoise`` view for parameter ``k``."""
         return OwnNoise(self.parameters[k], *self.places[k])
 
     def freedom(self, columns: Any) -> float:
-        """NEON: Return the degrees of freedom behind the coefficients ``columns``, the fewest."""
+        """Return the minimum Student's t degrees of freedom across stacked ``columns``."""
         return float(np.min(self.each_freedom(columns), initial=np.inf))
 
     def each_freedom(self, columns: Any) -> NDArray[np.float64]:
-        """NEON: Return the degrees of freedom behind each of the coefficients ``columns``."""
+        """Return Student's t degrees of freedom for each coefficient in stacked ``columns``."""
         found = [
             shared.each_freedom(np.arange(int(not own), len(shared.clusters)))
             for shared, (_, own) in zip(self.parameters, self.places, strict=True)
@@ -87,10 +88,11 @@ class JointNoise:
         return np.concatenate(found)[np.asarray(columns, dtype=np.intp)]
 
     def scatter_test(self, beta: NDArray[np.float64], at: slice) -> tuple[float, float]:
-        """NEON: Return ``(statistic, p_value)`` of a term every direction of which is penalised.
+        """Return ``(statistic, p_value)`` for a fully penalised term on slice ``at``.
 
-        The Wald statistic on ``tests`` against the mixture its own null covariance ``scatter``
-        implies (Wood, *Biometrika* 100, 2013, section 2.4), on the degrees of freedom behind it.
+        Evaluates the Wald statistic on ``tests`` against the mixture of scaled chi-square terms
+        implied by null covariance ``scatter`` (Wood, *Biometrika* 100, 2013, sec. 2.4), calibrated
+        on the term's cluster degrees of freedom.
         """
         from superglm.stats.wood_pvalue import shrunk_tail
 
@@ -103,14 +105,13 @@ class JointNoise:
         return statistic, shrunk_tail(statistic, shares, self.freedom(np.arange(at.start, at.stop)))
 
     def tail(self, statistic: float, size: float, columns: Any) -> float:
-        """NEON: Return the p-value of a Wald statistic on ``size`` of the coefficients ``columns``,
-        Hotelling's F on the degrees of freedom behind them."""
+        """Return Hotelling's F p-value for a Wald ``statistic`` of rank ``size`` on ``columns``."""
         from superglm.inference.coef_tables import _block_tail
 
         return _block_tail(statistic, size, self.freedom(columns))
 
     def unjudged(self, rows: DesignRows) -> NDArray[np.bool_]:
-        """NEON: Flag contrasts over every coefficient that a single cluster settles."""
+        """Flag full-layout contrasts in ``rows`` settled by a single cluster."""
         found = np.zeros(rows.shape[0], dtype=np.bool_)
         for k, (at, _) in enumerate(self.places):
             found |= self.of(k).unjudged(rows.part(at))
@@ -119,14 +120,14 @@ class JointNoise:
 
 @dataclass(frozen=True)
 class OwnNoise:
-    """NEON: one parameter's ``SharedNoise``, asked with rows over its own coefficients ``at``."""
+    """Single-parameter adapter around ``SharedNoise`` for design rows on layout slice ``at``."""
 
     shared: SharedNoise
     at: slice
     intercept: bool
 
     def _rows(self, rows: DesignRows) -> DesignRows:
-        """NEON: ``rows`` with an empty column in the place of an intercept the parameter lacks."""
+        """Prepend an empty intercept column to ``rows`` when ``self.intercept`` is false."""
         if self.intercept:
             return rows
         levels = tuple(np.where(level >= 0, level + 1, -1) for level in rows.levels)
@@ -134,25 +135,28 @@ class OwnNoise:
 
     @property
     def silent(self) -> NDArray[np.bool_]:
-        """NEON: Flag its coefficients that move along a direction one cluster settles."""
+        """Flag this parameter's coefficients moving along a single-cluster direction."""
         return self.shared.silent[int(not self.intercept) :]
 
     def mean_freedom(self, row: NDArray[np.float64]) -> float:
-        """NEON: Return the degrees of freedom of the intercept plus ``row`` on the slopes."""
+        """Return Student's t df for a predicted mean at local design vector ``row``."""
         return self.shared.mean_freedom(row[int(self.intercept) :])
 
     def reach(self, rows: DesignRows, alpha: float) -> NDArray[np.float64]:
-        """NEON: Return each row's two-sided Student's t quantile at level ``1 - alpha``."""
+        """Return two-sided Student's t quantiles at ``1 - alpha`` for each row in ``rows``."""
         return self.shared.reach(self._rows(rows), alpha)
 
     def unjudged(self, rows: DesignRows) -> NDArray[np.bool_]:
-        """NEON: Flag the rows that a single cluster settles."""
+        """Flag rows in ``rows`` settled by a single cluster."""
         return self.shared.unjudged(self._rows(rows))
 
 
 def shared_of(fitted: Any, covariance: Any = "fixed") -> JointNoise | None:
-    """NEON: Return the fit's ``JointNoise``, or ``None`` without ``cluster=`` or where the caller
-    brings a covariance of its own (``sandwich_covariance()``)."""
+    """Return ``fitted``'s ``JointNoise``, or ``None`` without ``cluster=``.
+
+    Also returns ``None`` when ``covariance`` is a caller-supplied matrix such as
+    ``sandwich_covariance()``.
+    """
     if not isinstance(covariance, str):
         return None
     return getattr(getattr(fitted, "fit_state", None), "shared_noise", None)

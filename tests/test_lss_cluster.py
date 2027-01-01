@@ -1,8 +1,8 @@
-"""NEON: ``cluster=`` and ``horizon=`` in ``SuperLSS``: fits, errors, readers and refusals.
+"""Verify ``cluster=`` and ``horizon=`` in ``SuperLSS``: fits, covariances, readers and refusals.
 
-The numbers are checked against dense label sums (``tests/_stacked_reference``), closed forms and
-the fit itself written another way (rows for weights, dates for numbers); how often bands hold on
-simulated data is the design study's table, not a test.
+Numerical outputs are checked against dense cluster sums (``tests._stacked_reference``), closed
+forms and invariance properties (expanded weights, date formats, shuffled rows, rescaled units).
+Coverage and rejection rates on simulated books live outside the test suite.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from tests._stacked_reference import Stacked, StackedFit
 
 
 def test_noise_that_labels_share_smooths_the_curves_and_widens_their_bands():
-    """NEON: In both parameters, on the column with one value a label."""
+    """Pin smoother cluster curves and wider bands in location and scale under ``cluster=``."""
     _, _, model, plain = _fitted()
     noise = _noise(model)
     assert noise.settled and noise.steps > 0
@@ -52,8 +52,7 @@ def test_noise_that_labels_share_smooths_the_curves_and_widens_their_bands():
 
 
 def test_a_label_a_row_leaves_unrelated_rows_as_they_were():
-    """NEON: Each row its own label: the noise measured is the one the law implies, within what
-    600 rows tell of it."""
+    """Pin that one cluster per independent row keeps noise factors near 1 and fits near REML."""
     rng = np.random.default_rng(4)
     frame = pd.DataFrame({"row": rng.random(600), "other": rng.random(600)})
     y = np.sin(6 * frame["row"]) + np.exp(0.5 * np.cos(6 * frame["row"])) * rng.normal(size=600)
@@ -94,8 +93,10 @@ def test_how_labels_are_written_and_rows_are_ordered_changes_nothing(change, hor
     ("semantics", "given"), [("frequency", None), ("frequency", 3.0), ("case", 3.0)]
 )
 def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
-    """NEON: Case weights at given smoothing only: ``fit_reml`` itself stops elsewhere on rows
-    written out, as it counts them."""
+    """Pin equivalence between integer weights and expanded rows (case weights at fixed smoothing).
+
+    Case weights use fixed smoothing because ``fit_reml`` counts likelihood rows differently.
+    """
     frame, y = _book(labels=20, rows=10)
     weight = np.random.default_rng(3).integers(1, 4, len(y))
     twice = np.repeat(np.arange(len(y)), weight)
@@ -113,8 +114,7 @@ def test_whole_number_weights_equal_the_rows_written_out(semantics, given):
 
 
 def test_offsets_and_the_unit_of_the_response_move_with_the_fit():
-    """NEON: An offset on the mean is a shift of the response, and the response in a unit a
-    million times smaller moves the mean and its errors by that and nothing else."""
+    """Pin invariance to a mean offset and equivariance under rescaling the response by 1e6."""
     frame, y, model, _ = _fitted()
     known = np.linspace(-2, 2, len(y))
     offset = _fit(frame.assign(known=known), y + known, location=[*_curves(), sg.offset("known")])
@@ -132,8 +132,10 @@ def test_offsets_and_the_unit_of_the_response_move_with_the_fit():
 
 
 def test_the_unit_of_a_tweedie_response_decides_no_error():
-    """NEON: Another unit mixes dispersion and power, and errors moved by 1% from pounds to pence:
-    rows of negative curvature were projected in the unit they came in."""
+    """Pin scale invariance of Tweedie link standard errors under response rescaling.
+
+    Projecting indefinite rows in raw coordinates previously shifted standard errors by about 1%.
+    """
     rng, label = np.random.default_rng(42), np.repeat(np.arange(32), 12)
     frame = pd.DataFrame({"label": label, "x": rng.normal(size=len(label))})
     mean = np.exp(0.5 * frame["x"].to_numpy() + 0.45 * rng.normal(size=32)[label])
@@ -142,9 +144,8 @@ def test_the_unit_of_a_tweedie_response_decides_no_error():
     for unit in (1.0, 100.0):
         model = sg.SuperLSS(sg.TweedieLSS(), mean=["x"], cluster="label").fit(frame, unit * y)
         found.append(model.predict_link(frame, se_fit=True)[1][["mean", "power"]].to_numpy())
-    np.testing.assert_allclose(
-        found[1], found[0], rtol=1e-3
-    )  # NEON: 1e-4 is left: the power's link is curved.
+    # Curvature of the bounded power link leaves a residual difference around 1e-4.
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-3)
 
 
 def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
@@ -163,8 +164,7 @@ def test_smoothing_the_user_gave_is_kept_and_adds_no_allowance():
 
 @pytest.mark.parametrize("horizon", [None, 3])
 def test_the_covariance_joins_the_parameters_as_dense_label_sums_do(horizon):
-    """NEON: Block between mean and spread included, at smoothing the user gave, with labels left out
-    alone or, where a response covers several, in runs."""
+    """Pin the joint fixed-smoothing covariance (including cross-parameter blocks) on dense sums."""
     frame, y, model, _ = _fitted()
     fixed = _fit(frame, y, method="fit", given=dict(model.smoothing_parameters_), horizon=horizon)
     fit = StackedFit(fixed)
@@ -202,7 +202,7 @@ def test_a_binned_fit_agrees_with_the_unbinned_one():
 
 @pytest.mark.parametrize("where", ["location", "scale"])
 def test_a_curve_no_row_tells_leaves_the_rest_as_the_model_without_it(where):
-    """NEON: A curve whose bend a factor with the same values spans has no noise of its own."""
+    """Pin that a smooth spanned by a factor is excluded from noise measurement and search."""
     frame, y = _book()
     frame["at"] = frame["kind"].map({"a": 0.0, "b": 0.5, "c": 1.0})
     curve = sg.s("at", knots=[0.25, 0.5, 0.75], boundary=(0, 1))
@@ -242,9 +242,10 @@ def test_a_refit_that_fails_is_closed_instead_and_the_search_goes_on(monkeypatch
 
 
 def test_the_answer_does_not_depend_on_the_way_there(monkeypatch):
-    """NEON: the last fit is closed and judged there, so a search whose refits keep an earlier slope
-    ends where one that closes every refit does. Counts whose labels share how far out their rows
-    lie: without it smoothing ends 16% apart here, and errors 2.5%."""
+    """Pin agreement between warm score-only refits with a final closed check and full refits.
+
+    Without re-checking at a closed fit, count-model smoothing differed by 16% and errors by 2.5%.
+    """
     rng = np.random.default_rng(7)
     label = np.repeat(np.arange(40), 25)
     frame = pd.DataFrame({"label": label, "day": rng.random(40)[label], "row": rng.random(1000)})
@@ -273,7 +274,7 @@ def test_the_answer_does_not_depend_on_the_way_there(monkeypatch):
 
 
 def test_the_search_goes_on_where_the_closed_fit_asks_for_another_step(monkeypatch):
-    """NEON: the noise measured at the closed fit decides, not the last one of the search."""
+    """Pin that ``settle`` continues searching when ``published`` reports a non-zero step."""
     frame, y, model, _ = _fitted()
     published, closed = cluster_fit.LssRows.published, []
 
@@ -309,7 +310,7 @@ def test_a_search_without_a_fit_keeps_the_last_good_one_and_says_so(monkeypatch)
 
 
 def test_a_search_that_reml_left_unfinished_gives_its_reason():
-    """NEON: The labels' search settles from there, but more REML steps are what the fit needs."""
+    """Pin that an unconverged REML start keeps its convergence reason after cluster search."""
     frame, y = _book()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -320,8 +321,7 @@ def test_a_search_that_reml_left_unfinished_gives_its_reason():
 
 
 def test_the_level_of_a_spread_is_where_fit_reml_puts_it():
-    """NEON: The last fit is closed on the LAML criterion: closing it again moves nothing, and the
-    spread's level lies above maximum likelihood's."""
+    """Pin that the terminal fit closes held spread columns on LAML rather than bare ML."""
     frame, y, model, _ = _fitted()
     state = model._model.fit_state
     rows = state.retained_rows
@@ -350,8 +350,10 @@ def test_the_level_of_a_spread_is_where_fit_reml_puts_it():
 
 
 def test_the_allowance_for_the_smoothing_starts_at_the_fit(monkeypatch):
-    """NEON: The unpenalised columns of a spread sit on the LAML criterion, so their score is not
-    the penalty's alone. Left out, it moved the curves the allowance starts from, a spread's by 4%."""
+    """Pin that ``Mode.tilt`` carries the held-column LAML score so ``Mode.right`` matches the fit.
+
+    Omitting that tilt shifted the starting curve of the smoothing allowance by 4% on a spread term.
+    """
     kept, build = [], cluster_fit.stacked_mode
     monkeypatch.setattr(
         cluster_fit, "stacked_mode", lambda *rows: kept.append(build(*rows)) or kept[-1]
@@ -445,8 +447,7 @@ def test_intervals_reach_students_t_on_the_labels_behind_them():
 
 
 def test_a_quantile_takes_the_link_between_mean_and_spread():
-    """NEON: Its spread is the delta method's with the block between them, which taking the two
-    apart misses."""
+    """Pin that quantile posterior uncertainty includes the cross-parameter location-scale block."""
     frame, _, model, _ = _fitted()
     rows, fitted = frame.iloc[::60], model._model
     found = model.posterior_bounds(rows, ("quantile", 0.05), n_draws=20_000)
@@ -502,7 +503,7 @@ def test_tests_rest_on_the_labels_behind_each_term():
 
 
 def test_a_random_effect_is_tested_against_the_noise_of_its_labels():
-    """NEON: Names seen on many labels: noise the labels share is no effect of the names."""
+    """Pin multi-cluster random-effect Wald tests and ``c / lambda`` between-level priors."""
     frame, y = _book(labels=40, rows=12)
     frame["name"] = np.tile(np.arange(12), 40)
     given = {"location": [sg.s("day", k=6), sg.re("name")], "scale": [sg.re("name")]}
@@ -524,7 +525,7 @@ def test_a_random_effect_is_tested_against_the_noise_of_its_labels():
 
 
 def test_a_curve_a_level_has_no_test():
-    """NEON: It keeps its curves and errors: only the p-value is withheld."""
+    """Pin that ``basis="fs"`` smooths withhold p-values under ``cluster=`` while keeping SE."""
     frame, y = _book(labels=20, rows=12)
     frame["name"] = np.tile(list("abcd"), 60)
     curves = sg.interaction(sg.FactorSmooth("row", group="name", basis="fs"))
@@ -536,7 +537,7 @@ def test_a_curve_a_level_has_no_test():
 
 
 def _seen_on(few):
-    """NEON: A book whose level ``d`` is seen on ``few`` labels only."""
+    """Return ``(frame, y, mask)`` where categorical level ``"d"`` appears in ``few`` clusters."""
     frame, y = _book()
     on = (frame["label"] < few) & (np.arange(len(y)) % 3 == 0)
     return frame.assign(kind=np.where(on, "d", frame["kind"])), y, on
@@ -560,8 +561,11 @@ def test_a_level_that_one_label_settles_shows_no_error():
 
 
 def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
-    """NEON: The summary printed an error and a star for a level seen on one label, whose own
-    single degree of freedom also made the simultaneous band of the others six times too wide."""
+    """Pin that single-cluster levels omit summary SEs and do not inflate other levels' bands.
+
+    Without excluding unjudged levels, a single-cluster level made the simultaneous band six times
+    too wide.
+    """
     frame, y, _ = _seen_on(1)
     model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
     for parameter, name in enumerate(["location", "scale"]):
@@ -574,9 +578,11 @@ def test_a_level_without_an_error_has_none_in_the_summary_and_widens_no_band():
 
 @pytest.mark.parametrize("beside", [[], [sg.term("row", sg.Numeric())]], ids=["alone", "number"])
 def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing(beside):
-    """NEON: The label settles the spread's intercept, or a mix of it and the number beside it, whose
-    variance, none, came out as a rounding below zero: draws, plots and every other term's band
-    then raised."""
+    """Pin nonnegative diagonal variances and finite draws when a single-cluster base sits in scale.
+
+    Rounding-negative variances on zero-variance single-cluster directions previously broke draws
+    and term bands.
+    """
     frame, y, _ = _seen_on(1)
     kind = sg.cat("kind", base="d")
     for origin in (0.0, 1.0, 3.0, 10.0):
@@ -589,8 +595,10 @@ def test_a_base_level_seen_on_one_label_costs_the_other_terms_nothing(beside):
 
 
 def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
-    """NEON: With a slope for each level, one that a single label settles took the test's degrees of
-    freedom down to its own, and the test came out blank."""
+    """Pin that testing a factor beside per-level slopes uses df from its identified levels only.
+
+    Previously, an unjudged single-cluster level pulled the test's df down and blanked its p-value.
+    """
     frame, y, _ = _seen_on(1)
     each = sg.interaction(sg.NumericCategorical("row", "kind"))
     terms = [sg.cat("kind"), sg.term("row", sg.Numeric()), each]
@@ -602,8 +610,11 @@ def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
 
 
 def test_the_origin_of_a_slope_beside_each_level_decides_no_test():
-    """NEON: Levels are reported at the slopes' averages, and their labels counted there. One level's
-    slope rests on a single label: with the column counted from elsewhere, the level took that one."""
+    """Pin origin invariance of factor tests and intervals beside per-level numeric slopes.
+
+    Counting clusters away from the numeric training average previously tied a level to a
+    single-cluster slope.
+    """
     rng, label = np.random.default_rng(42), np.repeat(np.arange(30), 30)
     kind = np.tile(np.repeat(["a", "b", "c"], 10), 30)
     x = np.where((kind == "b") & (label > 0), 0.0, np.tile([1.0, -1.0], 450))
@@ -622,8 +633,7 @@ def test_the_origin_of_a_slope_beside_each_level_decides_no_test():
 
 
 def test_a_mean_far_surer_than_its_neighbour_keeps_its_error():
-    """NEON: Its variance is the difference of two that are 1e15 times larger, and was taken for what
-    rounding leaves of none."""
+    """Pin that a small real variance beside a 1e15-times-larger variance is not zeroed as noise."""
     label, other = np.repeat(np.arange(30), 20), np.arange(600) % 2
     rng = np.random.default_rng(42)
     y = np.where(other == 0, 10 + rng.normal(size=600), 6e7 * rng.normal(size=600))
@@ -649,7 +659,7 @@ def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
 
 
 def test_the_blank_level_takes_the_labels_behind_it():
-    """NEON: A rare level beside it lent its few labels to the blank level's own interval."""
+    """Pin that a blank-row level uses its own cluster df rather than a rare sibling level's df."""
     label = np.repeat(np.arange(30), 30)
     blank = np.arange(len(label)) % 3 == 0
     kind = np.where(blank, None, np.where(label < 2, "rare", "a"))
@@ -699,8 +709,11 @@ def test_a_parameter_without_an_intercept_reads_its_own_columns():
 
 
 def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
-    """NEON: Without an intercept the labels' shares of a mean shrink with the row. Their count then
-    came out 100 times too large at a tenth of the size, and the interval a third too narrow."""
+    """Pin scale-invariant cluster df for a no-intercept predictor across covariate magnitudes.
+
+    Unnormalised shares previously overstated the cluster count by 100x at ``x = 0.1`` and narrowed
+    the interval by a third.
+    """
     label = np.repeat(np.arange(8), 20)
     frame = pd.DataFrame({"label": label, "x": np.where(label < 4, 0.1, 1.0)})
     y, law = frame["x"] + np.random.default_rng(42).normal(size=len(label)), sg.GaussianLS()
@@ -715,8 +728,10 @@ def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
 
 
 def test_a_slope_through_the_origin_does_not_ask_which_way_its_rows_point():
-    """NEON: Turning the sign of ``x`` and ``y`` on some rows changes no fit. A mean's labels were
-    counted by how far it moves with all their responses, which cancels where ``x`` takes both signs."""
+    """Pin sign-flip invariance of cluster df for a no-intercept slope across signed ``x`` rows.
+
+    Summing signed row shares previously cancelled when ``x`` took opposite signs within clusters.
+    """
     label, rng = np.repeat(np.arange(6), 12), np.random.default_rng(42)
     y, law = 3 + rng.normal(size=6)[label], sg.GaussianLS(scale_floor=0)
     reach = []
@@ -733,8 +748,11 @@ def test_a_slope_through_the_origin_does_not_ask_which_way_its_rows_point():
 
 
 def test_levels_told_by_uneven_labels_reach_as_far_without_an_intercept():
-    """NEON: The same two level means written with and without an intercept. One label in six holds
-    half the rows; without an intercept its weight took the count down to one."""
+    """Pin matching intervals with and without an intercept under uneven cluster sizes.
+
+    Without normalising shares by their sum, one large cluster previously collapsed no-intercept df
+    to 1.
+    """
     label = np.concatenate([np.zeros(100, dtype=int), np.repeat(np.arange(1, 6), 20)])
     rng, law, found = np.random.default_rng(1), sg.GaussianLS(), []
     frame = pd.DataFrame({"label": label, "kind": rng.choice(["a", "b"], len(label))})
@@ -748,9 +766,11 @@ def test_levels_told_by_uneven_labels_reach_as_far_without_an_intercept():
 
 @pytest.mark.parametrize("term", ["re", "cat and slope"])
 def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
-    """NEON: Without an intercept the columns are not centred, and their means were taken for zero:
-    every level of a random effect then shared one count, and a level beside a slope far from its
-    origin took the slope's."""
+    """Pin per-level cluster df without an intercept beside random effects or shifted numeric terms.
+
+    Treating uncentred column means as zero previously collapsed level counts or leaked the numeric
+    column's count.
+    """
     frame, y, on = _seen_on(3)
     law, frame = sg.GaussianLS(), frame.assign(far=100.0 + frame["row"])
     terms = [sg.re("kind")] if term == "re" else [sg.cat("kind"), sg.term("far", sg.Numeric())]
@@ -773,7 +793,7 @@ def test_a_level_seen_on_few_labels_is_as_wide_without_an_intercept(term):
 
 @pytest.mark.parametrize("name", ["b", "scale", "power", "size"])
 def test_shares_may_come_in_any_order_and_under_any_name(name):
-    """NEON: A share is no spread or power for being called one, nor another kind for coming first."""
+    """Pin that ``DirichletLSS`` share names and order never trigger spread or power role logic."""
     rng = np.random.default_rng(42)
     frame = pd.DataFrame({"label": np.repeat(np.arange(20), 8), "x": rng.normal(size=160)})
     shares, found = rng.dirichlet([5, 3, 10], len(frame)), []
@@ -787,7 +807,7 @@ def test_shares_may_come_in_any_order_and_under_any_name(name):
 
 
 def test_a_robust_covariance_is_read_as_without_clusters():
-    """NEON: One the caller brings has its own sums: neither its bread nor its intervals change."""
+    """Pin that ``sandwich_covariance()`` keeps its bread and normal bands under ``cluster=``."""
     frame, y, model, _ = _fitted()
     given = dict(model.smoothing_parameters_)
     its, own = (_fit(frame, y, method="fit", given=given, cluster=c) for c in ("label", None))
@@ -814,8 +834,7 @@ def test_the_family_is_not_blamed_for_noise_the_errors_allow_for():
 
 
 def test_a_curve_that_may_be_selected_away_takes_the_clusters_noise():
-    """NEON: ``select=True`` puts a second penalty on the straight part, which has a noise factor of
-    its own; both are chosen from the clusters' noise, and a worthless curve still leaves."""
+    """Pin that ``select=True`` adjusts both penalties to cluster noise and shrinks null curves."""
     frame, y = _book()
     frame["idle"] = np.random.default_rng(3).random(LABELS)[frame["label"]]
     curves = [sg.s("day", k=6, select=True), sg.s("idle", k=6, select=True)]
@@ -871,7 +890,7 @@ def test_the_arguments_are_checked_as_superglm_checks_them(options, said):
 
 
 def _refused():
-    """NEON: (law, terms, settings, fit arguments, words of the message) a design it turns away."""
+    """Yield ``(name, family, terms, fit_kwargs, match)`` tuples refused under ``cluster=``."""
     curve = [sg.s("day", k=5)]
     rows = np.ones(LABELS * 12, dtype=bool)
     yield "no expected curvature", sg.ZIP(), {"mean": curve}, {}, "ZIP"
@@ -906,8 +925,7 @@ def test_what_clusters_cannot_do_yet_is_refused_before_a_solve(case, monkeypatch
 
 
 def test_a_class_named_cluster_is_declared_before_the_keywords():
-    """NEON: ``cluster="x"`` declared that class's term before the option came; now it could be read
-    as either, so it is refused unless the class's predictor stands first."""
+    """Pin refusal of ambiguous ``cluster="x"`` on a ``"cluster"`` class unless bound first."""
     law = sg.MultinomialLSS(("none", "cluster", "other"))
     with pytest.raises(TypeError, match="positionally"):
         sg.SuperLSS(law, cluster="x", other=[])

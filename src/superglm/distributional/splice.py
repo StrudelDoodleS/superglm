@@ -1219,10 +1219,10 @@ class Splice:
         for role, piece in zip(_PIECES, (body, tail, exceedance), strict=True):
             if getattr(piece, "_cluster", None) is not None:
                 raise ValueError(
-                    f"NEON: a splice does not support cluster= (its {role} was made with "
-                    f"cluster={piece._cluster!r}): a cluster's rows lie on both sides of the threshold "
-                    "and nothing measures what the pieces share. Fit the piece alone, or leave "
-                    "cluster= out."
+                    f"A splice does not support cluster= (its {role} was created with "
+                    f"cluster={piece._cluster!r}), because a cluster's rows span both sides of "
+                    "the threshold and cross-piece noise is not modelled. Fit the piece on its "
+                    "own as a SuperLSS, or omit cluster=."
                 )
         _refuse_layer_exceedance(method, exceedance, exceedance_offset)
         if method == "split" and not (

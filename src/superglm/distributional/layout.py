@@ -172,7 +172,7 @@ class StackedLayout:
         return tilt
 
     def tilt_slopes(self, coefficients: NDArray) -> NDArray[np.float64]:
-        """NEON: Return the slopes of ``tilt`` along the ``held`` columns, 0 where it has none."""
+        """Return the gradient of ``tilt`` on the ``held`` columns, or zeros when no tilt is set."""
         if self.held_slopes is None:
             return np.zeros(len(self.held))
         slopes = np.nan_to_num(self.held_slopes)
@@ -426,8 +426,11 @@ def with_held(
 
 
 def labelled(family: Any) -> bool:
-    """NEON: Return whether the parameters are classes or shares of a response: all of one kind, under
-    names of the user's, so that neither a parameter's place nor its role says what it does."""
+    """Return whether ``family`` models user-named classes or shares rather than typed roles.
+
+    Such families have no scalar ``response_support``, so neither parameter position nor role
+    identifies a location, spread or power parameter.
+    """
     return getattr(family, "response_support", None) is None
 
 

@@ -386,7 +386,7 @@ def slopes_left(
 
 
 def left_by(layout: StackedLayout, smoothing: Any) -> StackedLayout:
-    """NEON: Return ``layout`` with what the finished search ``smoothing`` left at its held columns."""
+    """Return ``layout`` updated with the held-column state produced by ``smoothing``."""
     if not layout.held:
         return layout
     return replace(

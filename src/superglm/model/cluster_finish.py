@@ -1,13 +1,14 @@
-"""NEON: What a finished ``cluster=`` fit keeps: its measured noise, and a ``SharedNoise`` a predictor.
+"""Shared-noise measurement and per-predictor publication for finished ``cluster=`` fits.
 
-``Finished.measured`` measures shared noise and leaves each cluster out, once over every coefficient
-of the fit's ``Mode``; ``shared_noise_of`` reads off what the readers of one link ``Predictor`` ask.
-A ``SuperGLM`` has one predictor, a model with several has one ``SharedNoise`` for each and
-``Finished.covariances`` between them.
+``Finished.measured`` measures cluster noise and the leave-one-cluster-out covariance once over
+every coefficient of a fitted ``Mode``. ``shared_noise_of`` extracts one ``SharedNoise`` per link
+``Predictor``. Single-predictor ``SuperGLM`` models call it once, while multi-predictor
+``SuperLSS`` models call it per parameter alongside the joint ``Finished.covariances``.
 
-Not here: where a ``SuperGLM`` calls this (``model.cluster_ops``), the search
-(``model.cluster_search``), the object readers ask (``model.shared_noise``), and the sums and
-formulas (``reml.cluster_noise``, ``reml.cluster_inside``, ``reml.cluster_allowance``).
+Not here: ``SuperGLM`` entry points and pre-fit checks (``model.cluster_ops``), the smoothing
+search (``model.cluster_search``), the persisted reader object (``model.shared_noise``), and the
+underlying cluster sums and allowances (``reml.cluster_noise``, ``reml.cluster_inside``,
+``reml.cluster_allowance``).
 """
 
 from __future__ import annotations
@@ -43,17 +44,17 @@ from superglm.types import GroupSlice
 
 @dataclass(frozen=True)
 class Predictor:
-    """NEON: one link predictor's terms on the model's rows, for its ``SharedNoise``.
+    """One linear predictor's layout, terms and curvature on the model's rows for ``SharedNoise``.
 
-    ``intercept`` and ``slopes`` are its columns in the ``Mode``, over ``(intercept, slopes)``; 0 for
-    a predictor without an intercept beside others. ``groups``, ``specs`` and ``interactions`` are
-    its own, their columns counted from its first slope. The public intercept is the mode's, once
-    uncentred, plus ``shift @ slopes``: ``StackedRows`` centres by its own ``middle``, so there
-    ``shift`` is the public shift less that. ``curvature`` is the predictor's on each row,
-    ``weight`` what ``shares`` takes, and ``marks`` names the groups whose columns indicate levels
-    (``marks_levels``); on squeezed rows (``SuperGLM.update``), it also includes single columns with
-    at most two real values. ``constant`` says whether it has an intercept; without one its columns
-    are not centred, and ``average`` holds their means on the rows.
+    ``intercept`` and ``slopes`` locate this predictor's columns in ``Mode`` over
+    ``(intercept, slopes)``, with ``intercept`` set to ``0`` when the predictor has no intercept
+    beside other predictors. ``groups``, ``specs`` and ``interactions`` describe this predictor
+    alone, indexed from its first slope. After uncentring, the public intercept equals the mode's
+    intercept plus ``shift @ slopes`` (for ``StackedRows``, ``shift`` is the public intercept shift
+    minus ``middles[k]``). ``curvature`` gives the predictor's per-row curvature, ``weight`` is
+    passed to ``cluster_noise.shares``, and ``marks`` names groups representing levels (plus
+    single two-valued columns on compressed update rows). When ``constant`` is ``False``, columns
+    are uncentred and ``average`` holds their weighted row means.
     """
 
     intercept: int
@@ -71,7 +72,7 @@ class Predictor:
 
     @property
     def at(self) -> slice | NDArray[np.intp]:
-        """NEON: its columns ``(intercept, slopes)`` in the mode."""
+        """Return this predictor's ``(intercept, slopes)`` column indices in ``Mode``."""
         if self.slopes.start == self.intercept + 1:
             return slice(self.intercept, self.slopes.stop)
         return np.append(self.intercept, np.arange(self.slopes.start, self.slopes.stop))
@@ -99,13 +100,13 @@ class Predictor:
 class Finished:
     """Published fit at smoothing parameters ``weights``, with measured cluster noise and jackknife.
 
-    NEON: over every coefficient of the mode, of one or several link predictors. ``clusters``
-    labels the mode's rows, ``used`` indexes the model's rows with a label, in label order.
-    ``inside`` flags columns of levels lying within one cluster, ``unseen`` those of curves without
-    variation, and ``bends`` the curves whose penalised part carries data information beside the
-    other columns (``bends_told``). ``noise`` covers ``curves``, then the unpenalised ``plain``
-    columns; a factor level with per-level numeric slopes is measured at the numeric training
-    average where it is reported. ``searched`` says that the fit estimated smoothing parameters.
+    Spans every coefficient of ``mode`` across one or more predictors. ``clusters`` labels the rows
+    of ``mode`` and ``used`` indexes positive-weight model rows in label order. ``inside`` flags
+    columns of single-cluster levels, ``unseen`` flags curves with no data variation, and ``bends``
+    flags curves whose penalised part carries data information (``bends_told``). ``noise`` covers
+    ``curves`` followed by unpenalised ``plain`` columns (with factor levels beside per-level
+    numeric slopes evaluated at the numeric training average). ``searched`` indicates that
+    smoothing parameters were estimated.
     """
 
     rows: Refits
@@ -130,7 +131,8 @@ class Finished:
 
         Curves whose penalised part carries no data information are measured across their column
         block (``_unbent``) rather than their penalty directions, avoiding rounding noise.
-        NEON: ``clusters`` labels the model's rows, however many rows ``mode`` holds for each.
+        ``clusters`` labels the model's observations and is repeated automatically when ``mode``
+        holds multiple pseudo-rows per observation.
         """
         inside, used = rows.inside(clusters), clusters.order
         clusters = clusters.repeated(mode.design.n // len(clusters.codes))
@@ -154,26 +156,26 @@ class Finished:
 
     @property
     def curve_noise(self) -> Noise:
-        """NEON: the noise of ``curves`` alone, as the search asks for it."""
+        """Return the ``Noise`` slice for ``curves`` alone, as expected by ``cluster_search``."""
         noise, count = self.noise, len(self.curves)
         return Noise(noise.factor[:count], noise.clusters[:count], noise.absorbed[:count])
 
     @cached_property
     def chosen(self) -> NDArray[np.bool_]:
-        """NEON: Flag curves whose smoothing parameter the search chose from the clusters' noise."""
+        """Flag curves whose smoothing parameters were selected using cluster noise."""
         estimated = [c.estimated and not np.all(self.unseen[c.at]) for c in self.curves]
         return np.array(estimated, dtype=bool) & self.searched & self.bends
 
     @cached_property
     def priors(self) -> NDArray:
-        """NEON: the noise factor each ``chosen`` smoothing parameter was chosen with, 1 elsewhere."""
+        """Return the noise factor used for each ``chosen`` smoothing parameter, else ``1``."""
         return np.where(
             self.chosen, whole_factors(self.mode, self.curves, self.weights, self.noise), 1.0
         )
 
     @cached_property
     def covariances(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """NEON: ``_covariances``, over the coefficients of every predictor at once."""
+        """Return joint ``(tests, errors)`` covariances across all predictors' coefficients."""
         return _covariances(self)
 
 
@@ -211,7 +213,7 @@ def _slopes_beside(its: Predictor) -> dict[int, dict[int, float]]:
 def shared_noise_of(
     fit: Finished, its: Predictor, column: Hashable, horizon: int | None, steps: int
 ) -> SharedNoise:
-    """NEON: Compute what the readers of one link predictor ask, from the measured fit."""
+    """Build the persisted ``SharedNoise`` for predictor ``its`` from the measured ``fit``."""
     mode, noise, at = fit.mode, fit.noise, its.at
     tests, errors = (each[at][:, at] for each in fit.covariances)
     centre = mode.middle[its.slopes.start - 1 : its.slopes.stop - 1] - its.shift
@@ -300,7 +302,7 @@ def _independent(null: NDArray[np.float64]) -> NDArray[np.float64]:
 def _mixed_terms(fit: Finished, dispersions: NDArray) -> list[MixedTerm]:
     """Return ``MixedTerm`` entries for terms mixing single-cluster and multi-cluster levels.
 
-    NEON: for one link predictor, whose rows are the mode's.
+    Applies to single-predictor fits whose mode rows correspond one-to-one with model rows.
     """
     found: list[MixedTerm] = []
     own: dict[int, list[int]] = {}

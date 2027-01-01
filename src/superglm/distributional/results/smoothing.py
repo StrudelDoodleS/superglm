@@ -336,10 +336,10 @@ class DistributionalEFSResult:
 
     @property
     def matched_certified(self) -> bool:
-        """NEON: Whether the search ended on its own strict check and no term on an exact face.
+        """Return whether the search met its strict stopping check with no exact-face term.
 
-        Under ``cluster=`` the search goes on from REML's answer and settles by its own step, so what
-        REML's rounds showed says nothing about it.
+        Under ``cluster=``, a settled shared-noise search is certified when both the search and its
+        terminal coefficient fit converged, because REML residuals no longer govern that stop.
         """
         if self.convergence_reason == "shared_noise_settled":
             return self.converged and self.coefficient_converged

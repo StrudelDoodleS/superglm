@@ -1,8 +1,8 @@
-"""NEON: A fitted ``SuperLSS`` as the ``cluster=`` search asks for it, and plain dense label sums.
+"""Test reference helpers for multi-predictor ``cluster=`` measurement and smoothing search.
 
-``StackedFit`` is a ``cluster_search.Refits`` for models with several link predictors; ``Stacked``
-forms every label's score and curvature sums from the ``K`` by ``K`` row curvatures directly,
-without the row factor, on columns that are not centred.
+``StackedFit`` wraps a fitted ``SuperLSS`` as a ``cluster_search.Refits`` provider, while
+``Stacked`` builds dense per-cluster score and curvature sums directly from uncentred design rows
+and ``K x K`` row curvatures without pseudo-row factorisation.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tests._cluster_reference import Dense
 
 
 class StackedFit:
-    """NEON: the rows, penalties and refits of a fitted ``SuperLSS``; a fit is its coefficients."""
+    """``cluster_search.Refits`` adapter around a fitted ``SuperLSS``, keyed by coefficients."""
 
     def __init__(self, model):
         inner = model._model
@@ -91,7 +91,7 @@ class StackedFit:
         return beta, self.mode(beta, lambdas)
 
     def published(self, near, clusters):
-        """NEON: nothing: ``fit`` closes every fit."""
+        """Return ``None`` because ``fit`` already runs a fully closed solve."""
 
     def unseen(self, mode):
         return np.zeros(1 + self.layout.n_coefficients, dtype=bool)
@@ -103,7 +103,7 @@ class StackedFit:
 
 
 class Stacked(Dense):
-    """NEON: ``Dense`` for ``K`` predictors, over the layout's own coefficients."""
+    """Dense multi-predictor cluster reference over uncentred stacked layout coefficients."""
 
     def __init__(self, fit: StackedFit, beta, lambdas, label, horizon=1):
         layout = fit.layout

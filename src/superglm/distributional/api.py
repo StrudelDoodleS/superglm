@@ -490,15 +490,18 @@ class SuperLSS:
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,
         non-censored) observations.
-    cluster : str or other column label, optional
-        NEON: Column of ``X`` naming the group of rows that share noise, such as a date, read when
-        fitting and never by ``predict``. ``fit_reml`` then chooses each curve's smoothing from the
-        noise the groups show, in every parameter, and standard errors, bands and tests rest on the
-        number of groups, not of rows.
+    cluster : hashable, optional
+        Name of the column in ``X`` identifying clusters of rows that share
+        noise, such as a date or site, read only at fit time (never by
+        ``predict``). With ``cluster`` set, ``fit_reml`` adjusts smoothing in
+        every parameter to match the cluster-level noise, and standard errors,
+        confidence bands, tests and joint intervals rest on the number of
+        clusters rather than rows. ``fit`` adjusts inference only.
     horizon : int, optional
-        NEON: How many consecutive labels of ``cluster`` one response covers, such as 21 for a return
-        over the next 21 dates. For a spread it has to be as long as a rough spell lasts. Requires
-        ``cluster``.
+        Number of consecutive distinct sorted labels of ``cluster`` covered by
+        each response, such as ``21`` for a 21-day return. For a spread
+        parameter, set ``horizon`` to cover the duration of volatility spells
+        as well as response overlap. Requires ``cluster``.
 
     Notes
     -----
@@ -551,7 +554,7 @@ class SuperLSS:
     _given_lambdas: Mapping[str, float] | None = None
     # The last fit's alternate (``compare_free_levels``); a model saved before it has none.
     _free_levels_model: SuperLSS | None = None
-    # NEON: the class defaults read a model saved before ``cluster=``.
+    # Class defaults so pickled models without cluster attributes unpickle cleanly.
     _cluster: Hashable | None = None
     _horizon: int | None = None
 
@@ -1375,7 +1378,8 @@ class SuperLSS:
     def covariance_(self) -> NDArray[np.float64]:
         """Joint Bayesian coefficient covariance matrix of the fitted model.
 
-        NEON: under ``cluster=`` the one its errors rest on, which allows for the shared noise.
+        Under ``cluster=``, returns the joint leave-one-cluster-out covariance (including the
+        smoothing-estimation allowance) used by standard errors, bands and draws.
         """
         return self._require_fitted().covariance
 

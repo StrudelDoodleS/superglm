@@ -799,7 +799,7 @@ def lss_nonconvergence_reason(
         )
     if smoothing_reason == "shared_noise_unsettled":
         return (
-            "NEON: the noise measured from the clusters (cluster=) was still changing the "
+            "the noise measured from the clusters (cluster=) was still changing the "
             "smoothing parameters when the search ended"
         )
     return f"smoothing selection stopped with reason {smoothing_reason!r}"
@@ -847,8 +847,8 @@ def lss_nonconvergence_message(fitted: Any) -> str | None:
         )
     if not coefficient and smoothing_reason == "shared_noise_unsettled":
         return (
-            f"SuperLSS fit did not converge: {why}. NEON: the model is returned with the last "
-            f"smoothing it reached. {UNSETTLED_NOISE_ADVICE} (reason {smoothing_reason!r})"
+            f"SuperLSS fit did not converge: {why}. The model is returned at the last smoothing "
+            f"it reached. {UNSETTLED_NOISE_ADVICE} (reason {smoothing_reason!r})"
         )
     reason = coefficient_reason if coefficient else smoothing_reason
     budget = (

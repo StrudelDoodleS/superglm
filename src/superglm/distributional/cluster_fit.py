@@ -1,19 +1,20 @@
-"""NEON: ``cluster=`` and ``horizon=`` in ``SuperLSS``: checks, refits and what a fit publishes.
+"""Pre-fit checks, smoothing search and post-fit publication for ``cluster=`` in ``SuperLSS``.
 
-``refuse_unsupported`` turns a design away before any solve. ``search_shared_noise`` moves the smoothing REML
-chose to the one the clusters' noise implies and closes the fit there; ``publish_shared_noise`` measures the
-finished fit once and returns its ``JointNoise``.
+``refuse_unsupported`` rejects unsupported designs before any solve. ``search_shared_noise``
+adjusts REML smoothing parameters to match cluster-level noise and closes the fit there.
+``publish_shared_noise`` measures the finished fit once and returns its ``JointNoise``.
 
-Not here: the search's steps (``model.cluster_search``), the measurement (``model.cluster_finish``),
-the rows both read (``reml.stacked_rows``) and the curvature a row brings
-(``distributional.solver.derivatives``).
+Not here: the shared search algorithm (``model.cluster_search``), joint measurement and
+per-predictor extraction (``model.cluster_finish``), stacked pseudo-rows (``reml.stacked_rows``),
+and per-row curvature selection (``distributional.solver.derivatives``).
 
-Method: ``LssRows`` fits at given smoothing for the search. The unpenalised columns of a spread, size
-or tail parameter sit on the LAML criterion, not on the likelihood (``distributional.smoothing.held``).
-During the search they carry the slope and bend that the last closed fit left them
-(``StackedLayout.held_slopes``), REML's at first, so one warm solve is a refit. Those are right at the
-smoothing they were taken at only, so the search ends at a fit closed as ``fit_reml`` closes, at its
-own smoothing, and goes on from there where that one is not settled.
+Method: ``LssRows`` supplies fixed-smoothing refits for ``settle``. Unpenalised columns of spread,
+size, precision, shape, tail or power parameters sit on the LAML criterion rather than the bare
+likelihood (``distributional.smoothing.held``). During intermediate search steps they retain the
+LAML tilt (``StackedLayout.held_slopes`` and ``held_bend``) from the last closed fit, starting
+from REML's fit, so each trial refit is one warm score-only solve. Because that tilt holds only at
+the smoothing where it was evaluated, settlement is verified at a fully closed ``fit_reml`` solve
+before stopping, continuing if the closed fit still requests a step.
 """
 
 from __future__ import annotations
@@ -87,9 +88,9 @@ def refuse_unsupported(
     templates: Sequence[Predictor],
     clusters: Clusters,
 ) -> None:
-    """NEON: Raise ``ValueError`` before any solve where ``cluster=`` does not support the design.
+    """Raise ``ValueError`` before any solve if ``cluster=`` does not support this design.
 
-    ``templates`` are the parameters as declared: a compiled term has lost a rule for after the fit.
+    Inspects declared ``templates`` alongside compiled terms so post-fit shape rules are caught.
     """
     require_cluster_curvature(family, plan)
     for parameter, state, its, declared in zip(
@@ -98,8 +99,8 @@ def refuse_unsupported(
         specs: dict[Hashable, Any] = {**its.compiled.interaction_specs, **declared.features}
         if parameter.role == "power" and state.design.p and not labelled(family):
             raise ValueError(
-                f"NEON: cluster= supports a constant {state.name!r} only; drop its terms, or fit "
-                "without cluster=."
+                f"cluster= supports only a constant {state.name!r} parameter. Drop its terms or "
+                "fit without cluster=."
             )
         refuse_rules([f"{state.name}:{name}" for name in ruled_terms(state.groups, specs)])
         merge = "drop the term, or merge such levels"
@@ -108,10 +109,10 @@ def refuse_unsupported(
         if thin:
             span = "one cluster" if clusters.run == 1 else f"one run of {clusters.run} labels"
             raise ValueError(
-                f"NEON: cluster= does not yet support a level of "
-                f"{', '.join(f"'{state.name}:{name}'" for name in thin)} that lies within {span}: "
-                "leaving the cluster out leaves nothing of the level. Drop the term, or merge such "
-                "levels."
+                "cluster= does not yet support levels of "
+                f"{', '.join(f"'{state.name}:{name}'" for name in thin)} confined to {span}, "
+                "because leaving the cluster out removes the level entirely. Drop the term or "
+                "merge those levels."
             )
     refuse_too_wide(1 + layout.n_coefficients)
 
@@ -121,9 +122,12 @@ def refuse_unsupported(
 
 @dataclass(frozen=True)
 class LssFit:
-    """NEON: the coefficient fit ``solved`` at ``lambdas``; ``layout`` carries what the last closed
-    fit left at its held columns. ``ended`` is there where this fit is a closed one, and
-    ``finished`` where its noise was measured too."""
+    """Fixed-smoothing coefficient fit carried through ``search_shared_noise``.
+
+    ``layout`` carries the held-column LAML tilt from the most recent closed fit. ``ended`` holds
+    the full ``DistributionalEFSResult`` when this fit is closed, and ``finished`` caches its
+    measured ``Finished`` state once evaluated.
+    """
 
     solved: DenseSolverResult
     layout: StackedLayout
@@ -138,10 +142,10 @@ class LssFit:
 
 @dataclass(frozen=True)
 class LssRows:
-    """NEON: a ``SuperLSS``'s rows and refits, as the search asks for them (``Refits``).
+    """``cluster_search.Refits`` implementation providing ``SuperLSS`` refits and ``Mode`` views.
 
-    ``layout`` is the one REML searched, with the policies of its smoothing parameters, and
-    ``compiled`` its parameters' terms.
+    ``layout`` carries the REML smoothing policies, and ``compiled`` holds the compiled terms for
+    each parameter.
     """
 
     family: DistributionalFamily
@@ -155,7 +159,7 @@ class LssRows:
 
     @cached_property
     def design(self) -> Any:
-        """NEON: the matrix of every term, in the order the penalties count them."""
+        """Return a namespace exposing all term ``group_matrices`` in global penalty order."""
         matrices = [m for state in self.layout.predictors for m in state.design.group_matrices]
         return SimpleNamespace(group_matrices=tuple(matrices))
 
@@ -165,7 +169,7 @@ class LssRows:
 
     @cached_property
     def _whole(self) -> FamilyLikelihoodPlan:
-        """NEON: the likelihood of all rows at once; a binned fit's own is read in chunks only."""
+        """Full-dataset likelihood plan (``self.plan`` may be chunk-prepared when chunked)."""
         return self.family.bind_likelihood(self.y, self.plan.weights, plan_observation(self.plan))
 
     @cached_property
@@ -177,10 +181,10 @@ class LssRows:
         return penalty_sizes(self.design, self.penalties)
 
     def fit(self, lambdas: Mapping[str, float], near: LssFit) -> tuple[LssFit, Mode]:
-        """NEON: Return the penalised fit at ``lambdas``, from ``near``, and its ``Mode``.
+        """Return the penalised fit at ``lambdas`` warm-started from ``near``, and its ``Mode``.
 
-        Asked for ``near``'s own smoothing it solves nothing. The score decides when a solve stops;
-        one that fails is closed instead (``closed``).
+        Returns ``near`` unchanged when ``lambdas`` matches ``near.lambdas``. Uses a score-only
+        solve with held-column tilts from ``near.layout``, falling back to ``closed`` on failure.
         """
         found = near
         if dict(lambdas) != dict(near.lambdas):
@@ -206,8 +210,7 @@ class LssRows:
         return found, self.mode(found)
 
     def published(self, near: LssFit, clusters: Clusters) -> tuple[LssFit, Mode, Noise] | None:
-        """NEON: Return ``near`` closed (``closed``), its ``Mode`` and the noise of its curves, or
-        ``None`` where it is closed already."""
+        """Close ``near`` and return ``(fit, Mode, Noise)``, or ``None`` if already closed."""
         if near.ended is not None:
             return None
         found = self.closed(near.lambdas, near)
@@ -215,8 +218,10 @@ class LssRows:
         return replace(found, finished=whole), whole.mode, whole.curve_noise
 
     def closed(self, lambdas: Mapping[str, float], near: LssFit) -> LssFit:
-        """NEON: Return the fit at ``lambdas`` as ``fit_reml`` ends one, its held columns on the LAML
-        criterion; ``NoFitError`` where that finds none."""
+        """Return a fully closed fit at fixed ``lambdas`` with held columns solved on LAML.
+
+        Raises ``NoFitError`` if the outer solve fails or does not converge.
+        """
         fixed = [
             replace(part, lambda_policy=LambdaPolicy.fixed(lambdas[part.name]))
             for part in self.layout.penalties
@@ -240,13 +245,13 @@ class LssRows:
         return LssFit.of(self.layout, ended)
 
     def finished(self, near: LssFit, clusters: Clusters, searched: bool) -> Finished:
-        """NEON: Return what ``near`` publishes: every curve's and column's noise, and the errors."""
+        """Measure cluster noise and jackknife covariance across all parameters at ``near``."""
         mode = self.mode(near)
         its = list(self.predictors(_stacked(mode)))
         return Finished.measured(self, mode, clusters, its, near.lambdas, searched)
 
     def predictors(self, design: StackedRows) -> Iterator[LinkRows]:
-        """NEON: Yield the ``cluster_finish.Predictor`` of each parameter; the layout's intercepts are the public ones."""
+        """Yield one ``cluster_finish.Predictor`` per parameter, aligned to public intercepts."""
         for k, (state, its) in enumerate(zip(self.layout.predictors, self.compiled, strict=True)):
             at, own = state.coefficient_slice, state.intercept_index is not None
             specs, crossed = its.compiled.specs, its.compiled.interaction_specs
@@ -266,7 +271,7 @@ class LssRows:
             )
 
     def mode(self, near: LssFit) -> Mode:
-        """NEON: Return the ``Mode`` of every parameter at ``near``."""
+        """Build the joint ``Mode`` across all parameters at ``near``."""
         fit, penalty = near.solved, self.layout.penalty_matrix(near.lambdas)
         assert fit.eta is not None and fit.theta is not None
         links = [state.link for state in self.layout.predictors]
@@ -281,7 +286,7 @@ class LssRows:
         return stacked_mode(self.layout, *sums, beta, penalty, factors, tilt)
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
-        """NEON: ``unseen_columns``, each parameter against the curvature its own rows bring."""
+        """Flag columns of curves without variation, scaled by each parameter's mean curvature."""
         unit, stacked = np.ones(len(mode.spread)), _stacked(mode)
         for k, state in enumerate(self.layout.predictors):
             at, total = state.coefficient_slice, float(np.sum(stacked.own_curvature(k)))
@@ -289,17 +294,16 @@ class LssRows:
         return unseen_columns(mode.spread, self._sizes, unit)
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
-        """NEON: no level lies within one cluster: ``refuse_unsupported`` saw to it."""
+        """Return an all-false mask because ``refuse_unsupported`` rejects single-cluster levels."""
         return np.zeros(1 + self.layout.n_coefficients, dtype=np.bool_)
 
     def reml_dispersion(self, start: Start, mode: Mode) -> float:
-        """NEON: 1: the likelihood is complete."""
+        """Return ``1.0`` (``mode.phi``) because the distributional likelihood is complete."""
         return mode.phi
 
 
 def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return where ``penalty`` moves the coefficients of ``fit`` to by the curvature ``fit``
-    ended with: the first Newton step of a solve there, which needs no row."""
+    """Return ``fit``'s coefficients one Newton step towards ``penalty``, without rereading rows."""
     pull = penalty - fit.penalty
     step = _inverse(fit.terminal_penalized_curvature + pull) @ (pull @ fit.coefficients)
     return fit.coefficients - step
@@ -325,11 +329,12 @@ def search_shared_noise(
     config: DenseSolverConfig,
     chunk_size: ChunkSize | None,
 ) -> tuple[DistributionalEFSResult, Searched]:
-    """NEON: Return ``best``, REML's answer, moved to the clusters' smoothing, and how it got there.
+    """Adjust REML result ``best`` to cluster-implied smoothing and return ``(result, Searched)``.
 
-    ``layout`` is the one REML searched. Curves of a size, tail or power parameter are never smoothed
-    less than REML smoothed them (``Start.limited``). Where the last fit cannot be closed REML's
-    answer stands, not settled.
+    Curves on non-first parameters whose role lies in ``_LIMITED_ROLES`` (size, precision, shape,
+    tail or power, excluding any parameter named ``scale`` and multi-class/composition families)
+    are bounded below by their REML smoothing (``Start.limited``). If the terminal fit cannot be
+    closed, returns ``best`` marked unconverged with ``settled=False``.
     """
     if not best.terminal_fit.converged:
         return best, Searched(0, False)
@@ -362,8 +367,10 @@ def search_shared_noise(
 
 @dataclass(frozen=True)
 class Searched:
-    """NEON: how a search went: the refits taken, whether it settled (``None`` where there was
-    nothing to search), and the fit it ended on."""
+    """Summary of ``search_shared_noise``: refit count, settlement status and closed ``LssFit``.
+
+    ``settled`` is ``None`` when no smoothing parameter is estimated.
+    """
 
     steps: int = 0
     settled: bool | None = None
@@ -371,7 +378,7 @@ class Searched:
 
 
 def _ended(best: DistributionalEFSResult, settled: bool) -> str:
-    """NEON: why the smoothing stopped where it did: REML's own reason where that did not converge."""
+    """Return the smoothing convergence reason, keeping REML's reason if REML did not converge."""
     if not best.converged:
         return best.convergence_reason
     return "shared_noise_settled" if settled else "shared_noise_unsettled"
@@ -380,10 +387,10 @@ def _ended(best: DistributionalEFSResult, settled: bool) -> str:
 def _adopted(
     best: DistributionalEFSResult, closed: DistributionalEFSResult, settled: bool
 ) -> DistributionalEFSResult:
-    """NEON: Return ``best`` with the fit ``closed`` at the smoothing the search ended on.
+    """Replace ``best``'s terminal fit and smoothing with ``closed`` after cluster search.
 
-    What REML's own derivatives said of its answer (slopes, Hessian, bounds) is dropped: it does not
-    describe this one.
+    Clears REML-specific derivative, Hessian and bound certificates that do not describe the
+    cluster-adjusted smoothing point.
     """
     before = () if closed is best else best.coefficient_fits
     return replace(
@@ -430,11 +437,10 @@ def publish_shared_noise(
     horizon: int | None,
     searched: Searched,
 ) -> JointNoise:
-    """NEON: Return what the readers of the finished ``fit`` ask, measured there once.
+    """Build the persisted ``JointNoise`` for ``fit``, reusing ``searched`` when already measured.
 
-    ``searched`` is as ``search_shared_noise`` returns it: the search may have measured this very
-    fit. Where there was none, the caller gave the smoothing and no allowance is made for having
-    estimated it.
+    When ``searched.settled`` is ``None`` (fixed smoothing), no smoothing-estimation allowance is
+    added to ``JointNoise.errors``.
     """
     rows = LssRows(family, layout, compiled, y, plan, fit.config, None)
     last, settled = searched.last, searched.settled
@@ -471,9 +477,11 @@ def publish_shared_noise(
 
 
 def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64]:
-    """NEON: Return the map from the mode's coefficients, whose intercepts are at each parameter's
-    column means, to the layout's; directions without an estimate stay put, as in the fit's own
-    covariance (``StackedLayout.informed``)."""
+    """Map centred-intercept mode coefficients to public layout coordinates.
+
+    Projects out unestimated directions recorded in ``layout.informed`` to match the model's
+    published covariance.
+    """
     turn = np.array(design.turn)
     if layout.informed is not None:
         at, holds, _ = layout.informed
@@ -484,12 +492,11 @@ def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64
 def _turned(
     covariance: NDArray[np.float64], turn: NDArray[np.float64], silent: NDArray[np.bool_]
 ) -> NDArray[np.float64]:
-    """NEON: Return ``turn @ covariance @ turn.T``, never negative along any direction.
+    """Return positive semidefinite ``turn @ covariance @ turn.T`` via a square-root factor.
 
-    Turned as a root of ``covariance``: a direction that one cluster settles has no variance, and the
-    product itself leaves a trace of rounding there, as often below zero as above, which no draw
-    survives. Where such a direction is a coefficient (``silent``: an intercept at a base level seen
-    in that cluster only), its variance is exactly 0.
+    Transforming via an equilibrated symmetric square root keeps zero-variance directions (such as
+    single-cluster directions) nonnegative instead of leaving negative rounding noise. Rows flagged
+    in ``silent`` whose norm sits at rounding scale are zeroed exactly.
     """
     size = np.sqrt(np.maximum(np.diag(covariance), 0.0))
     unit = np.where(size > 0.0, size, 1.0)
