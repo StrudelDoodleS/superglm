@@ -23,6 +23,9 @@ one), so the entry of a repeat that is removed fails the file until it is delete
 Every other repeat, such as a penalty decomposed again or a rank decision on a Gram matrix, takes an
 input that is itself the outcome of an iteration, so whether it appears can change with the kernel.
 Those are reported in the warnings summary of the run and fail nothing.
+
+One working-model step of a binned fit is counted by itself: the triangle of its penalised Hessian
+is inverted once, on a fit whose rank decision forms ``L^-1`` whatever the rounding.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import pytest
 from superglm import Categorical, GaussianLS, PSpline, SuperGLM, SuperLSS, cat, s
 from superglm.diagnostics.work_ledger import PASS, TARGETS, work_ledger
 from superglm.features.constraint import Constraint
+from superglm.solvers.irls_direct import _fit, fit_irls_direct
 
 PENALTY = (
     "the penalty matrices are fixed for the fit, yet each smoothing-parameter evaluation "
@@ -330,3 +334,88 @@ def test_a_binned_superlss_fit_evaluates_the_whole_likelihood_at_most_every_othe
     solves = ledger.count("_fit_dense_fixed_lambda_core")
     assert solves > 0
     assert evaluations <= 0.5 * solves
+
+
+def _two_wide_curves():
+    """A binned Gaussian fit whose rank decision always forms the factor's inverse.
+
+    Its comparison-matrix bound sits well below the full-rank eigenvalue floor on every kernel.
+    """
+    frame, _, gaussian = _frame()
+    features = {"x": PSpline(n_knots=30), "z": PSpline(n_knots=30)}
+    model = SuperGLM("gaussian", features=features, discrete=True, direct_solve="gram")
+    return model.fit(frame, gaussian)
+
+
+def test_one_smoothing_step_inverts_its_hessians_triangle_once():
+    """One ``L^-1`` serves the rank decision and the inverse of the Hessian.
+
+    Matches the working-model direct-IRLS step ``reml.discrete`` takes at each outer iteration.
+    """
+    model = _two_wide_curves()
+    design, response = model._dm, _frame()[2]
+    with work_ledger() as ledger:
+        fit_irls_direct(
+            X=design,
+            y=response,
+            weights=np.ones(design.n),
+            family=model._distribution,
+            link=model._link,
+            groups=model._groups,
+            lambda2=0.1,
+            max_iter=1,
+            direct_solve="gram",
+            compute_rank_info=False,
+            _return_working_system=True,
+            _compute_fit_statistics=False,
+            weight_semantics="prior",
+        )
+    assert ledger.errors == []
+    calls = {
+        name: sum(row.count for row in ledger.rows() if row.operation.endswith(name))
+        for name in ("dpotri", "dtrtri")
+    }
+
+    assert calls["dtrtri"] == 1, calls  # the rank decision formed the inverse
+    assert calls["dpotri"] == 0, calls  # and nothing formed it again
+
+
+def test_a_step_frees_the_inverse_the_step_before_it_kept(monkeypatch):
+    """A multi-step fit holds at most one ``L^-1`` at a time.
+
+    An IRLS step solves with ``L`` rather than ``pseudo_inverse()``, so each new system must
+    clear the earlier step's ``factor_inverse`` before forming its own.
+    """
+    real = _fit.decompose_gram_if_authoritative
+    decisions, formed = [], []
+
+    def recorded(*args, **kwargs):
+        assert not any(earlier.factor_inverse for earlier in decisions)
+        decisions.append(real(*args, **kwargs))
+        formed.append(bool(decisions[-1].factor_inverse))
+        return decisions[-1]
+
+    frame, poisson, _ = _frame()
+    features = {"x": PSpline(n_knots=30), "z": PSpline(n_knots=30)}
+    monkeypatch.setattr(_fit, "decompose_gram_if_authoritative", recorded)
+    SuperGLM("poisson", features=features, discrete=True, direct_solve="gram").fit(frame, poisson)
+
+    assert sum(formed) > 1
+
+
+@pytest.mark.pins_behaviour
+def test_a_published_rank_record_holds_no_inverse_of_its_factor():
+    """Pins that the published augmented rank record holds no ``L^-1``: one ``p x p`` factor stays.
+
+    Mutation check: if ``pseudo_inverse`` reads ``factor_inverse`` in place, a second array stays.
+    """
+    model = _two_wide_curves()
+    record, p = vars(model.result.rank_info.augmented), model._dm.p
+    held = [
+        name
+        for name, value in record.items()
+        for part in (value if isinstance(value, list | tuple) else [value])
+        if np.shape(part) == (p, p)
+    ]
+
+    assert held == ["cholesky_factor"]

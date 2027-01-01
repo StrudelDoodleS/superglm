@@ -444,7 +444,8 @@ def _authoritative_gram_rank(
     or neither route certifies (a negative eigenvalue with non-negative working
     weights defers rather than raising). Owner and lifetime: this solve
     (``memo`` is a one-entry list), caching only read-only arrays that own
-    their data so the step and finaliser share one verdict.
+    their data so the step and finaliser share one verdict, and clearing any
+    earlier entry's ``factor_inverse`` before decomposing another matrix.
     """
     if null_column_error(dm, system, W) is not None:
         return None
@@ -452,9 +453,13 @@ def _authoritative_gram_rank(
     held = memo[0]
     if held is not None and held[0] is matrix:
         return held[1]
+    if held is not None and held[1] is not None and held[1].factor_inverse:
+        held[1].factor_inverse.clear()  # no reader is left for an earlier system's inverse
     spectrum: dict = {}
     try:
-        decomposition = decompose_gram_if_authoritative(matrix, spectrum=spectrum, rows=dm.n)
+        decomposition = decompose_gram_if_authoritative(
+            matrix, spectrum=spectrum, rows=dm.n, keep_inverse=True
+        )
     except _IndefiniteGramError:
         if np.any(W < 0.0):
             raise

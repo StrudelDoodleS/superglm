@@ -1210,6 +1210,9 @@ class RankDecomposition:
     # evaluated from the rows (:func:`decompose_symmetric_deflated`'s kept grey
     # directions); ``None`` for every other decomposition.
     grey_columns: NDArray | None = None
+    # Cholesky shortcut with ``keep_inverse``: ``[L^-1]`` if the bound formed it, ``[]`` if not
+    # or emptied by ``pseudo_inverse`` or a caller (``()`` once published); ``None`` otherwise.
+    factor_inverse: list[NDArray] | None = None
 
     @property
     def width(self) -> int:
@@ -1332,8 +1335,13 @@ class RankDecomposition:
             return _symmetric_part(self._solve_deferred(np.eye(self.width)))
         if self.cholesky_factor is not None:
             # L^-T L^-1 from the triangle alone, a third of the two solves for the identity.
-            potri = scipy.linalg.get_lapack_funcs("potri", (self.cholesky_factor,))
-            triangle, info = potri(self.cholesky_factor, lower=1)
+            # LAPACK ``potri`` is ``trtri`` then ``lauum``; a kept ``L^-1`` needs only ``lauum``.
+            if self.factor_inverse:
+                lauum = scipy.linalg.get_lapack_funcs("lauum", (self.cholesky_factor,))
+                triangle, info = lauum(self.factor_inverse.pop(), lower=1, overwrite_c=1)
+            else:
+                potri = scipy.linalg.get_lapack_funcs("potri", (self.cholesky_factor,))
+                triangle, info = potri(self.cholesky_factor, lower=1)
             if info != 0:
                 raise np.linalg.LinAlgError("inverse of a singular Cholesky factor")
             triangle = np.tril(triangle)
@@ -2577,13 +2585,13 @@ def _negative_tolerance(eigenvalues: NDArray) -> float:
     return max(100.0 * _EPS, _eigensolver_relative_bar(len(eigenvalues))) * max(largest, 1.0)
 
 
-def _smallest_eigenvalue_bound(factor: NDArray, floor: float) -> float:
-    """A lower bound on ``lambda_min(L L')``: ``1 / ||L^-1||_F^2``, or a smaller one above ``floor``.
+def _smallest_eigenvalue_bound(factor: NDArray, floor: float, formed: list | None = None) -> float:
+    """Lower bound on ``lambda_min(L L')``: ``1 / ||L^-1||_F^2``, or a smaller one above ``floor``.
 
     ``|L^-1| <= M^-1``, ``M`` the comparison matrix of ``L`` (its diagonal, less the magnitudes
     off it), and ``M^-1 >= 0`` (Higham 2002, section 8.3). With ``e`` the ones vector,
     ``||L^-1||_F`` is then at most ``||M^-1 e||_2`` and ``||M^-T e||_2``: a triangular solve
-    each, and the inverse is formed only where neither clears ``floor``.
+    each; ``L^-1`` is formed only if neither clears ``floor`` (appended to ``formed`` if given).
     """
     comparison = np.abs(factor)
     np.negative(comparison, out=comparison)
@@ -2599,6 +2607,8 @@ def _smallest_eigenvalue_bound(factor: NDArray, floor: float) -> float:
     inverse, info = trtri(factor, lower=1, unitdiag=0, overwrite_c=0)
     if info != 0:
         raise np.linalg.LinAlgError("triangular inverse failed during rank certification")
+    if formed is not None:
+        formed.append(inverse)
     return 1.0 / float(np.linalg.norm(inverse, ord="fro")) ** 2
 
 
@@ -2750,13 +2760,14 @@ def _decompose_gram(
     formation_bound: float | None = None,
     shortcut_only: bool = False,
     validated: bool = False,
+    keep_inverse: bool = False,
 ) -> RankDecomposition | None:
     """Equilibrate and decompose a symmetric positive-semidefinite matrix.
 
     ``shortcut_only`` returns ``None`` wherever the Cholesky full-rank
     shortcut does not return, before any eigendecomposition
     (:func:`decompose_symmetric_deflated`'s first step).
-    ``formation_bound`` and ``validated``: see :func:`decompose_gram`.
+    ``formation_bound``, ``validated``, ``keep_inverse``: see the public functions that take them.
 
     ``spectrum``, when given, receives the equilibrated matrix's eigenpairs
     whenever they are computed (``values``, ``vectors`` and the ``active``
@@ -2807,6 +2818,7 @@ def _decompose_gram(
         )
 
     factor = None
+    formed: list[NDArray] | None = [] if keep_inverse else None
     if not allow_indefinite:
         try:
             # Column-major, so each LAPACK call reads it without a copy of its own.
@@ -2829,7 +2841,7 @@ def _decompose_gram(
                 )
                 * matrix_norm
             )
-            min_eigenvalue_lower_bound = _smallest_eigenvalue_bound(factor, full_rank_floor)
+            min_eigenvalue_lower_bound = _smallest_eigenvalue_bound(factor, full_rank_floor, formed)
             if min_eigenvalue_lower_bound > full_rank_floor:
                 pocon = scipy.linalg.get_lapack_funcs("pocon", (factor,))
                 reciprocal_condition, info = pocon(factor, matrix_norm, uplo="L")
@@ -2877,6 +2889,7 @@ def _decompose_gram(
                         cholesky_factor=_frozen_factor(factor),
                         parameter_null_basis=_freeze(null),
                         structural_aliases=_freeze(structural_aliases, dtype=bool),
+                        factor_inverse=formed,
                     )
                     if formation_bound is None:
                         return shortcut
@@ -2887,6 +2900,7 @@ def _decompose_gram(
                         return certified
         except (np.linalg.LinAlgError, ValueError):
             pass
+    formed = None  # the routes below hold no spare inverse
     if shortcut_only:
         return None
     if (
@@ -3231,6 +3245,7 @@ def decompose_gram_if_authoritative(
     psd_by_construction: bool = False,
     spectrum: dict | None = None,
     rows: int = 0,
+    keep_inverse: bool = False,
 ) -> RankDecomposition | None:
     """The Gram decomposition when it is authoritative, else ``None``.
 
@@ -3272,6 +3287,8 @@ def decompose_gram_if_authoritative(
     (the equilibrated Gram's smallest eigenvalue sits within that rounding scale
     of its largest and may be zero by Weyl's inequality; Stewart 1984, *Rank
     degeneracy*, SIAM J. Sci. Stat. Comput. 5(2), 403-413), this returns ``None``.
+    ``keep_inverse`` keeps an ``L^-1`` the decision forms in ``factor_inverse``: only for a caller
+    that will call ``pseudo_inverse()``, which empties it, or clear it once superseded.
     """
     decomposition = _decompose_gram(
         matrix,
@@ -3281,6 +3298,7 @@ def decompose_gram_if_authoritative(
         omit_uncertifiable=True,
         psd_by_construction=psd_by_construction,
         spectrum=spectrum,
+        keep_inverse=keep_inverse,
     )
     if decomposition is None or needs_factor_certification(decomposition, policy=policy):
         return None

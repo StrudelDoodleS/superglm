@@ -300,6 +300,7 @@ _LAPACK = (
     ("dpotrf", _cholesky),
     ("dpstrf", _cholesky),
     ("dpotri", _inverse),
+    ("dlauum", _triangular_inverse),
     ("dtrtri", _triangular_inverse),
     ("dgetrf", _lu),
     ("dgeqrf", _qr_factor_only),
