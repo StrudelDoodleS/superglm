@@ -155,6 +155,9 @@ class CrossValidationResult:
         otherwise. Replaying ``fold_indices`` passes them again so each
         ``"fit_ncv"`` fold holds out the same groups and each ``"update"`` fold
         identifies which rows are new from their label order.
+    bounded : bool
+        NEON: Whether ``truncation=`` or ``censored=`` left some row truncated or censored, so
+        that the folds were fitted and scored under those bounds.
 
     ``n_rows`` through ``ncv_groups`` are ``None`` on a result made before
     they were recorded; such a result without ``warm_start`` and
@@ -180,6 +183,7 @@ class CrossValidationResult:
     fit_kwargs: dict[str, Any] | None = None
     refused_scores: tuple[tuple[int, str], ...] | None = None
     ncv_groups: NDArray | None = None
+    bounded: bool = False
 
     def plot_terms_by_fold(
         self,
@@ -365,7 +369,7 @@ def _data_fingerprint(X, y, sample_weight=None, offset=None, columns=None, bound
             digest.update(_framed(repr(name).encode("utf-8")))
             digest.update(values.tobytes())
     if bounds is not None:
-        digest.update(_framed(bounds.digest.encode("utf-8")))
+        digest.update(_framed(bounds.read.digest.encode("utf-8")))
     return digest.hexdigest()
 
 
@@ -690,7 +694,7 @@ class _GLMFolds:
         return np.asarray(y, dtype=np.float64)
 
     @staticmethod
-    def validate_scorers(scorers):
+    def validate_scorers(scorers, bounds=None):
         pass
 
     @staticmethod
@@ -742,10 +746,7 @@ class _GLMFolds:
     scorers = _BUILTIN_SCORERS
     pooled_parts = _POOLED_PARTS
     row_cost_label = "Deviance"
-    bounds_refusal = (
-        "NEON: A SuperGLM reads every row as complete, so cross_validate takes no truncation= or "
-        "censored= for one. Use a SuperLSS, whose fit and log score read such rows."
-    )
+    bounds_refusal = "NEON: A SuperGLM reads every row as complete; use a SuperLSS for such rows."
     fold_fit_kwargs: Mapping[str, Any] = {}
 
     def __init__(self, model) -> None:
@@ -762,10 +763,6 @@ class _GLMFolds:
         if getattr(self.model, "_cluster", None) is not None:
             names.append(self.model._cluster)
         return tuple(sorted((name for name in dict.fromkeys(names) if name != OFFSET), key=repr))
-
-    @staticmethod
-    def row_bounds(truncation, censored, y, sample_weight):
-        return None
 
     def weights_must_be_positive(self) -> bool:
         return prior_weights_in_normalizer(self.model._distribution) and (
@@ -1162,10 +1159,12 @@ def cross_validate(
         seen, over the same likelihood size as for complete rows. The others read
         every recorded value as a complete outcome and are refused. Out-of-fold
         predictions are still the mean of the whole law, as ``predict`` gives it.
-        Bounds that leave every row of positive weight complete, such as
-        ``truncation=(None, None)``, are read as none. A wrong length, a missing
-        entry, a response outside its bounds and a family that does not fit such
-        rows are refused before the first fold is fitted.
+        Bounds that cut nothing off any row of positive weight are read as none:
+        ``truncation=(None, None)``, or ``(0, None)`` for a family of positive
+        amounts. Refused before the first fold is fitted: a wrong length, a missing
+        entry, a response outside its bounds, a row its family gives no probability,
+        a family that does not fit such rows, and a fold's training rows that
+        ``fit`` refuses because of their bounds.
 
     Returns
     -------
@@ -1199,20 +1198,15 @@ def cross_validate(
             "smoothing in each fold"
         )
     folds.refuse_fit(fit_mode, fit_kwargs)
-    reserved_fit_kwargs = {"sample_weight", folds.offset_argument} & set(fit_kwargs)
-    if reserved_fit_kwargs:
-        raise ValueError(
-            f"fit_kwargs cannot set {sorted(reserved_fit_kwargs)}: cross_validate slices "
-            "sample_weight and offset per fold; pass them as its own arguments"
-        )
     misplaced = {"truncation", "censored"} & set(fit_kwargs)
     if folds.bounds_refusal and (misplaced or truncation is not None or censored is not None):
         raise ValueError(folds.bounds_refusal)
-    if misplaced:
+    reserved_fit_kwargs = misplaced or {"sample_weight", folds.offset_argument} & set(fit_kwargs)
+    if reserved_fit_kwargs:
+        sliced = "truncation and censored" if misplaced else "sample_weight and offset"
         raise ValueError(
-            f"NEON: fit_kwargs cannot set {sorted(misplaced)}: cross_validate slices them per "
-            "fold, for the fit and for the score; pass truncation= and censored= as its own "
-            "arguments"
+            f"fit_kwargs cannot set {sorted(reserved_fit_kwargs)}: cross_validate slices "
+            f"{sliced} per fold; pass them as its own arguments"
         )
     # The column of the smoothing search's steps; None under fit, which searches nothing.
     search_column = search_iteration_column(fit_mode)
@@ -1269,21 +1263,14 @@ def cross_validate(
         if len(groups) != n:
             raise ValueError(f"groups length {len(groups)} != y length {n}")
 
-    bounds = folds.row_bounds(truncation, censored, y, sample_weight)
-    if scoring is None:
-        scoring = folds.default_scoring if bounds is None else ("nll",)
-    scorers = _resolve_scorers(scoring, folds.scorers)
-    folds.validate_scorers(scorers)
-    unread = [n for n, f in scorers.items() if n != "nll" and f is folds.scorers.get(n)]
-    if bounds is not None and unread:
-        raise ValueError(
-            f"NEON: {unread} cannot score truncated or censored rows: they read each recorded "
-            "value as a complete outcome, so the right model need not score best. Use 'nll', the "
-            "log score of what was seen."
-        )
+    row_weights = np.ones(len(frame)) if sample_weight is None else sample_weight
+    given = truncation, censored, y, row_weights
+    bounds = folds.row_bounds(*given) if isinstance(folds, LSSFolds) else None
+    default = folds.default_scoring if bounds is None else ("nll",)
+    scorers = _resolve_scorers(default if scoring is None else scoring, folds.scorers)
+    folds.validate_scorers(scorers, bounds)
     score_names = list(scorers.keys())
 
-    row_weights = np.ones(len(frame)) if sample_weight is None else sample_weight
     walk = on_table(cv, model, frame, groups, row_weights) if isinstance(cv, WalkForward) else None
     # One level vocabulary for every fold, resolved before the split, so a level
     # missing from a training fold does not fail it at predict time.
@@ -1334,7 +1321,12 @@ def cross_validate(
     n_failed = 0
     # (fold, score) pairs whose score was refused: they read ``error_score`` and leave the means.
     refused_cells: set[tuple[int, str]] = set()
-    for fold_i, (train_idx, test_idx) in enumerate((walk or cv).split(X, y, groups)):
+    splits = (walk or cv).split(X, y, groups)
+    if bounds is not None:
+        # NEON: What a fit would refuse for a fold's training rows is refused before the first fit.
+        splits = list(splits)
+        bounds.refuse_training_rows(model, splits)
+    for fold_i, (train_idx, test_idx) in enumerate(splits):
         train_idx = np.asarray(train_idx)
         test_idx = np.asarray(test_idx)
         # WalkForward folds are already read-only views of one shared index array; avoid copying.
@@ -1624,4 +1616,5 @@ def cross_validate(
         ncv_groups=(
             groups.copy() if fit_mode in ("fit_ncv", "update") and groups is not None else None
         ),
+        bounded=bounds is not None,
     )

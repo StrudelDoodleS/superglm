@@ -21,6 +21,7 @@ from superglm._parallel import pooled_row_blocks
 from superglm._row_arrays import row_array, row_blocks
 from superglm.distributional.family import (
     DistributionalFamily,
+    ExpectedInformationFamily,
     FamilyLikelihoodPlan,
     NaturalLikelihoodEvaluation,
     expected_information_provider,
@@ -494,6 +495,25 @@ def require_cluster_curvature(family: DistributionalFamily, plan: FamilyLikeliho
             f"cluster= does not yet support {name}, because this family has no expected curvature. "
             "Fit without cluster=, or use a family with expected curvature."
         )
+
+
+def require_curvature(family, plan, requested, cluster=None) -> ExpectedInformationFamily | None:
+    """NEON: Return ``family`` if it gives expected curvature for ``plan``'s rows, else None.
+
+    NEON: Raises where a fit with ``coefficient_curvature=requested`` and ``cluster`` could not use
+    the curvature of these rows, which is how ``cross_validate`` asks before the first fit.
+    """
+    if cluster is not None:
+        require_cluster_curvature(family, plan)
+    provider = expected_information_provider(family, plan)
+    if requested == "fisher" and provider is None:
+        if isinstance(family, ExpectedInformationFamily):
+            raise ValueError(
+                "coefficient_curvature='fisher' uses complete-row expected information, which "
+                "truncated or censored rows do not have; use coefficient_curvature='observed'"
+            )
+        raise ValueError("Fisher coefficient curvature requires expected information capability")
+    return provider
 
 
 def cluster_curvature(

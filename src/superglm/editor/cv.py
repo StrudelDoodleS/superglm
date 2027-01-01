@@ -139,6 +139,10 @@ FINGERPRINT_OTHER_VERSION = (
     "This result's data fingerprint predates this version of superglm or comes from another "
     "one, so its rows cannot be checked; run cross_validate again with this version."
 )
+BOUNDED_ROWS = (
+    "NEON: This result was made from censored or truncated rows, which the editor cannot fit yet. "
+    "Run it in Python: superglm.cross_validate(model, X, y, cv=..., truncation=..., censored=...)."
+)
 NO_FINGERPRINT = (
     "This result was made before cross_validate recorded a data fingerprint, so only the row "
     "count was checked."
@@ -481,6 +485,8 @@ def check_cv_data(
     folds = cv.fold_indices
     if not folds:
         return CVDataCheck(None, NO_FOLDS)
+    if cv.bounded:
+        return CVDataCheck(None, BOUNDED_ROWS)
     rows = fallback if cv_rows is None else cv_rows
     if rows is None:
         return CVDataCheck(None, NO_ROWS)

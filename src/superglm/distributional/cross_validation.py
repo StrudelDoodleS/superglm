@@ -40,7 +40,7 @@ from superglm.distributional.family import (
     no_mean,
     observed_rows,
 )
-from superglm.distributional.observation import unvalidated_bound_arrays
+from superglm.distributional.observation import ResponseBounds, unvalidated_bound_arrays
 from superglm.distributional.offsets import (
     offset_columns,
     shape_fit_offsets,
@@ -54,6 +54,7 @@ from superglm.distributional.response import (
     response_spec,
     unvalidated_response,
 )
+from superglm.distributional.solver.derivatives import require_curvature
 from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     resolve_likelihood_weights,
@@ -155,20 +156,33 @@ _SCORERS = {
 
 
 class RowBounds(NamedTuple):
-    """NEON: The bounds given to ``cross_validate``, one entry per row, and their digest.
+    """NEON: The bounds given to ``cross_validate``, as arrays of one entry per row.
 
-    NEON: The entries are as given, so those of a zero-weight row may be anything; the digest
-    covers the other rows only.
+    NEON: ``arrays`` are the two truncation sides and the flags as given, so the entries of a
+    zero-weight row may be anything. ``read``, the bounds that cut something off, and ``plan``, the
+    family's likelihood of the rows under them, leave such rows out.
     """
 
-    lower: NDArray
-    upper: NDArray
-    censored: NDArray
-    digest: str
+    arrays: Any
+    read: ResponseBounds
+    plan: Any
 
     def at(self, rows: NDArray) -> dict[str, Any]:
         """NEON: The ``truncation=`` and ``censored=`` of ``rows``, as ``SuperLSS.fit`` takes them."""
-        return {"truncation": (self.lower[rows], self.upper[rows]), "censored": self.censored[rows]}
+        lower, upper, censored = (each[rows] for each in self.arrays)
+        return {"truncation": (lower, upper), "censored": censored}
+
+    def refuse_training_rows(self, model, splits) -> None:
+        """NEON: Refuse a fold whose training rows ``model.fit`` would refuse because of their bounds.
+
+        NEON: A fold that trains on complete rows only is not asked about: its fit reads no bounds.
+        """
+        for train, _ in splits:
+            rows = np.flatnonzero(np.isin(self.plan.weights.input_positions, train))
+            read = self.read.take(rows)
+            if len(read.truncated_rows()) or len(read.censored_rows()):
+                plan, requested = self.plan.take(rows), model._coefficient_curvature
+                require_curvature(model.family, plan, requested, model._cluster)
 
 
 class LSSFolds:
@@ -197,21 +211,29 @@ class LSSFolds:
                 "fit_kwargs={'lambdas': {...}}."
             )
 
-    def row_bounds(self, truncation, censored, y, sample_weight) -> RowBounds | None:
+    def row_bounds(self, truncation, censored, y, row_weights) -> RowBounds | None:
         """NEON: The rows' bounds, checked on every row of positive weight before any fold is fitted.
 
-        NEON: None when they leave all those rows complete, as ``truncation=(None, None)`` does.
+        NEON: None when they cut nothing off any of those rows, by the rule ``compare`` reads them
+        by: ``truncation=(None, None)``, and ``(0, None)`` for a family of positive amounts. The
+        family's own binding refuses a row it gives no probability, by its place in the table.
         """
-        from superglm.evaluation.bounded import require_bounds
+        from superglm.evaluation.bounded import require_bounds, rows_bounded, support_floor
 
         if getattr(self.model, "_model", None) is not None:
             require_bounds(self.model._model, "the model", truncation, censored)
-        arrays = unvalidated_bound_arrays(truncation, censored, len(y))
-        if arrays is None:
+        family, n, floor = self.family, len(y), support_floor([self.family])
+        if not rows_bounded(truncation, censored, n, row_weights > 0.0, floor, y):
             return None
-        kept = np.arange(len(y)) if sample_weight is None else np.flatnonzero(sample_weight > 0.0)
-        bounds = observed_rows(self.family, y[kept], arrays, kept).bounds
-        return None if bounds is None else RowBounds(*arrays, bounds.digest)
+        weights = self._weights(row_weights, n)
+        arrays, rows = unvalidated_bound_arrays(truncation, censored, n), weights.input_positions
+        seen: Any = observed_rows(family, y[rows], arrays, rows)
+        plan = family.bind_likelihood(y[rows], weights, seen)
+        return RowBounds(arrays, seen.bounds.on_support(floor), plan)
+
+    def _weights(self, w, n: int):
+        """NEON: The weights ``w`` of ``n`` rows, read under the model's declared contract."""
+        return resolve_likelihood_weights(w, n_observations=n, contract=self.model._weight_contract)
 
     def unset_smoothing(self) -> list[str]:
         """Penalty names not fixed by a declaration on a fitted model; empty when unfitted."""
@@ -225,7 +247,7 @@ class LSSFolds:
 
     scorers = _SCORERS
     pooled_parts = _POOLED_PARTS
-    # NEON: Why this model takes no truncation= or censored= here; None where it does.
+    # NEON: What a model that takes no truncation= or censored= here is told; None if it takes them.
     bounds_refusal: str | None = None
     # A fold is read for its predictions and curves, not its training diagnostics.
     fold_fit_kwargs: Mapping[str, Any] = {"retain_rows": False}
@@ -278,9 +300,14 @@ class LSSFolds:
             input_index=getattr(frame.native, "index", None),
         )
 
-    def validate_scorers(self, scorers):
+    def validate_scorers(self, scorers, bounds=None):
         for name, scorer in scorers.items():
             if name != "nll" and scorer is self.scorers.get(name):
+                if bounds is not None:
+                    raise ValueError(
+                        f"NEON: {name!r} cannot score truncated or censored rows: it reads a limit "
+                        "as the outcome itself. Use 'nll', the log score of what was seen."
+                    )
                 require_scalar_response(self.family, name)
                 if name in _MEAN_SCORES and not isinstance(self.family, DefaultPredictionFamily):
                     raise NotImplementedError(
@@ -326,10 +353,7 @@ class LSSFolds:
                         for s, v in zip(sources_of(p), shaped[p.name], strict=True)
                         if not isinstance(s, str)
                     )
-        resolved = resolve_likelihood_weights(
-            sample_weight, n_observations=len(frame), contract=self.model._weight_contract
-        )
-        kept = resolved.input_positions
+        kept = self._weights(sample_weight, len(frame)).input_positions
         dropped = np.setdiff1d(np.arange(len(frame)), kept)
         replacements = {}
         for name, values in sum_offset_sources(arrays, kept).items():
@@ -354,9 +378,7 @@ class LSSFolds:
         frequency weights. ``offset`` is not read: every predictor's offset
         term is a term on its own column of ``frame``.
         """
-        resolved = resolve_likelihood_weights(
-            sample_weight, n_observations=len(frame), contract=self.model._weight_contract
-        )
+        resolved = self._weights(sample_weight, len(frame))
         if resolved.provenance.dropped_count:
             frame = as_eager_frame(frame.take_rows(resolved.input_positions))
         return {

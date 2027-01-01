@@ -11,17 +11,20 @@ from sklearn.model_selection import GroupKFold, KFold
 
 import superglm as sg
 from superglm import GammaLS, PoissonLS, SuperLSS, cat, cross_validate, s
+from superglm.distributional.solver import derivatives
 from superglm.distributional.weights import LikelihoodWeightError
+from superglm.editor.cv import BOUNDED_ROWS, check_cv_data
+from superglm.editor.evaluation import EvaluationDataset
 
 N = 600
 FOLDS = KFold(3, shuffle=True, random_state=2)
 LAMBDAS = {"mean:x#wiggle": 1.0}
 
 
-def _model(shift=None) -> SuperLSS:
+def _model(shift=None, **options) -> SuperLSS:
     family = GammaLS()
     mean = family.mean(s("x", kind="cr", k=5), cat("group", base="a"), offset=shift)
-    return SuperLSS(family, mean, family.scale(), weight_semantics="frequency")
+    return SuperLSS(family, mean, family.scale(), weight_semantics="frequency", **options)
 
 
 @pytest.fixture(scope="module")
@@ -137,9 +140,20 @@ def _cv(rows, model=None, **given):
     return cross_validate(model or _model(), given.pop("X", X), seen, **given)
 
 
-def test_bounds_that_leave_every_row_complete_change_nothing(rows):
-    """Open bounds are no bounds, so every built-in score and the fingerprint are today's to the
-    last bit; a limit flagged only on rows of weight zero is open too."""
+def _never_fitted(monkeypatch):
+    for kind in (SuperLSS, sg.SuperGLM):
+        monkeypatch.setattr(kind, "fit", lambda *a, **k: pytest.fail("a fold was fitted"))
+
+
+def _stored(*folds):
+    """NEON: A splitter of the ``(train, test)`` rows given."""
+    return type("Stored", (), {"split": lambda self, *a: iter(folds)})()
+
+
+def test_bounds_that_cut_nothing_off_change_nothing(rows):
+    """NEON: Open bounds are no bounds, so every built-in score and the fingerprint are those of complete
+    rows to the last bit. So are a window from zero, where a gamma has no mass, and a limit flagged
+    only on rows of weight zero."""
     _X, y, *_ = rows
     counts = np.ones(N)
     counts[:40] = 0.0
@@ -148,6 +162,7 @@ def test_bounds_that_leave_every_row_complete_change_nothing(rows):
     assert plain.builtin_scores == ("nll", "crps", "gini", "actual_expected")
     for given in (
         {"truncation": (None, None)},
+        {"truncation": (0.0, None)},
         {"truncation": (-np.inf, np.full(N, np.inf)), "censored": False},
         {"censored": wild},
     ):
@@ -158,14 +173,18 @@ def test_bounds_that_leave_every_row_complete_change_nothing(rows):
         assert result.data_fingerprint == plain.data_fingerprint
 
 
-def test_a_window_nothing_lies_near_gives_the_complete_score_to_the_last_bit(rows):
-    """A window that starts at the edge of the amounts' range cuts nothing off, so ``"nll"`` is
-    the complete rows' number."""
-    _X, y, *_ = rows
-    plain = _cv(rows, y=y, scoring="nll")
-    windowed = _cv(rows, y=y, scoring="nll", truncation=(0.0, None))
-    assert windowed.fold_scores["nll"].equals(plain.fold_scores["nll"])
-    assert windowed.pooled_scores == plain.pooled_scores
+@pytest.mark.parametrize("family", [sg.NegativeBinomialLS(), sg.TweedieLSS()])
+def test_a_window_from_zero_binds_a_family_with_a_mass_at_zero(rows, family):
+    """NEON: ``(0, None)`` leaves the zeros of counts and of a Tweedie out, so it is a bound there, and
+    ``(-1, None)`` is none, to the last bit."""
+    model, y = SuperLSS(family, mean=[]), np.ceil(rows[1])
+    plain = _cv(rows, model, y=y, fit_kwargs={})
+    below = _cv(rows, model, y=y, fit_kwargs={}, truncation=(-1.0, None))
+    assert below.pooled_scores == plain.pooled_scores
+    assert below.data_fingerprint == plain.data_fingerprint and not below.bounded
+    above = _cv(rows, model, y=y, fit_kwargs={}, truncation=(0.0, None), error_score=np.nan)
+    assert above.bounded and above.builtin_scores == ("nll",)
+    assert above.data_fingerprint != plain.data_fingerprint
 
 
 @pytest.mark.parametrize("given", ["scalar", "series", "polars", "list", "walk-forward", "groups"])
@@ -209,16 +228,18 @@ def test_each_row_keeps_its_own_bounds_however_they_are_given(rows, given):
         ({"truncation": (np.zeros(3), None)}, r"truncation lower bound must be .*\(600 rows\)"),
         ({"censored": [None] + [False] * (N - 1)}, "censored= is missing .* first at input row 0"),
         ({"truncation": (None, 1.0)}, "outside the truncation bounds"),
-        ({"censored": True, "scoring": "crps"}, r"\['crps'\] cannot score truncated or censored"),
+        ({"censored": True, "scoring": "crps"}, "'crps' cannot score truncated or censored"),
         (
-            {"censored": True, "scoring": ("nll", "gini", "actual_expected")},
-            r"\['gini', 'actual_expected'\] cannot score truncated or censored",
+            {"censored": True, "scoring": ("nll", "actual_expected")},
+            "'actual_expected' cannot score truncated or censored",
         ),
+        ({"censored": True, "scoring": "gini", "model": "median"}, "'gini' cannot .* Use 'nll'"),
         (
             {"fit_kwargs": {"lambdas": LAMBDAS, "censored": True}},
-            r"cannot set \['censored'\].*pass truncation= and censored= as its own",
+            r"cannot set \['censored'\].* slices truncation and censored per fold",
         ),
         ({"censored": True, "model": "poisson"}, "PoissonLS does not fit truncated or censored"),
+        ({"censored": np.ones(N, int), "model": "poisson"}, "do not say which rows are censored"),
         ({"censored": True, "model": "glm"}, "SuperGLM reads every row as complete"),
         ({"fit_kwargs": {"censored": True}, "model": "glm"}, "SuperGLM reads every row"),
         ({"censored": True, "model": "splice"}, r"splice\.scores\(X, y, which=\('log',\)"),
@@ -230,16 +251,61 @@ def test_what_cannot_be_read_is_refused_before_any_fold(rows, given, message, mo
     given, counts = dict(given), PoissonLS()
     models = {
         "poisson": SuperLSS(counts, counts.mean(s("x", k=5))),
+        "median": SuperLSS(sg.BoxCoxTLSS(), location=[s("x", k=5)]),
         "glm": sg.SuperGLM(family="gamma", terms=[s("x")]),
         "splice": sg.Splice(sg.LogNormalLS(), threshold=6.0),
     }
     if given.get("model") == "fitted":
         models["fitted"] = _model().fit(X, np.minimum(y, high), lambdas=1.0, censored=y > high)
     model = models.get(given.pop("model", None))
-    for kind in (SuperLSS, sg.SuperGLM):
-        monkeypatch.setattr(kind, "fit", lambda *a, **k: pytest.fail("a fold was fitted"))
-    with pytest.raises((ValueError, LikelihoodWeightError), match=message):
+    _never_fitted(monkeypatch)
+    with pytest.raises((ValueError, TypeError, LikelihoodWeightError), match=message):
         _cv(rows, model, **given)
+
+
+@pytest.mark.parametrize("family", [GammaLS(), sg.NegativeBinomialLS()])
+def test_an_impossible_row_is_named_by_its_place_in_the_table(rows, family, monkeypatch):
+    """NEON: A gamma amount of at most 0 and a count inside ``(1.1, 1.9]`` have no probability: the call
+    stops before any fit, whatever ``error_score`` says of a fold that fails."""
+    at = np.arange(N) == 509
+    y, given = np.where(at, 0.0, rows[1]), {"censored": np.where(at, "left", "none")}
+    if not isinstance(family, GammaLS):
+        y, given = (
+            np.where(at, 1.1, np.ceil(y)),
+            {"censored": at, "truncation": (None, np.where(at, 1.9, np.inf))},
+        )
+    _never_fitted(monkeypatch)
+    with pytest.raises(ValueError, match="zero probability.*input row 509"):
+        _cv(rows, SuperLSS(family, mean=[]), y=y, fit_kwargs={}, error_score=np.nan, **given)
+
+
+def test_training_rows_that_fit_refuses_are_refused_before_the_first_fit(rows, monkeypatch):
+    """NEON: A fit that needs whole rows is refused in ``fit``'s own words if a fold trains on a censored
+    row, and runs if only held-out rows are censored."""
+    X, y, _shift, _low, high, _counts = rows
+    last = y > np.where(np.arange(N) < N - 50, np.inf, high)
+    assert last.any()
+    given = {"y": np.where(last, high, y), "censored": last, "error_score": np.nan}
+    early = (np.arange(N - 50), np.arange(N - 50, N))
+    fisher = _model(coefficient_curvature="fisher")
+    for model in (fisher, _model(cluster="day")):
+        result = _cv(rows, model, X=X.assign(day=np.arange(N) // 10), cv=_stored(early), **given)
+        assert result.fold_scores["converged"].all() and np.isfinite(result.pooled_scores["nll"])
+
+    with pytest.raises(ValueError) as own:
+        fisher.fit(X, given["y"], lambdas=LAMBDAS, censored=last)
+    _never_fitted(monkeypatch)
+    with pytest.raises(ValueError) as refused:
+        _cv(rows, fisher, cv=_stored(early, early[::-1]), **given)
+    assert str(refused.value) == str(own.value)
+
+    def whole_rows_only(family, plan):
+        if not plan.observation.is_complete:
+            raise ValueError("the fit's own words")
+
+    monkeypatch.setattr(derivatives, "require_cluster_curvature", whole_rows_only)
+    with pytest.raises(ValueError, match="the fit's own words"):
+        _cv(rows, _model(cluster="group"), cv=_stored(early, early[::-1]), **given)
 
 
 def test_a_model_fitted_on_censored_rows_is_cross_validated_under_their_bounds(rows):
@@ -270,15 +336,26 @@ def test_a_callable_reads_its_rows_limits_from_the_frame(rows):
     np.testing.assert_allclose(result.fold_scores["own"], result.fold_scores["nll"], rtol=1e-12)
 
 
-def test_a_fold_that_cannot_be_fitted_keeps_error_score(rows):
-    """Rows all censored on one side fail their own fold only."""
+def test_a_fold_that_trains_on_censored_rows_only(rows):
+    """NEON: Nothing holds such a fold's mean from above: its fit warns, and with ``separation="error"``
+    it fails, keeps ``error_score`` and leaves the other fold as it was."""
     _X, y, _shift, _low, high, _counts = rows
-    order = np.argsort(y > high)
-    folds = [(np.arange(N)[:0], order), (order[: N // 2], order[N // 2 :])]
-    cv = type("Stored", (), {"split": lambda self, *a: iter(folds)})()
-    result = _cv(rows, cv=cv, censored=y > high, error_score=-1.0)
+    capped = np.flatnonzero(y > high)
+    whole = np.setdiff1d(np.arange(N), capped)
+    given = {"cv": _stored((capped, whole), (whole, capped)), "censored": y > high}
+    with pytest.warns(UserWarning, match="ensor.*separation"):
+        _cv(rows, **given)
+    result = _cv(rows, _model(separation="error"), error_score=-1.0, **given)
     assert result.fold_scores["nll"][0] == -1.0
     assert np.isfinite(result.fold_scores["nll"][1]) and result.fold_scores["converged"][1]
+
+
+def test_run_cv_in_the_editor_says_that_the_rows_are_bounded(rows):
+    """NEON: The editor cannot fit censored rows, so the same table does not help: it says so."""
+    X, y, _shift, _low, high, _counts = rows
+    data = EvaluationDataset("cv", "CV", X, np.minimum(y, high))
+    assert check_cv_data(_cv(rows, censored=y > high), data, None).reason == BOUNDED_ROWS
+    assert check_cv_data(_cv(rows), data, None).reason is None
 
 
 def test_censored_rows_never_pass_for_complete_ones(rows):

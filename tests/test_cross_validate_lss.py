@@ -436,10 +436,7 @@ def test_the_fingerprint_reads_the_model_columns_and_the_offsets(fixed_case):
         ({"offset": {"mean": np.zeros(3)}}, "Declare SuperLSS offsets"),
         ({"scoring": ("deviance",)}, "Built-in scorers"),
         ({"fit_kwargs": {"offsets": {}}}, "fit_kwargs cannot set"),
-        (
-            {"fit_kwargs": {"truncation": (None, 1.0)}},
-            "pass truncation= and censored= as its own arguments",
-        ),
+        ({"fit_kwargs": {"truncation": (None, 1.0)}}, "slices truncation and censored per fold"),
     ],
 )
 def test_what_cannot_be_folded_is_refused_with_its_reason(kwargs, message):

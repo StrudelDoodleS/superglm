@@ -78,6 +78,7 @@ from superglm.distributional.solver.curvature import (
 from superglm.distributional.solver.derivatives import (
     PredictorLikelihoodEvaluation,
     nearest_semidefinite_curvature,
+    require_curvature,
     transform_natural_derivatives,
     transform_natural_information,
 )
@@ -483,14 +484,7 @@ def _validated_context(
 ) -> _SolverContext:
     if not isinstance(family, DistributionalFamily):
         raise TypeError("family must implement DistributionalFamily")
-    fisher_family = expected_information_provider(family, likelihood_plan)
-    if coefficient_curvature == "fisher" and fisher_family is None:
-        if isinstance(family, ExpectedInformationFamily):
-            raise ValueError(
-                "coefficient_curvature='fisher' uses complete-row expected information, which "
-                "truncated or censored rows do not have; use coefficient_curvature='observed'"
-            )
-        raise ValueError("Fisher coefficient curvature requires expected information capability")
+    fisher_family = require_curvature(family, likelihood_plan, coefficient_curvature)
     if not isinstance(layout, StackedLayout) or layout.n_coefficients < 1:
         raise ValueError("layout must contain at least one global coefficient")
     if coefficient_face is not None:
