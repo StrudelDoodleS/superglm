@@ -473,7 +473,7 @@ class _SearchMark:
 _SAME_OBJECTIVE = 0.01
 # NEON: The start a family without expected information goes to from one that failed: the one
 # GB2LSS declares. On 20 tables of 200 levels with 5 rows each, LogLogisticLSS starts there with a
-# REML criterion 52 to 527 lower than from 0.1.
+# REML criterion 65 to 527 lower than from 0.1.
 _SECOND_START = 10.0
 
 
