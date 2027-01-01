@@ -29,7 +29,7 @@ from superglm.reml.scale import ProfiledScaleTerm, ScaleProfile, prepare_reml_sc
 from superglm.solvers._structured.operators import (
     CompactSymmetricOperator,
 )
-from superglm.solvers.clip_rows import likelihood_information, on_likelihood_rows
+from superglm.solvers.clip_rows import likelihood_information, on_likelihood_rows, own_share_log_lik
 from superglm.solvers.dispersion import dispersion_likelihood_size, validate_weight_semantics
 from superglm.solvers.irls_state import mean_space_log_likelihood_rows
 from superglm.solvers.mode_score import linear_predictor
@@ -408,7 +408,10 @@ def reml_laml_objective(
         # A binomial state read on the likelihood's own rows where the working
         # clip holds one (``solvers.clip_rows``): its deviance is ``-2 log L``
         # at the unclipped predictor, which the clipped mean below is not.
-        nll = 0.5 * result.deviance
+        # For multi-trial proportions, deviance subtracts each row's saturated
+        # log-likelihood, which the unheld branch below omits; subtracting it here
+        # keeps the REML criterion continuous across the clip boundary.
+        nll = 0.5 * result.deviance - float(np.sum(sample_weight * own_share_log_lik(y)))
     else:
         if mu is None:
             from superglm._family_link import working_mean

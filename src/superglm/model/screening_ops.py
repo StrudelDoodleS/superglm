@@ -76,6 +76,7 @@ from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
 from superglm.model.fit_state import vectors_of_the_fit, without_rows
+from superglm.model.input_validation import rows_of
 from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
@@ -1307,6 +1308,7 @@ def screen_interactions(
     if phi is not None and (not np.isfinite(phi) or phi <= 0.0):
         raise ValueError(f"phi override must be finite and positive, got {phi!r}")
     validate_response(y, model._distribution)
+    y, weights = rows_of(model, y, weights)
 
     margin_kinds = {
         name: kind

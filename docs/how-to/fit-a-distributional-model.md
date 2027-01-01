@@ -804,8 +804,9 @@ swapping `zeros` with `ones` gives the same fit turned round.
   exact 0s and 1s; use `DirichletLSS` for three or more parts that add to 1.
 
 **Not covered.** Censored or truncated shares and use as a `Splice` body; a known number of trials
-(successes out of `n`); weights treating a share as an average of several (case and frequency
-weights work); `Hurdle(BetaLSS())` (use `BetaLSS(zeros=True)`).
+(successes out of `n`—use `SuperGLM(family="binomial")` with `y = successes / n` and
+`sample_weight=n`); weights treating a share as an average of several (case and frequency weights
+work); `Hurdle(BetaLSS())` (use `BetaLSS(zeros=True)`).
 
 **References.** Ferrari and Cribari-Neto (2004), doi:10.1080/0266476042000214501; Ospina and
 Ferrari (2010), arXiv:0705.0700; Kosmidis and Zeileis (2025), arXiv:2409.07233.

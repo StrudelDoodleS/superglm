@@ -750,12 +750,11 @@ def _glm_check(
     edges,
     alpha: float,
 ) -> OffsetCheck:
-    from superglm._utils import contract_weights
     from superglm.distributions import Poisson
     from superglm.inference.checks import _Groups, _table
     from superglm.model.base import predict_eta_raw_exact, predict_priced
     from superglm.model.fit_state import warn_if_left_out
-    from superglm.model.input_validation import validate_prediction_offset
+    from superglm.model.input_validation import rows_of, validate_prediction_offset
     from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
 
     if model._result is None:
@@ -779,7 +778,7 @@ def _glm_check(
     warn_if_left_out(model, X, response, sample_weight, o)
     distribution, link = model._distribution, model._link
     semantics = model_weight_semantics(model)
-    weights = contract_weights(sample_weight, n, family=distribution, weight_semantics=semantics)
+    response, weights = rows_of(model, response, sample_weight)
     # predict's means, with its checks: a weighted row with no mean is refused by name, and a
     # capped one is named; a row of weight zero adds nothing and may have none.
     mu = predict_priced(model, frame, o, weights, "offset_check")

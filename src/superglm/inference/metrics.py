@@ -12,7 +12,7 @@ import scipy.linalg
 import scipy.spatial
 from numpy.typing import NDArray
 
-from superglm._count_lattice import negative_binomial_tail
+from superglm._count_lattice import negative_binomial_tail, row_trials
 from superglm._quantile_tails import LOG_LEAST_TAIL, drawn_log_tails, normal_scores
 from superglm._roundoff import UNIT_ROUNDOFF
 from superglm._tweedie import _compound_survival
@@ -662,15 +662,14 @@ class ModelMetrics:
                 )
         self._uses_fit_rows = bool(same_fit_object and _fit_data_matches)
 
-        from superglm._utils import contract_weights
+        from superglm.model.input_validation import rows_of
         from superglm.solvers.dispersion import model_weight_semantics
 
         self._weight_semantics = model_weight_semantics(model)
-        self._y = np.asarray(y, dtype=np.float64)
+        self._y, self._weights = np.asarray(y, dtype=np.float64), cast("NDArray", sample_weight)
+        if y is not _mu:  # training_leverage passes fitted means in place of observed responses.
+            self._y, self._weights = rows_of(model, self._y, sample_weight)
         n = len(self._y)
-        self._weights = contract_weights(
-            sample_weight, n, family=self._family, weight_semantics=self._weight_semantics
-        )
         self._offset = np.zeros(n) if offset is None else np.asarray(offset, dtype=np.float64)
         fitted, guard = (getattr(model, at, None) for at in ("_fit_weights", "_fit_geometry_guard"))
         if left_out_notes(model._interaction_specs) and np.shape(fitted) == (n,):
@@ -1176,6 +1175,7 @@ class ModelMetrics:
             Poisson,
             Tweedie,
         )
+        from superglm.evaluation._law import binomial_tails
 
         y, mu, w = self._y, self._mu, self._weights
         # A row with no predicted mean (only a zero-weight row can be one here) is drawn at a
@@ -1231,12 +1231,9 @@ class ModelMetrics:
         saturated = np.zeros(n, dtype=bool)
 
         if isinstance(self._family, Binomial):
-            # Binomial is contract-invariant here by necessity. The prior construction
-            # `w Y ~ Binomial(w, mu)` lives on {0, 1/w, ..., 1}, but y is pinned to {0, 1}, so the
-            # reported likelihood's two masses (1-mu)**w and mu**w sum to one only at w == 1 and no
-            # PIT of it exists. Splitting [0, 1] at 1 - mu keeps the transform exactly uniform,
-            # at the cost of inverting the unit-weight marginal (warned at fit time by
-            # PriorWeightLatticeWarning).
+            # Single-trial rows split [0, 1] at 1 - mu; multi-trial rows invert their
+            # Binomial(trials, mu) law below. Fractional prior weights define no discrete
+            # binomial law and fall back to a single trial (warned via PriorWeightLatticeWarning).
             non_event = 1.0 - mu
             log_event, log_non_event = log(mu), log(non_event)
             if self._held is not None:
@@ -1246,17 +1243,24 @@ class ModelMetrics:
             zero = y == 0
             a = np.where(zero, 0.0, non_event)
             b = np.where(zero, non_event, 1.0)
+            trials = row_trials(w, self._weight_semantics)
+            several, jump = trials > 1.0, np.zeros((4, n))
+            if np.any(several):
+                chance, yes = np.exp(log_event[several]), np.rint(trials * y)[several]
+                jump[:, several] = binomial_tails(chance, non_event[several], yes, trials[several])
+                a[several], b[several] = jump[:2, several]
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
             def tails(rows):
                 at_zero, below, above = zero[rows], log_non_event[rows], log_event[rows]
-                return (
+                one_trial = (
                     np.where(at_zero, -np.inf, below),
                     np.where(at_zero, below, 0.0),
                     np.where(at_zero, 0.0, above),
                     np.where(at_zero, above, -np.inf),
                 )
+                return np.where(several[rows], log(jump[:, rows]), one_trial)
 
         elif isinstance(self._family, Poisson):
             count = np.round(w * y) if prior else np.round(y)

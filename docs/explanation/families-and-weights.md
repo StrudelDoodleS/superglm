@@ -9,7 +9,7 @@
 | `NegativeBinomial(theta=1.0)` | V(μ) = μ + μ²/θ | log | Overdispersed counts and rates |
 | `Gamma()` | V(μ) = μ² | log | Positive continuous outcomes (e.g. durations, costs, claim severity) |
 | `Tweedie(p=1.5)` | V(μ) = μᵖ | log | Non-negative outcomes with zeros (e.g. rainfall, pure premium) |
-| `Binomial()` | V(μ) = μ(1 − μ) | logit | Binary classification |
+| `Binomial()` | V(μ) = μ(1 − μ) | logit | Binary outcomes (0/1) and multi-trial proportions |
 
 The native API examples below assume `features` is an explicit mapping from
 input columns to feature specs, such as `{"age": Numeric()}`. SuperGLM does
@@ -26,6 +26,67 @@ model = SuperGLM(family="binomial", selection_penalty=0, features=features)
 model.fit(df, y)
 probabilities = model.predict(df)  # returns P(Y=1)
 ```
+
+### Rows of several trials
+
+A row can represent several independent yes/no trials, such as 30 successes in 200 trials. Pass
+the proportion of successes as `y` and the number of trials as `sample_weight` under the default
+`weight_semantics="prior"` (matching R's `glm(..., weights = trials)`):
+
+```python
+import pandas as pd
+from superglm import Categorical, SuperGLM
+
+letters = pd.DataFrame(
+    {"subject": ["short", "short", "long", "long"], "sent": [200, 150, 180, 40], "opened": [30, 27, 18, 5]}
+)
+model = SuperGLM(family="binomial", selection_penalty=0, features={"subject": Categorical()})
+model.fit(letters, letters["opened"] / letters["sent"], sample_weight=letters["sent"])
+```
+
+Pass the same `sample_weight` to every method that takes `y` (`metrics`, `drop1`,
+`cross_validate`, `compare`, `actual_expected_table`, `offset_check`, and the other row-scoring
+diagnostics).
+
+**What comes out.** Expanding the rows to one 0/1 row per trial gives the same curves, standard
+errors, degrees of freedom and p-values whenever both fits use the same knots and blank-row
+values. Three outputs reflect the grouped trial structure directly:
+
+- **Log-likelihood, AIC and BIC** include the binomial coefficient counting the ways to choose
+  each row's successes among its trials—an additive constant that cancels when comparing models
+  on the same rows.
+- **Deviance** is measured against the saturated model that matches each row's proportion, so
+  `explained_deviance` shows how much of the between-row variation the model explains.
+- **Overdispersion is visible.** `metrics().pearson_chi2 / (n - effective_df)` sits near 1 when
+  trials within a row are independent with a common probability, and rises above 1 when rows
+  vary more than that; quantile residuals and the diagnostic checks built on them detect it too.
+  On single-trial 0/1 rows, neither can.
+
+**Where rows are counted rather than trials.** Under `weight_semantics="prior"`, each grouped row
+counts once regardless of its trial count in model geometry (`missing="average"`, knots placed by
+`knot_strategy="quantile_rows"` or `"quantile_tempered"`, and curve centring), in BIC (as in R),
+and in diagnostics or standard errors estimated from between-row spread (`sandwich_covariance()`
+without `cluster=`, `offset_check()`, `curve_check()`, `compare()`, and `vuong_test()`). To count
+individual trials in all of these, pass each row twice—as `y = 1` with its successes and `y = 0`
+with its failures in `sample_weight`—and set `weight_semantics="frequency"`, which reproduces the
+expanded one-trial-per-row fit.
+
+**Input rules.**
+
+- **Snapping proportions to whole counts:** Both fitting and scoring read each proportion as the
+  nearest whole number of successes over its trials (for example, `0.333` of 3 trials becomes
+  `1/3`). A proportion must lie strictly within `0.001` of that whole count, so three decimal
+  places are enough (R's `glm` warns once the count is `0.001` off and fits the typed proportion
+  as-is). Proportions further off are refused; `np.rint(y * trials) / trials` rounds coarser
+  inputs to whole counts. Above 500 trials every value lies within `0.001` of a whole count, so
+  precision lost at input cannot be detected there.
+- **Whole trial counts and zero-trial rows:** Trial counts must be whole numbers, with tiny
+  floating-point drift such as `0.07 * 100` snapped back to `7`. Filter out zero-trial rows
+  before dividing: `0 / 0` produces `NaN`, which the fit refuses.
+- **Weight contract and continuous proportions:** Grouped proportions require
+  `weight_semantics="prior"` (the default); under `"frequency"` and `"case"`, `sample_weight`
+  weights 0/1 rows rather than counting trials. For a proportion that is not a count out of a
+  number of trials (such as the fraction of a day spent asleep), use `SuperLSS` with `BetaLSS`.
 
 The default link is logit. Alternative links can be passed via `link=`:
 
@@ -695,5 +756,7 @@ There is no quasi-Poisson or quasi-binomial path: Poisson and Binomial pin
 `phi = 1` with no overdispersion escape hatch. For overdispersed counts use
 `NegativeBinomial("auto")` (theta absorbs the overdispersion) or a Tweedie
 in `1 < p < 2`; for overdispersed binary data no shipped family applies.
-`Binomial` is Bernoulli-only by contract — grouped binomial data must be
-expanded to one row per trial (or use frequency weights on 0/1 rows).
+A binomial row may represent several trials (see *Rows of several trials* above). When rows
+vary more than the binomial model allows, Pearson's statistic reveals the overdispersion and
+model-based standard errors are too narrow; passing `cluster=` widens them for rows that share
+a group.

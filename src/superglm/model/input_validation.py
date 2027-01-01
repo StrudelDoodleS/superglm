@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._count_lattice import _not_a_whole_number
+from superglm._count_lattice import _not_a_whole_number, whole_yeses
 from superglm._frame import EagerFrame, as_eager_frame
 from superglm._utils import contract_weights
 from superglm.distributions import (
@@ -19,18 +19,24 @@ from superglm.distributions import (
     Distribution,
     NegativeBinomial,
     Poisson,
+    resolve_distribution,
     validate_response,
 )
 from superglm.features.missing import check_values, numbers_of, refuse_counts, takes_blanks
-from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    model_weight_semantics,
+)
 
 
 class PriorWeightLatticeWarning(UserWarning):
     """Warned when responses or weights lack an exact discrete probability law.
 
     Emitted for non-integral Poisson or negative-binomial responses under
-    ``weight_semantics="frequency"``, and for non-unit ``sample_weight`` on
-    binary ``Binomial`` fits under ``weight_semantics="prior"``. Reported
+    ``weight_semantics="frequency"``, and for non-integer ``sample_weight`` on
+    0/1 rows in ``Binomial`` fits under ``weight_semantics="prior"``. Reported
     log-likelihood, AIC, and BIC are then quasi-likelihood values rather than
     exact probabilities; for fixed-parameter fits, coefficients and deviance
     are unaffected.
@@ -46,10 +52,6 @@ class FractionalFrequencyWeightWarning(UserWarning):
     or exposures.
     """
 
-
-#: Absolute slack when testing a weight for unity.  Values sit near 1 here, so
-#: magnitude scaling is not in play and a plain tolerance is the right shape.
-_UNIT_WEIGHT_TOLERANCE = 1e-9
 
 #: What the caller is doing with theta, which decides how far an interpolated
 #: density reaches. The family alone cannot say: a finished auto-theta fit
@@ -138,33 +140,115 @@ def _warn_frequency_counting_response(
 
 
 def _warn_prior_weighted_binomial(weights: NDArray) -> None:
-    """Warn when a prior-weighted binomial response cannot normalise.
+    """Warn when a Binomial prior ``sample_weight`` on 0/1 rows is not an integer trial count.
 
-    The prior construction is ``w Y ~ Binomial(w, mu)``, but ``y`` is pinned
-    to ``{0, 1}``, so only the outcomes with masses ``(1 - mu)**w`` and
-    ``mu**w`` are reachable, and they sum to 1 only at ``w == 1``. Unlike
-    Poisson and the negative binomial, every non-unit prior weight on a
-    binomial response therefore reports a sub- or super-probability.
+    ``w Y ~ Binomial(w, mu)`` requires an integer trial count ``w``; at fractional ``w``, only
+    the endpoint terms ``(1 - mu)**w`` and ``mu**w`` are evaluated and they do not sum to 1.
     """
-    # Carried rows only: a zero-weight binomial row has log density exactly 0.0.
-    off = (weights > 0.0) & (np.abs(weights - 1.0) > _UNIT_WEIGHT_TOLERANCE)
-    count = int(np.count_nonzero(off))
+    # A zero weight is an integer and contributes log-density 0.0, so it is excluded from count.
+    count = int(np.count_nonzero(_not_a_whole_number(weights)))
     if count == 0:
         return
     import warnings
 
     warnings.warn(
-        f"{count} of {len(weights)} rows carry a non-unit sample_weight under "
-        'weight_semantics="prior" with a Binomial family. The prior '
-        "construction reads w as a trial count, but the response is pinned to "
-        "{0, 1}, so only the all-failure and all-success outcomes are "
-        "reachable and their masses ((1-mu)**w and mu**w) do not sum to one. "
-        "Coefficients, fitted means and deviance are unaffected, but the "
-        "reported log-likelihood, AIC and BIC are not an exact density. Use "
-        'weight_semantics="frequency" if the weights are replication counts.',
+        f"{count} of {len(weights)} rows have a non-integer sample_weight under "
+        'weight_semantics="prior" with a Binomial family, where sample_weight is the '
+        "number of trials. At a fractional weight, the endpoint terms (1 - mu)**w and "
+        "mu**w do not sum to one: coefficients, fitted means and deviance are unaffected, "
+        "but reported log-likelihood, AIC and BIC are quasi-likelihood values and quantile "
+        "residuals treat those rows as single trials. Pass integer trial counts under "
+        'weight_semantics="prior", or use weight_semantics="case" for non-integer row weights.',
         PriorWeightLatticeWarning,
         stacklevel=5,
     )
+
+
+#: Relative tolerance for snapping a Binomial prior weight to an integer trial count
+#: when floating-point arithmetic introduces drift (for example ``0.07 * 100``).
+_WHOLE_TRIALS_TOLERANCE = 1e-9
+#: Maximum gap between a supplied binomial proportion and its nearest whole count over its
+#: trials: admits three-decimal inputs whether rounded or truncated (``0.667`` or ``0.666``
+#: of 3). R's ``glm`` checks ``0.001`` on the count instead, warning at 37 of 300 typed as
+#: ``0.123`` (36.9).
+_SHARE_TOLERANCE = 1e-3
+
+
+def contract_rows(
+    y: NDArray, sample_weight, *, family, weight_semantics: str, name: str = "sample_weight"
+) -> tuple[NDArray, NDArray]:
+    """Return ``(y, weights)`` validated and normalised for ``family`` and ``weight_semantics``.
+
+    Weights are validated by ``contract_weights``. For ``Binomial`` under prior weights, each
+    weight is the row's trial count: floating-point drift within ``_WHOLE_TRIALS_TOLERANCE``
+    snaps to the nearest integer (so ``0.07 * 100`` becomes ``7``), and proportions in ``(0, 1)``
+    snap to the nearest whole count over their trials (``0.333`` of 3 becomes ``1 / 3``) when
+    within ``_SHARE_TOLERANCE``, otherwise raising ``ValueError`` with remediation guidance.
+    Binary 0/1 rows retain fractional prior weights. Zero-weight binomial rows are skipped here.
+    """
+    weights = contract_weights(
+        sample_weight, len(y), family=family, weight_semantics=weight_semantics, name=name
+    )
+    if not isinstance(family, Binomial):
+        return y, weights
+    given, y = y, np.asarray(y, dtype=np.float64)
+    carried, nearest = weights > 0.0, np.rint(weights)
+    validate_response(y[carried], family)
+    whole = np.abs(weights - nearest) <= _WHOLE_TRIALS_TOLERANCE * nearest
+    if weight_semantics == PRIOR_WEIGHTS and np.any(whole & (weights != nearest)):
+        weights = np.where(whole, nearest, weights)
+    split = carried & (y > 0.0) & (y < 1.0)
+    if not np.any(split):
+        return given, weights
+    found = f"y contains proportions between 0 and 1 (row {np.argmax(split)}: {y[split][0]:.6g}), "
+    if weight_semantics != PRIOR_WEIGHTS:
+        raise ValueError(
+            f'{found}which weight_semantics="{weight_semantics}" does not accept because '
+            "sample_weight weights 0/1 rows rather than giving trial counts. For proportions "
+            'of successes, use weight_semantics="prior" with sample_weight=trials.'
+        )
+    if np.all(weights[carried] == 1.0):
+        raise ValueError(
+            f"{found}but every row has one trial. Pass the number of trials for each row "
+            "as sample_weight=trials; for a proportion that is not a count out of trials, "
+            "use SuperLSS with BetaLSS()."
+        )
+    share = whole_yeses(y, weights)
+    broken = np.flatnonzero(split & ~(whole & (np.abs(share - y) < _SHARE_TOLERANCE)))
+    if broken.size:
+        row = broken[0]
+        remedy = (
+            f" gives {y[row] * weights[row]:.6g} successes). Each proportion must lie within "
+            f"{_SHARE_TOLERANCE:g} of a whole count over its trials; for coarser rounding, pass "
+            "np.rint(y * trials) / trials."
+            if whole[row]
+            else "). Pass the integer number of trials for each proportion as sample_weight."
+        )
+        raise ValueError(
+            f"In {broken.size} of {len(y)} rows, y is not a whole count of successes out of "
+            f"integer trials (row {row}: y = {y[row]:.6g} at sample_weight {weights[row]:.6g}"
+            f"{remedy}"
+        )
+    return share, weights
+
+
+def rows_of(model, y, sample_weight, *, name: str = "sample_weight") -> tuple[NDArray, NDArray]:
+    """Apply ``contract_rows`` under the family and weight contract of ``model`` (fitted or not)."""
+    family = model._distribution or resolve_distribution(model._family_config)
+    semantics = model_weight_semantics(model)
+    return contract_rows(y, sample_weight, family=family, weight_semantics=semantics, name=name)
+
+
+def shared_rows(model, y, sample_weight) -> tuple[Any, Any]:
+    """Return ``(y, sample_weight)`` as a binomial ``SuperGLM`` reads them, unchanged for others.
+
+    A comparison passes its rows through this for each model in turn, so that every side receives
+    identical snapped proportions and trial counts.
+    """
+    if y is None or not isinstance(getattr(model, "_distribution", None), Binomial):
+        return y, sample_weight
+    y, trials = rows_of(model, y, sample_weight)
+    return y, None if sample_weight is None else trials
 
 
 def _check_frequency_counts(weights: NDArray, weight_semantics: str) -> None:
@@ -428,8 +512,8 @@ def validate_fit_input(
     # validate_response() performs the universal finite check together with the
     # family-domain check, so avoid scanning the response twice here.
     y_arr = _finite_vector("y", y, n_rows, require_nonempty=True, check_finite=False)
-    weight_arr = contract_weights(
-        sample_weight, n_rows, family=family, weight_semantics=weight_semantics
+    y_arr, weight_arr = contract_rows(
+        y_arr, sample_weight, family=family, weight_semantics=weight_semantics
     )
     offset_arr = validate_prediction_offset(offset, n_rows, frame=frame)
     validate_response(y_arr, family)

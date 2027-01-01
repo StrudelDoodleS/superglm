@@ -322,24 +322,25 @@ UNIT_INTERVAL = MeanDomain(positive=True, upper=1.0, clip=(1e-7, 1 - 1e-7), star
 class ResponseSupport:
     """The responses a family's density is defined on; ``check`` refuses any other.
 
-    Nonnegative, strictly positive when ``positive``, or 0 and 1 only when
-    ``binary``. ``family`` names the class in the refusal, so a subclass is
-    refused in its parent's words.
+    Accepts responses in ``[0, 1]`` when ``share`` is set, strictly positive
+    responses when ``positive`` is set, and non-negative responses otherwise.
+    ``family`` names the class in the refusal, so a subclass is refused under
+    its parent's name.
     """
 
     family: str
     positive: bool = False
-    binary: bool = False
+    share: bool = False
 
     def check(self, y: NDArray) -> None:
-        if self.binary:
-            bad = ~np.isin(y, [0, 1])
+        if self.share:
+            bad = (y < 0.0) | (y > 1.0)
             if np.any(bad):
-                n_bad = int(np.sum(bad))
-                vals = np.unique(y[bad])[:5]
                 raise ValueError(
-                    f"{self.family} family requires y in {{0, 1}}, "
-                    f"but found {n_bad} invalid values (e.g. {vals})."
+                    f"{self.family} family requires y in [0, 1] (0/1 or a success proportion), "
+                    f"but found {int(np.sum(bad))} outside [0, 1] "
+                    f"(e.g. {np.unique(y[bad])[:5]}). If y holds success counts, "
+                    "pass y / trials as y and sample_weight=trials."
                 )
         elif self.positive:
             if np.any(y <= 0.0):
@@ -664,18 +665,24 @@ class NegativeBinomial:
 
 
 class Binomial:
-    """Bernoulli distribution with variance ``V(mu) = mu * (1 - mu)``.
+    """Binomial distribution for 0/1 outcomes or multi-trial proportions, ``V(mu) = mu * (1 - mu)``.
 
-    For binary responses ``y`` in ``{0, 1}`` (single-trial Bernoulli GLM;
-    multi-trial ``Binomial(n, p)`` counts are not modelled). Under the default
-    ``weight_semantics="prior"``, non-unit ``sample_weight`` scales the
-    exponential-dispersion prior weight (and warns via
-    :class:`PriorWeightLatticeWarning`); under ``weight_semantics="frequency"``,
-    ``sample_weight`` is a case/replication weight.
+    For single-trial rows, ``y`` is 0 or 1. For multi-trial rows under the default
+    ``weight_semantics="prior"``, ``y`` is the proportion of successes in ``[0, 1]`` and
+    ``sample_weight`` is the integer number of trials (for example, 30 successes in 200 trials
+    is ``y = 0.15`` with ``sample_weight = 200``). Expanding the rows to one trial per row gives
+    the same fitted model whenever both fits use the same knots and blank-row values. Under
+    ``"prior"``, knots placed by ``"quantile_rows"`` or ``"quantile_tempered"``, curve centring,
+    ``missing="average"``, BIC and row-dispersion diagnostics (``sandwich_covariance()`` without
+    ``cluster=``, ``offset_check()``, ``curve_check()``, ``compare()``, ``vuong_test()``) count
+    rows rather than trials; supply paired 0/1 rows under ``weight_semantics="frequency"`` to
+    count trials there. Proportions snap to the nearest integer count over their trials and must
+    lie within ``0.001`` of it (three decimal places suffice up to 500 trials). Fractional prior
+    weights are permitted only on 0/1 rows and emit :class:`PriorWeightLatticeWarning`.
     """
 
     mean_domain = UNIT_INTERVAL
-    response_support = ResponseSupport("Binomial", binary=True)
+    response_support = ResponseSupport("Binomial", share=True)
 
     @property
     def scale_known(self) -> bool:
@@ -698,9 +705,14 @@ class Binomial:
         return -2.0 * np.ones_like(mu)
 
     def deviance_unit(self, y: NDArray, mu: NDArray) -> NDArray:
-        """Bernoulli unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
+        """Binomial unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
-        # For Bernoulli y in {0,1}: d = -2[y·log(μ) + (1-y)·log(1-μ)]
+        if np.any((y > 0.0) & (y < 1.0)):
+            # Sum D(y, μ) + D(1-y, 1-μ) with D(a, m) = a log(a/m) - a + m >= 0 to avoid
+            # cancellation below 0 near y = μ.
+            exact = _poisson_half_deviance(y, mu_safe) + _poisson_half_deviance(1 - y, 1 - mu_safe)
+            return 2 * exact
+        # On 0/1 rows the saturated log-likelihood is 0.
         return -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
@@ -838,7 +850,7 @@ def validate_response(y: NDArray, family: Distribution) -> None:
     """Validate the response vector for the given family.
 
     Raises ValueError for a response outside the family's declared
-    ``response_support`` (non-binary for binomial, negative for Poisson),
+    ``response_support`` (outside ``[0, 1]`` for binomial, negative for Poisson),
     then runs the family's own ``validate_response`` hook.
     """
     if not np.all(np.isfinite(y)):

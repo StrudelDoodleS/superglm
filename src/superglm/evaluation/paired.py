@@ -261,8 +261,12 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
+    from superglm.model.input_validation import shared_rows
+
     if X is not None and y is not None and np.ndim(y) == 0:
         y = np.full(len(as_eager_frame(X)), y)
+    for name, model in (("a", a), ("b", b)):
+        y, sample_weight = _read_as(name, shared_rows, model, y, sample_weight)
     bounded = _reads_bounds(truncation, censored, X, y, sample_weight, (a, b))
     if truncation is None and censored is None:
         _warn_bounded(a, b, "compare", remedy=_PASS_BOUNDS)

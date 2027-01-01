@@ -597,10 +597,21 @@ def tail_rows_readable(link: object, y: NDArray, eta: NDArray, weights: NDArray)
     )
 
 
+def own_share_log_lik(y: NDArray) -> NDArray:
+    """Return the saturated binomial log-likelihood per trial, ``y log y + (1 - y) log(1 - y)``.
+
+    Returns ``0.0`` where ``y`` is 0 or 1.
+    """
+    split = (y > 0.0) & (y < 1.0)
+    share, own = y[split], np.zeros(y.shape)
+    own[split] = share * np.log(share) + (1.0 - share) * np.log1p(-share)
+    return own
+
+
 def tail_deviance(link: object, y: NDArray, eta: NDArray, weights: NDArray) -> NDArray:
-    """``-2 w l`` per row at the unclipped ``eta``: the binomial unit deviance, unclipped."""
+    """Return each row's weighted binomial deviance ``w * d(y, mu)`` at the unclipped ``eta``."""
     with np.errstate(invalid="ignore"):
-        return -2.0 * weights * tail_rows(link, y, eta)[0]
+        return -2.0 * weights * (tail_rows(link, y, eta)[0] - own_share_log_lik(y))
 
 
 def likelihood_deviance(
@@ -880,7 +891,7 @@ class HeldRows:
     non-event's score of ``tail_rows``:
 
     ================= ======================================================
-    unit deviance     ``-2 [y log p + (1 - y) log(1 - p)]``
+    unit deviance     ``-2 [y log p + (1 - y) log(1 - p)]`` minus the same at ``p = y``
     response residual ``y - p = y (1 - p) - (1 - y) p``
     Pearson residual  ``(y - p) / sqrt(p (1 - p)) = y sqrt(e1 / e0) - (1 - y) sqrt(e0 / e1)``
     working residual  ``(y - p) / p' = y / e0 - (1 - y) / e1``
@@ -932,7 +943,7 @@ class HeldRows:
 
     @property
     def deviance(self) -> NDArray:
-        return -2.0 * _by_outcome(self.y, self.log_p, self.log_q)
+        return -2.0 * (_by_outcome(self.y, self.log_p, self.log_q) - own_share_log_lik(self.y))
 
     @property
     def complement(self) -> NDArray:
@@ -969,13 +980,13 @@ class HeldRows:
             event = np.where(np.isinf(self.non_event_score), np.exp(-self.eta), event)
             return _by_outcome(self.y, event, -1.0 / self.event_score)
 
-    def weighted_log_likelihood(self, weights: NDArray) -> NDArray:
-        """``w`` times the binomial log likelihood, an exact 0 on a row of weight 0.
+    def _weighted_kernel(self, weights: NDArray) -> NDArray:
+        """Return ``w`` times the per-trial log-likelihood kernel without the binomial coefficient.
 
-        ``y (w log p) + (1 - y) (w log(1 - p))``. The one term an
-        ordinary predictor overflows is the cloglog non-event's ``log(1 - p) =
-        -e^eta``, from ``eta = 709.8``: there ``w log(1 - p)`` is ``-e^(eta +
-        log w)``, the row's float64 value wherever it has one.
+        Computes ``y (w log p) + (1 - y) (w log(1 - p))``, returning ``-0.0`` at weight 0.
+        The one term an ordinary predictor overflows is the cloglog non-event's ``log(1 - p) =
+        -e^eta``, from ``eta = 709.8``: there ``w log(1 - p)`` is ``-e^(eta + log w)``, the
+        row's float64 value wherever it has one.
         """
         weight = np.asarray(weights, dtype=np.float64)[self.index]
         with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
@@ -986,10 +997,22 @@ class HeldRows:
             rows = _by_outcome(self.y, weight * self.log_p, non_event)
         return np.where(weight > 0.0, rows, -0.0)
 
+    def weighted_log_likelihood(self, weights: NDArray) -> NDArray:
+        """Return each held row's binomial log-likelihood for ``weights`` trials (0 at weight 0)."""
+        from scipy.special import betaln
+
+        rows, split = self._weighted_kernel(weights), (self.y > 0.0) & (self.y < 1.0)
+        trials = np.asarray(weights, dtype=np.float64)[self.index][split]
+        yes = trials * self.y[split]
+        # Add log C(trials, yes) = -(betaln(yes + 1, trials - yes + 1) + log1p(trials)); 0 at 0.
+        rows[split] -= betaln(yes + 1.0, trials - yes + 1.0) + np.log1p(trials)
+        return rows
+
     def weighted_deviance(self, weights: NDArray) -> NDArray:
         """``w`` times the unit deviance, an exact 0 on a row of weight 0."""
+        own = np.asarray(weights, dtype=np.float64)[self.index] * own_share_log_lik(self.y)
         with np.errstate(over="ignore"):
-            return -2.0 * self.weighted_log_likelihood(weights)
+            return -2.0 * (self._weighted_kernel(weights) - own)
 
     def pearson(self, weights: NDArray) -> NDArray:
         """``sqrt(w)`` times the Pearson residual, an exact 0 on a row of weight 0.

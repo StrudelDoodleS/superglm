@@ -523,9 +523,10 @@ def _expected_refusals(family: Case) -> tuple[str | None, ...]:
     if family.lineage == "binomial":
         return tuple(
             None
-            if y in (0.0, 1.0)
-            else "Binomial family requires y in {0, 1}, but found 1 invalid values "
-            f"(e.g. {np.array([y])})."
+            if 0.0 <= y <= 1.0
+            else "Binomial family requires y in [0, 1] (0/1 or a success proportion), "
+            f"but found 1 outside [0, 1] (e.g. {np.array([y])}). If y holds success counts, "
+            "pass y / trials as y and sample_weight=trials."
             for y in (-1.0, 0.0, 0.5, 1000.0)
         )
     if family.label == "hooked family":

@@ -94,6 +94,8 @@ Libraries and uses not covered yet, and the gap each could close:
 | `Binomial` | statsmodels | Plain model: log-odds, probabilities, standard errors and log-likelihood, 1e-5 of a standard error | `test_outside_answers.py`; `outside_answers_statsmodels.py` (`outside_answers_books.py` writes the datasets, `outside_answers_keep.R` stores R answers) | PR |
 | | mgcv | One curve by REML: 0.001 of a standard error | the same; `outside_answers_mgcv.R` | PR |
 | | statsmodels, mgcv | Conversion by channel, and with a curve at a given smoothing: predictions and standard errors 1e-7 | | by hand, 24 December 2026 |
+| | R's `glm` | Multi-trial proportions, plain model, logit: coefficients (1e-8), deviance, null deviance, log-likelihood, AIC and BIC (1e-9), and deviance residuals (1e-7) | `test_binomial_trials.py` | PR |
+| | own reference | Multi-trial proportions against expanded one-trial-per-row fits (curve by REML, four links: 1e-5 of a standard error) and against SciPy's binomial law (quantile residuals, log score, CRPS to 1e-9) | the same | PR |
 | | pscl | The yes/no half of a two-model hurdle, complementary log-log link, no curves: 1e-6 | `test_outside_pins.py` | PR |
 | | mgcv | All terms: 14 of 18 agree, 3 are close, 1 is off | | sweep |
 | `NegativeBinomial` | mgcv | Size found with REML: 10% and 5% on two books | `test_nb_theta_estimation_correctness.py`; `dispersion_mgcv_reference.R` | PR |

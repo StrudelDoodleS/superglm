@@ -514,9 +514,9 @@ def _splice_law(
 
 def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> RowLaw:
     from superglm._frame import as_eager_frame
-    from superglm._utils import contract_weights
     from superglm.distributions import Binomial
     from superglm.evaluation.forecast import _retained_glm_rows
+    from superglm.model.input_validation import rows_of
     from superglm.solvers.dispersion import model_weight_semantics
 
     if getattr(model, "result", None) is None:
@@ -527,7 +527,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     response = np.asarray(y, dtype=np.float64)
     if response.shape != (n,):
         raise ValueError(f"y must give one outcome per row ({n})")
-    weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
+    response, weights = rows_of(model, response, sample_weight)
     positions = np.flatnonzero(weights > 0.0)
     rows, kept_offset = _retained_glm_rows(X, offset, n, positions)
     if isinstance(family, Binomial):
@@ -548,8 +548,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     cdf, log_score, crps, lattice, lower = _glm_family_law(
         family, kept, outcome, precision, dispersion, complement
     )
-    upper = 1.0 if isinstance(family, Binomial) else np.inf
-    _refuse_outside_support(type(family).__name__, outcome, positions, lower, upper)
+    _refuse_outside_support(type(family).__name__, outcome, positions, lower, np.inf)
     # A count law reads the outcome y as the count w y, on its lattice when y is a recorded
     # rate, a whole count k stored as k / w.
     quasi = (recorded_count(outcome, precision) / precision != outcome) & lattice
@@ -691,7 +690,7 @@ def _glm_family_law(
                 "actual_expected_table() without above= instead."
             )
         failure = 1.0 - mu if complement is None else complement
-        return (*_binomial_law(mu, failure, w * y, trials), True, 0.0)
+        return (*_binomial_law(mu, failure, np.rint(w * y), trials), True, 0.0)
     raise ValueError(
         f"a {type(family).__name__} SuperGLM has no law here for the log score or the CRPS; "
         "compare its predicted means with a score for the mean (which='squared_error', "
@@ -974,7 +973,7 @@ def _negative_binomial_cdf(mean: NDArray, size: NDArray, w: NDArray) -> RowCdf:
 
 def _binomial_law(
     p: NDArray, q: NDArray, successes: NDArray, trials: NDArray
-) -> tuple[RowCdf, Callable[[], NDArray], Callable[[], NDArray]]:
+) -> tuple[GridCdf, Callable[[], NDArray], Callable[[], NDArray]]:
     """The share ``C / n`` with ``C`` binomial of ``n`` trials, at ``successes = n y``.
 
     ``p`` and its complement ``q`` are the model's, each at the row's own predictor, so a
@@ -1007,6 +1006,20 @@ def _binomial_law(
         return _binomial_crps(p, q, successes, trials) / trials
 
     return cdf, log_score, crps
+
+
+def binomial_tails(p: NDArray, q: NDArray, yes: NDArray, trials: NDArray) -> tuple[NDArray, ...]:
+    """Return ``(P(C < k), P(C <= k), P(C >= k), P(C > k))`` for ``C ~ Binomial(trials, p)``.
+
+    Each tail is evaluated directly on its own side from ``p`` and its complement ``q`` at
+    ``k = yes``, clamping ``P(C <= k) >= P(C < k)`` and ``P(C > k) <= P(C >= k)`` against
+    floating-point rounding.
+    """
+    law, at = _binomial_law(p, q, yes, trials)[0], np.arange(len(p))
+    below, own = (yes - 1.0) / trials, yes / trials
+    less, from_own = law.point(below, at), law.point(below, at, above=True)
+    up_to, more = law.point(own, at), law.point(own, at, above=True)
+    return less, np.maximum(less, up_to), from_own, np.minimum(from_own, more)
 
 
 #: A binomial row's first window reaches this many standard deviations, and
@@ -1051,17 +1064,15 @@ _BINOMIAL_BLOCK = 1 << 20
 
 
 def _binomial_crps(p: NDArray, q: NDArray, s: NDArray, n: NDArray) -> NDArray[np.float64]:
-    """``crps(C, s) = sum_k (F(k) - 1{s <= k})^2`` over cells ``k = 0, ..., n - 1``, ``C``
-    binomial of ``n`` trials, plus ``(k + 1 - s)(1 - 2 F(k))`` for a count ``s`` inside cell ``k``.
+    """Return ``sum_k (F(k) - 1{s <= k})^2`` over ``k = 0, ..., n - 1`` for integer count ``s``.
 
-    The sum runs over the whole support (Jordan, Krueger and Lerch 2019, *J. Stat. Softw.*
-    90(12), Appendix A.5). Below a cell ``lo`` each term is within ``2 F(lo)`` of 0 or 1, and
-    above ``hi`` within ``2 S(hi)``, so a row sums ``F(k)^2`` below ``s`` and ``S(k)^2`` from it
-    (the side that keeps its digits) on ``[lo, hi]`` and counts the 1s outside. The window
-    holds once ``2 (lo F(lo) + (n - 1 - hi) S(hi))`` is at most ``u`` times the score, and
-    otherwise doubles; the first reaches ten standard deviations each side, so a row reads
-    about ``20 sqrt(n p q)`` cells, whatever its trials. ``q`` is the model's complement of
-    ``p``, which every probability, bound and spread here reads.
+    Evaluates the CRPS of ``C ~ Binomial(n, p)`` over its support (Jordan, Krueger and Lerch
+    2019, *J. Stat. Softw.* 90(12), Appendix A.5). Below ``lo`` each term is within ``2 F(lo)``
+    of 0 or 1, and above ``hi`` within ``2 S(hi)``, so each row sums ``F(k)^2`` below ``s`` and
+    ``S(k)^2`` from ``s`` on ``[lo, hi]`` and counts the 1s outside. The window stops once
+    ``2 (lo F(lo) + (n - 1 - hi) S(hi))`` is at most ``u`` times the score, otherwise doubling;
+    the first window spans ten standard deviations each side (about ``20 sqrt(n p q)`` cells).
+    ``q`` is the model's complement of ``p``, read by every probability, bound and spread here.
     """
     total = np.empty(len(p))
     half = np.ceil(_BINOMIAL_REACH * np.sqrt(n * p * q)) + _BINOMIAL_CELLS
@@ -1100,20 +1111,13 @@ def _binomial_window(
         term[below] = _binomial_below(k[below], n[rows], p[rows], q[rows])
         term[~below] = _binomial_above(k[~below], n[other], p[other], q[other])
         inside[first:stop] = np.add.reduceat(term * term, local)
-    up = np.ceil(s)
-    ones = np.maximum(lo - up, 0.0) + np.maximum(up - 1.0 - hi, 0.0)
-    cell = np.clip(np.floor(s), 0.0, n - 1.0)
-    rest = np.where(s > cell, np.maximum(cell + 1.0 - s, 0.0), 0.0)
-    split = np.flatnonzero(rest)
-    step = np.zeros(len(p))
-    below_cell = _binomial_below(cell[split], n[split], p[split], q[split])
-    step[split] = rest[split] * (1.0 - 2.0 * below_cell)
+    ones = np.maximum(lo - s, 0.0) + np.maximum(s - 1.0 - hi, 0.0)
     outside = np.zeros(len(p))
     left, right = np.flatnonzero(lo > 0.0), np.flatnonzero(hi < n - 1.0)
     outside[left] = lo[left] * _binomial_below(lo[left], n[left], p[left], q[left])
     beyond = _binomial_above(hi[right], n[right], p[right], q[right])
     outside[right] += (n[right] - 1.0 - hi[right]) * beyond
-    return inside + ones + step, 2.0 * outside
+    return inside + ones, 2.0 * outside
 
 
 __all__ = ["RowLaw", "distribution_function_reason", "law_offsets", "row_law", "same_rows"]

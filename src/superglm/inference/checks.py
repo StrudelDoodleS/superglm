@@ -104,6 +104,7 @@ import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
 from scipy import special
 
+from superglm._count_lattice import row_trials
 from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale, solved_size
@@ -399,10 +400,9 @@ def _simulate_response(
         return drawn
 
     if isinstance(family, Binomial):
-        # As in `_quantile_residuals`: the prior likelihood's masses at y in {0, 1}
-        # do not sum to one for w != 1, so no uniform PIT exists; Bernoulli(mu)
-        # keeps the envelope a valid reference band.
-        return rng.binomial(n=1, p=mu).astype(float)
+        # Draw success proportions over the trial counts used by _quantile_residuals.
+        trials = row_trials(weights, weight_semantics)
+        return rng.binomial(n=trials.astype(np.int64), p=mu) / trials
 
     return None
 
@@ -2581,6 +2581,8 @@ def actual_expected_table(
         ``by`` does not hold one value per row, ``above`` is neither one finite amount nor one
         per row (or is a string), or ``above`` is combined with ``replicates``.
     """
+    from superglm.model.input_validation import rows_of
+
     level_alpha = _check_alpha(alpha)
     family = getattr(model, "_distribution")
     y_input = np.asarray(y)
@@ -2602,6 +2604,7 @@ def actual_expected_table(
         None if sample_weight is None else weights,
         offset,
     )
+    weights = rows_of(model, metrics._y, weights)[1]
     kept = np.flatnonzero(weights > 0.0)
     w, mu, response = weights[kept], metrics._mu[kept], metrics._y[kept]
     center = None

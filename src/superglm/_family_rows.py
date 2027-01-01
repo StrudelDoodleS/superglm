@@ -340,8 +340,9 @@ def _warmup_family_rows() -> None:
 def _unit_deviance(family: Any, y: NDArray, mu: NDArray) -> tuple[NDArray, NDArray]:
     """``family.deviance_unit(y, mu)`` of one block, and the rows left to that method."""
     kind, none = type(family), _NO_ROWS
-    if kind is NegativeBinomial:
-        return family.deviance_unit(y, mu), none  # compiled, in chunks of its own
+    if kind is NegativeBinomial or (kind is Binomial and np.any((y > 0.0) & (y < 1.0))):
+        # NegativeBinomial is compiled in its own chunks; binomial shares need the saturated term.
+        return family.deviance_unit(y, mu), none
     if kind is Binomial:
         first, second, out, rest = np.empty((4, y.size))
         _bernoulli_arguments(mu, 1e-15, 1 - 1e-15, first, second)

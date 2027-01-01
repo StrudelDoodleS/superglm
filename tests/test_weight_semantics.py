@@ -1189,13 +1189,12 @@ class TestTheContractReachesTheSmoothingParameters:
 
 
 class TestTheBinomialPriorFormIsNotNormalised:
-    """``w Y ~ Binomial(w, mu)`` needs y on ``{0, 1/w, ..., 1}``.
+    """Pins that ``w Y ~ Binomial(w, mu)`` requires a whole trial count ``w``.
 
-    ``validate_response`` pins y to ``{0, 1}``, so only the all-failure and
-    all-success outcomes are reachable and their masses sum to one only at
-    ``w == 1``.  The binomial coefficient is exactly 1 at both endpoints, which
-    makes each term look exact on its own -- that is what makes this easy to
-    miss, and it is not the same thing as a distribution.
+    At a fractional ``w`` only the all-failure and all-success outcomes are accepted
+    and their endpoint weights ``(1 - mu)**w`` and ``mu**w`` sum to one only at ``w == 1``.
+    Because the binomial coefficient is 1 at both endpoints, each term looks valid on its
+    own even though the pair does not form a normalised probability distribution.
     """
 
     def test_the_two_reachable_masses_only_normalise_at_unit_weight(self):
@@ -1245,8 +1244,13 @@ class TestTheBinomialPriorFormIsNotNormalised:
             ).fit(frame, y, sample_weight=rng.integers(1, 4, len(frame)).astype(float))
         assert [c for c in caught if issubclass(c.category, PriorWeightLatticeWarning)] == []
 
+    @pytest.mark.pins_behaviour
     def test_the_residual_stays_contract_invariant_so_the_pit_stays_uniform(self):
         """The residual cannot invert a likelihood that is not normalised.
+
+        Pins that a fractional prior weight falls back to single-trial quantile residuals so
+        the PIT stays uniform; integer prior weights represent trials and invert their own
+        binomial law (see ``test_binomial_trials.py``).
 
         A randomized quantile residual is a probability-integral transform, so
         it is only valid if the masses it splits sum to one. The prior form's
@@ -1266,7 +1270,7 @@ class TestTheBinomialPriorFormIsNotNormalised:
         frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
         linear = 0.5 + 0.8 * frame["x"].to_numpy()
         y = rng.binomial(1, 1.0 / (1.0 + np.exp(-linear))).astype(float)
-        weights = np.full(n, 3.0)
+        weights = np.full(n, 2.5)  # Fractional weight; an integer weight defines Binomial(w, mu).
 
         model = SuperGLM(
             family=Binomial(),
@@ -1705,8 +1709,10 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         deleted = fitted(frame.loc[carried].reset_index(drop=True), y[carried], weights[carried])
         assert with_zeros == pytest.approx(deleted, rel=1e-12)
 
+    @pytest.mark.pins_behaviour
     def test_the_warning_counts_only_the_carried_rows(self):
-        """When it does fire, zero rows must not inflate the figure."""
+        """Pins that zero-weight rows do not inflate the warning count at fractional weights,
+        as counting them would misreport how many rows carry non-integer prior weights."""
         import warnings as warnings_module
 
         from superglm import PriorWeightLatticeWarning
@@ -1716,7 +1722,7 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         frame = pd.DataFrame({"x": rng.uniform(0.0, 1.0, n)})
         linear = 0.5 + 0.8 * frame["x"].to_numpy()
         y = rng.binomial(1, 1.0 / (1.0 + np.exp(-linear))).astype(float)
-        weights = np.full(n, 3.0)
+        weights = np.full(n, 2.5)
         weights[:5] = 0.0
 
         with warnings_module.catch_warnings(record=True) as caught:
@@ -1729,7 +1735,7 @@ class TestTheContractsAgreeAtUnitWeightNotAtIntegerWeight:
         message = next(
             str(c.message) for c in caught if issubclass(c.category, PriorWeightLatticeWarning)
         )
-        assert message.startswith(f"{n - 5} of {n} rows")
+        assert f"{n - 5} of {n} rows" in message
 
 
 class TestPriorRateEvaluationIsQuiet:

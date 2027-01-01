@@ -113,12 +113,10 @@ def coerce_dataset(
     frame = as_eager_frame(X)
     if len(frame) != n_obs:
         raise ValueError(f"{name}_data X and y lengths differ.")
-    sample_weight = _validate_evaluation_weights(
-        sample_weight,
-        n_obs,
-        family=family,
-        weight_semantics=weight_semantics,
-    )
+    from superglm.model.input_validation import contract_rows
+
+    y, weights = contract_rows(y, sample_weight, family=family, weight_semantics=weight_semantics)
+    sample_weight = None if sample_weight is None else weights
     if offset_parameters is not None:
         offset = parameter_offsets(name, offset, offset_parameters, frame)
     elif offset is not None:

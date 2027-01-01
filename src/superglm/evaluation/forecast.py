@@ -714,9 +714,9 @@ def _glm_forecast(
     model: Any, X: Any, y: Any, sample_weight: Any, exposure: Any, offset: Any
 ) -> Forecast:
     from superglm._frame import as_eager_frame
-    from superglm._utils import contract_weights
     from superglm._weight_units import likelihood_scale
     from superglm.distributions import NegativeBinomial
+    from superglm.model.input_validation import rows_of
     from superglm.solvers.dispersion import model_weight_semantics
 
     if getattr(model, "result", None) is None:
@@ -724,8 +724,7 @@ def _glm_forecast(
     family = model._distribution
     semantics = model_weight_semantics(model)
     n = len(as_eager_frame(X))
-    response = _vector("y", y, n)
-    weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
+    response, weights = rows_of(model, _vector("y", y, n), sample_weight)
     positions = np.flatnonzero(weights > 0.0)
     exposure_values = _exposure(exposure, n, positions)
     rows, kept_offset = _retained_glm_rows(X, offset, n, positions)
