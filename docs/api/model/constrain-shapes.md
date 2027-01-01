@@ -10,8 +10,9 @@ term together with every interaction that contains it, or give an interaction
 `max_step(up, down, per=)`, which limits how fast the relativity changes over a
 distance `per` in the input's units, or, without `per=`, from one ordered level
 to the next. A [point anchor](../../how-to/constrain-a-smooth.md#point-anchors)
-fixes a continuous spline's centred multiplier at one input on a log or
-shifted-log link. Join several with `&`. The predicted rate also depends
+fixes the number a continuous spline shows at one input. NEON: The numbers of a cap, a step limit
+and an anchor are factors on a log link, odds ratios on a logit link and amounts added on any other.
+Join several with `&`. The predicted rate also depends
 on the intercept and other terms.
 For spline terms
 declared with `Constraint.postfit`,

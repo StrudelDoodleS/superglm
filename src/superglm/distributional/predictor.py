@@ -21,7 +21,7 @@ from superglm.diagnostics.separation import LevelClaims
 from superglm.distributional.family import ParameterSpec
 from superglm.distributional.offsets import normalize_offset, shape_fit_offsets, sum_offset_sources
 from superglm.distributional.weights import ResolvedLikelihoodWeights
-from superglm.features._spline_config import clear_shape_rules, set_shape_rules
+from superglm.features._spline_config import clear_shape_rules
 from superglm.features.constraint import ConstraintRules, RuledTerm, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.missing import BLOCK, number_readers, numbers_of
@@ -37,7 +37,7 @@ from superglm.group_matrix import (
     SparseSSPGroupMatrix,
     SupportCompressedSSPGroupMatrix,
 )
-from superglm.links import Link, _is_shifted_log_link, is_multiplicative, resolve_link
+from superglm.links import Link, is_multiplicative, resolve_link
 from superglm.offset_input import predictor_offset_features
 from superglm.reml.penalty_algebra import build_penalty_components
 from superglm.terms import check_column_label, check_column_texts
@@ -47,8 +47,7 @@ from superglm.types import FeatureSpec, PenaltyComponent
 class ShapeConstraintIgnoredWarning(UserWarning):
     """A feature asked for a fit-time shape constraint the fit cannot apply.
 
-    SuperLSS warns when a term states no constraint rows for the rule, when a
-    cap or a step limit sits on a link that does not multiply, or when the rule
+    NEON: SuperLSS warns when a term states no constraint rows for the rule or when the rule
     cannot be applied as written; ``SuperGLM.fit_path`` warns because it takes
     no constraint rows. Each fits the term unconstrained, for the rules it
     cannot apply, and says so.
@@ -88,76 +87,6 @@ def _without_rules(predictor: Predictor, drop: Callable[[str, str], bool]) -> Pr
                     clear_shape_rules(basis)
                 elif isinstance(basis, RuledTerm):
                     basis._constraint_rules = ConstraintRules(())
-        features[name] = spec
-    return replace(predictor, features=features)
-
-
-# Rules that bound a printed relativity: the multiplier a term gives only on a link whose inverse
-# is ``c + exp(eta)``.
-_RELATIVITY_RULES = ("cap", "max_step", "anchor")
-
-
-def _relativity_rules_on_log_links_only(
-    predictor: Predictor, parameter: ParameterSpec | None, must_hold: bool = False
-) -> Predictor:
-    """``predictor`` without the caps and step limits it cannot hold on its link, said once each.
-
-    On another link a term adds to the parameter instead of multiplying it, so a cap's bounds
-    would bind a sum read as if it were a product; the feature keeps its other rules. With
-    ``must_hold`` it is refused. So is an anchor always, whose value is what the fit is for.
-    """
-    if parameter is None or _is_shifted_log_link(resolve_predictor_link(parameter, predictor)):
-        return predictor
-    for name, ispec in predictor.interaction_specs.items():
-        if any(rule.kind in _RELATIVITY_RULES for rule in rules_of(ispec)):
-            raise ValueError(
-                f"Interaction {name!r}: {rules_of(ispec).describe()} bounds a relativity, which "
-                f"needs a log link. Drop the rule, or give {predictor.name} a log link"
-            )
-    features = {}
-    for name, spec in predictor.features.items():
-        rules = rules_of(spec)
-        dropped = tuple(r for r in rules if r.mode == "fit" and r.kind in _RELATIVITY_RULES)
-        anchored = any(r.kind == "anchor" for r in dropped)
-        if rules.against or (dropped and must_hold) or anchored:
-            target = "anchor" if anchored else "cap"
-            raise ValueError(
-                f"Feature {name!r}: {rules.describe()} bounds a relativity, which needs a log "
-                f"link. Drop the {target}, or give {predictor.name} a log link"
-            )
-        if dropped:
-            kept = ConstraintRules(tuple(r for r in rules if r not in dropped))
-            # A term's rules reach together, so the dropped rule's interactions lose it too.
-            if not rules.reaches_interactions:
-                left = "the term keeps its other rules"
-            elif kept.rules:
-                left = (
-                    "it is held neither on the term nor on its interactions, and the term's "
-                    "other rules still reach them"
-                )
-            else:
-                left = (
-                    "it is held neither on the term nor on its interactions, which are fitted "
-                    "as if it were not written"
-                )
-            warnings.warn(
-                f"SuperLSS ignores {ConstraintRules(dropped).describe()} on "
-                f"{predictor.name}:{name}: a cap or a step limit bounds a relativity, which a term "
-                f"on this link adds to rather than multiplies; {left}",
-                ShapeConstraintIgnoredWarning,
-                stacklevel=4,
-            )
-            spec = copy.deepcopy(spec)
-            bases = (
-                (spec._spline_obj, spec._spline)
-                if isinstance(spec, OrderedCategorical)
-                else (spec,)
-            )
-            for basis in bases:
-                if isinstance(basis, _SplineBase):
-                    set_shape_rules(basis, kept if kept.rules else None)
-                elif isinstance(basis, RuledTerm):
-                    basis._constraint_rules = kept
         features[name] = spec
     return replace(predictor, features=features)
 
@@ -785,11 +714,6 @@ def compile_predictors(
     # A ``Constraint.postfit`` rule repairs the fitted curve afterwards
     # (``SuperLSS.apply_shape_postfit``, ``shape_repair.py``), so it is fitted without.
     predictor_tuple = tuple(_without_postfit_rules(predictor) for predictor in predictor_tuple)
-    by_name = {parameter.name: parameter for parameter in parameter_tuple}
-    predictor_tuple = tuple(
-        _relativity_rules_on_log_links_only(predictor, by_name.get(predictor.name), rules_must_hold)
-        for predictor in predictor_tuple
-    )
     _validate_predictor_order(parameter_tuple, predictor_tuple)
     boundary_tuple = (
         tuple(() for _ in predictor_tuple)
@@ -858,6 +782,7 @@ def compile_predictors(
                     term_coordinates=True,
                     intercept=predictor.intercept,
                     parameter=predictor.name,
+                    link=link,
                     claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
                     # Non-mean parameters require at least ten informative blank rows for

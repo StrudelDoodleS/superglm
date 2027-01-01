@@ -411,10 +411,10 @@ def test_anchor_roundtrips_plain_data_pickle_and_python():
 
 
 @pytest.mark.parametrize(
-    "at,value", [(np.nan, 1.0), (np.inf, 1.0), (True, 1.0), (2, 0), (2, -1), (2, np.inf), (2, True)]
+    "at,value", [(np.nan, 1.0), (np.inf, 1.0), (True, 1.0), (2, np.inf), (2, True)]
 )
-def test_anchor_rejects_nonfinite_positions_or_nonpositive_values(at, value):
-    """An anchor's point is finite and its multiplier is finite and strictly positive."""
+def test_anchor_rejects_nonfinite_positions_or_values(at, value):
+    """NEON: An anchor's point and its value are finite."""
     with pytest.raises(ValueError, match="anchor"):
         C.anchor(at=at, value=value)
 
@@ -445,21 +445,27 @@ def test_incompatible_anchors_are_refused_before_fitting(rules):
         ).fit(X, y)
 
 
-@pytest.mark.parametrize("engine", ["glm", "lss"])
-def test_anchor_rejects_additive_links(engine):
-    """An anchor cannot silently acquire additive units or disappear on an identity link."""
+@pytest.mark.parametrize("value", [0, -1])
+def test_anchor_rejects_nonpositive_factors_at_the_fit(value):
+    """NEON: On a log link the value is a factor, and no factor is 0 or below."""
     X, y, _ = _book()
-    rule = C.anchor(at=8, value=1.1)
-    with pytest.raises(ValueError, match="anchor.*log link|log link.*anchor"):
-        if engine == "glm":
-            SuperGLM(
-                family="gaussian",
-                selection_penalty=0.0,
-                features={"x": Spline(kind="cr", k=6, constraint=rule)},
-            ).fit(X, y)
-        else:
-            family = GaussianLS()
-            SuperLSS(family, family.location(s("x", constraint=rule)), family.scale()).fit(X, y)
+    basis = Spline(kind="cr", k=6, constraint=C.anchor(at=8, value=value))
+    with pytest.raises(ValueError, match="anchor.*a factor; give a value above 0"):
+        SuperGLM(family="poisson", selection_penalty=0.0, features={"x": basis}).fit(X, y)
+
+
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+def test_anchor_holds_an_amount_on_additive_links(engine):
+    """NEON: On an identity link the curve is ``value`` above its average at the point."""
+    X, y, _ = _book()
+    term = s("x", kind="cr", k=6, constraint=C.anchor(at=8, value=-0.1))
+    if engine == "glm":
+        model = SuperGLM(family="gaussian", selection_penalty=0.0, terms=[term]).fit(X, y)
+    else:
+        family = GaussianLS()
+        model = SuperLSS(family, family.location(term), family.scale()).fit(X, y, lambdas=1.0)
+    there = np.asarray(model.predict(X.iloc[:1].assign(x=8.0)))[0]
+    assert there - np.mean(model.predict(X)) == pytest.approx(-0.1, abs=1e-8)
 
 
 def test_anchor_rejects_points_outside_the_training_range():

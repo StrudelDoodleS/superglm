@@ -651,14 +651,15 @@ def test_a_cap_is_centred_on_the_rows_under_prior_weights():
     assert printed.min() >= 0.8 - 1e-9 and 1.2 < printed.max() <= 1.25 + 1e-9
 
 
-def test_a_cap_on_a_link_that_adds_is_disclosed_and_dropped_keeping_the_shape():
-    """A cap bounds a relativity; on an identity link a term adds, so the cap would bind a sum."""
+def test_a_cap_on_a_link_that_adds_bounds_the_amount_beside_the_shape():
+    """NEON: The cap was dropped with a warning there. It bounds the curve around its average."""
     from superglm import GaussianLS, LambdaPolicy
 
     x = np.linspace(0.0, 1.0, 100)
     y = 2.0 + 4.0 * x + 0.1 * np.sin(np.arange(100))
     family = GaussianLS()
-    with pytest.warns(ShapeConstraintIgnoredWarning, match=r"cap\(0\.9, 1\.1\) on location:x"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ShapeConstraintIgnoredWarning)
         model = SuperLSS(
             family,
             family.location(
@@ -666,15 +667,15 @@ def test_a_cap_on_a_link_that_adds_is_disclosed_and_dropped_keeping_the_shape():
                     "x",
                     kind="cr",
                     k=6,
-                    constraint=INCREASING & Constraint.fit.cap(0.9, 1.1),
+                    constraint=INCREASING & Constraint.fit.cap(-0.5, 1),
                     lambda_policy=LambdaPolicy.fixed(0.1),
                 )
             ),
             family.scale(),
         ).fit(pd.DataFrame({"x": x}), y)
     location = model.predict_parameters(pd.DataFrame({"x": x}))["location"].to_numpy()
-    # The cap is gone (log(1.1) - log(0.9) is 0.2), the increasing rule kept.
-    assert np.ptp(location) > 3.0
+    shown = location - location.mean()
+    assert shown.min() == pytest.approx(-0.5, abs=1e-8) and shown.max() <= 1 + 1e-8
     assert np.min(np.diff(location)) >= -1e-9 * np.abs(location).max()
 
 
@@ -719,17 +720,21 @@ def test_a_step_limit_with_no_distance_on_a_spline_is_disclosed_and_names_per():
     assert _state(model).shape_fit is None
 
 
-def test_a_slope_limit_on_a_link_that_adds_is_disclosed_and_dropped():
+def test_a_slope_limit_on_a_link_that_adds_is_an_amount_a_unit():
+    """NEON: The limit was dropped with a warning there."""
     X, y = _data("gamma")
     family = GaussianLS()
     rule = INCREASING & Constraint.fit.max_step(0.01, per=1).below(5)
-    told = r"max_step\(0\.01, per=1\)\.below\(5\) on location:x.*the term keeps its other rules"
-    with pytest.warns(ShapeConstraintIgnoredWarning, match=told):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ShapeConstraintIgnoredWarning)
         model = SuperLSS(
             family, family.location(s("x", kind="cr", k=8, constraint=rule)), family.scale()
         ).fit_reml(X, y)
     location = model.predict_parameters(_GRID)["location"].to_numpy()
-    assert np.diff(location).min() >= -1e-9 and np.ptp(location) > 0.5
+    at = _GRID["x"].to_numpy()
+    slope = np.diff(location) / np.diff(at)
+    assert slope.min() >= -1e-9 and np.ptp(location) > 0.3
+    assert slope[at[1:] <= 5].max() == pytest.approx(0.01, rel=1e-6) and slope.max() > 0.02
 
 
 def test_the_rows_reported_as_binding_are_the_rows_the_face_holds():

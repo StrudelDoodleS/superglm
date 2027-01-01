@@ -1128,7 +1128,7 @@ class OrderedCategorical:
                 shifts = cap_shifts(self, levels[:base] + levels[base + 1 :])
                 capped = ~np.isnan(shifts[0])
                 D = np.delete(B - B[base], base, axis=0)[capped]
-                least, most = rule._log_bounds[:, None] + shifts[:, capped]
+                least, most = rule._predictor_bounds[:, None] + shifts[:, capped]
             else:
                 first = -np.inf if rule.lo is None else float(rule.lo)
                 last = np.inf if rule.hi is None else float(rule.hi)
@@ -1137,11 +1137,7 @@ class OrderedCategorical:
                 across = self._step_across_the_join()
                 if across is not None and rule.stretch == (None, None):
                     D, apart = np.vstack([D, B[:1] - B[-1:]]), np.append(apart, across)
-                if rule.per is None:
-                    up, down = cast(tuple[float, float], rule.bounds)
-                    least, most = np.log(1.0 - down), np.log(1.0 + up)
-                else:
-                    least, most = np.outer(rule._slope, apart)
+                least, most = np.outer(rule._slope, apart) if rule.per else rule._slope
             blocks += [D, -D]
             bounds += [np.full(len(D), least), np.full(len(D), -most)]
         A, b = np.vstack([B[:0], *blocks]), np.concatenate([np.zeros(0), *bounds])

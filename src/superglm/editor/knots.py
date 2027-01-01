@@ -747,6 +747,7 @@ def probe_build(
             lambda2=configured_lambda2(model),
             level_bindings=dict(bindings) if bindings else None,
             physical_rows=model._weight_semantics != FREQUENCY_WEIGHTS,
+            link=model._link,
         )
     if rules_must_hold:
         built: Any = compiled.specs[name]

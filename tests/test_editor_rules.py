@@ -289,7 +289,8 @@ def test_what_a_term_cannot_take_is_refused_at_once_in_the_librarys_words(term, 
 
 
 @pytest.mark.parametrize("term", ["x", "area", "power:x"])
-def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
+def test_a_cap_of_factors_is_refused_where_the_curve_is_an_amount(term):
+    """NEON: The change is refused as it is staged, and not at the refit."""
     X, y = _rows(SMALL)
     family = sg.TweedieLSS()
     if ":" in term:
@@ -299,7 +300,7 @@ def test_a_cap_is_refused_where_the_curve_is_not_a_relativity(term):
     else:
         terms = [sg.s("x", k=6), sg.cat("area")]
         session = _open(sg.SuperGLM(family="gaussian", terms=terms).fit(X, y), n=SMALL)
-    with pytest.raises(EditorValueError, match="needs? a log link"):
+    with pytest.raises(EditorValueError, match="bounds that contain 0"):
         session.stage_structural("rules", term, _change(CAP))
 
 

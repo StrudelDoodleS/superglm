@@ -424,7 +424,7 @@ def warn_separated_predictions(
 
     ``hits`` holds ``(kind, text)`` pairs per term; ``beyond`` lists clamped-value counts;
     ``driven`` lists counts of rows landing on boundary-driven curve ranges;
-    ``caps`` controls whether log-link relativity cap remedies are included.
+    ``caps`` controls whether fit-time cap remedies are included.
     """
     said = []
     if hits:

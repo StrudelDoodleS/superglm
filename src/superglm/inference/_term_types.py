@@ -269,7 +269,7 @@ def blank_note(
             + (f" ({read[1]} to {read[2]})" if np.isfinite(half) else "")
         )
     if cap is not None and cap.against is None:
-        away = np.abs(np.subtract(cap._log_bounds, level.log_relativity)).min()
+        away = np.abs(np.subtract(cap._predictor_bounds, level.log_relativity)).min()
         said += ["the blank rows' level sits on the term's cap"] if away <= 1e-6 else []
     if alone:
         said.append(

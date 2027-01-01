@@ -1374,6 +1374,7 @@ def build_design_matrix(
         if any(_has_free_lines(s) and s.group not in specs for s in interaction_specs.values())
         else None,
         response_ends=response_ends,
+        link=link,
     )
     warn_no_level([(compiled.specs, ())])
     if compiled.left_out:

@@ -684,7 +684,7 @@ def level_in_cap(
     cap = cap_on_level(spec)
     if cap is None or spec._term_kind == "categorical" or not has_level(spec):
         return rows
-    least, most = cap._log_bounds
+    least, most = cap._predictor_bounds
     sign, bound = np.array([1.0, -1.0]), np.array([least, -most])
     sign, bound = sign[np.isfinite(bound)], bound[np.isfinite(bound)]
     whole = np.hstack([rows.A, *(part for _, part in rows.linked)])

@@ -1432,19 +1432,21 @@ def test_ordered_flat_warning_names_levels():
     assert np.ptp(printed) > 0.5
 
 
-def test_ordered_max_step_refused_under_identity_link():
-    """A step limit bounds printed ratios, so it needs a log link, as a cap does.
+def test_ordered_max_step_bounds_the_difference_under_identity_link():
+    """NEON: Under an identity link a step limit bounds how far neighbouring levels are apart.
 
-    Mutation: before the check the identity-link fit ran.
+    Mutation: read as a ratio, the limit would be ``log(1.15)``.
     """
-    rule = Constraint.fit.increasing & Constraint.fit.max_step(0.15)
     X, y = _band_rows(_steep_effect(), n=2_000)
-    spec = OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6, constraint=rule))
-    model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
-    with pytest.raises(
-        ValueError, match=r"Feature 'band': max_step\(0\.15\).*log link.*drop the max_step"
-    ):
-        model.fit(X, y)
+
+    def steps(rule):
+        spec = OrderedCategorical(order=_AGE_BANDS, basis=Spline(k=6, constraint=rule))
+        model = SuperGLM(family="gaussian", selection_penalty=0.0, features={"band": spec})
+        return np.diff(model.fit(X, y).predict(pd.DataFrame({"band": _AGE_BANDS})))
+
+    most = 0.5 * steps(Constraint.fit.increasing).max()
+    held = steps(Constraint.fit.increasing & Constraint.fit.max_step(most))
+    assert -1e-9 <= held.min() and held.max() == pytest.approx(most, rel=1e-8)
 
 
 def test_ordered_overlapping_stretches_refused_in_labels():

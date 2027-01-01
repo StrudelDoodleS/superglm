@@ -83,6 +83,13 @@ class DisplayTransform:
         """The shown value of a zero effect: 1 for a relativity, 0 for an added amount."""
         return 0.0 if self.kind == "additive" else 1.0
 
+    @property
+    def number(self) -> str:
+        """NEON: What the shown value is, in words: a factor, an odds ratio or an amount added."""
+        if self.kind == "additive":
+            return f"an amount added on the scale of the {self.link} link"
+        return "an odds ratio" if self.link == "logit" else "a factor"
+
 
 RELATIVITY = DisplayTransform("relativity", "log")
 INVERSE_THETA = DisplayTransform("inverse_theta", "log")
@@ -122,6 +129,13 @@ def link_name(link: Link) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
 
 
+def transform_named(name: str) -> DisplayTransform:
+    """NEON: How a term is shown on the link that ``link_name`` calls ``name``."""
+    if name in ("log", "identity"):
+        return RELATIVITY if name == "log" else ADDITIVE
+    return DisplayTransform("relativity" if name in ("floored_log", "logit") else "additive", name)
+
+
 def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransform:
     """How a term on ``link`` is shown: a relativity on a log, shifted log or logit link,
     the added amount on any other.
@@ -129,9 +143,5 @@ def transform_for_link(link: Link, *, reciprocal: bool = False) -> DisplayTransf
     ``reciprocal`` shows the relativity of the parameter's reciprocal, which a plain
     log link alone makes a factor: ``1 / theta`` is ``exp(-eta)``.
     """
-    name = link_name(link)
-    if name == "log":
-        return INVERSE_THETA if reciprocal else RELATIVITY
-    if name in ("floored_log", "logit"):
-        return DisplayTransform("relativity", name)
-    return ADDITIVE if name == "identity" else DisplayTransform("additive", name)
+    shown = transform_named(link_name(link))
+    return INVERSE_THETA if reciprocal and shown is RELATIVITY else shown

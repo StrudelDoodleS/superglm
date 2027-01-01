@@ -1238,9 +1238,9 @@ named where it falls below one hundredth of its neighbouring value
 `RandomEffect` shrinks towards zero, and leaving the term alone leaves other
 rows unchanged in `fit_reml()`:
 
-- **Level:** collapse with a neighbour (`Categorical(grouping=collapse_levels(X["make"], groups={"B+C": ["B", "C"]}))`), bound with `Constraint.fit.cap(...).with_interactions` against a base with claims (log link), or fit as `RandomEffect` if uncrossed.
-- **Number:** drop the column, or fit as `Categorical` with `Constraint.fit.cap` (log link).
-- **Crossed cell / per-level slope:** collapse a level, drop the interaction, or (for a cell, log link) bound a parent with `Constraint.fit.cap(...).with_interactions`.
+- **Level:** collapse with a neighbour (`Categorical(grouping=collapse_levels(X["make"], groups={"B+C": ["B", "C"]}))`), bound with `Constraint.fit.cap(...).with_interactions` against a base with claims, or fit as `RandomEffect` if uncrossed.
+- **Number:** drop the column, or fit as `Categorical` with `Constraint.fit.cap`.
+- **Crossed cell / per-level slope:** collapse a level, drop the interaction, or (for a cell) bound a parent with `Constraint.fit.cap(...).with_interactions`.
 - **Multi-term set:** drop one term. **Missing responses:** leave those rows out until complete. A selection penalty bounds a term in `fit()` only.
 
 Penalised terms, and capped levels in `fit` and

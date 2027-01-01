@@ -1498,7 +1498,7 @@ _FOR_A_LEVEL = [
     ("group it with a similar level (Categorical(", "as printed"),
     ("fit the term as a RandomEffect", {"region": RandomEffect()}),
     (
-        "bound it with Constraint.fit.cap(...).with_interactions against a base with non-zero responses",
+        "bound it with Constraint.fit.cap(...).with_interactions against a base with responses off the boundary",
         {"region": Categorical(base="N", constraint=_BOUND.with_interactions)},
     ),
 ]

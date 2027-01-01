@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -42,12 +43,10 @@ def interaction_rules(
     constraint: ConstraintSpec | ConstraintRules,
     parents: tuple[Hashable, Hashable],
     stretches: Mapping[Any, Any],
-    number: Hashable = None,
 ) -> ConstraintRules:
     """The rules an interaction of ``parents`` stores, refusing the ones it cannot keep.
 
     ``stretches`` gives the stretch of each curve parent, or ``None`` when whole.
-    ``number`` names a linear numeric parent (which takes no stretch) so it is checked first.
     """
     rules = ConstraintRules((constraint,)) if isinstance(constraint, ConstraintSpec) else constraint
     on = f"interaction '{parents[0]}:{parents[1]}'"
@@ -63,17 +62,6 @@ def interaction_rules(
                 "interactions, write it on that term with .with_interactions"
             )
         for parent, stretch in stretches.items():
-            if stretch is None and rule.kind == "cap" and 1.0 in (rule.bounds or ()):
-                only = "1.0" if rule.against is None else "what it is against"
-                stretched = (
-                    f"Put {parent!r} on a stretch, as in interaction(age.below(30), other, "
-                    "constraint=...), which makes the interaction 1.0 outside it, or move"
-                )
-                raise ValueError(
-                    f"{rule.describe()} on {on} has a bound at 1.0, and the interaction averages "
-                    f"1.0 along {parent!r}, so it could only be {only} everywhere. "
-                    f"{'Move' if parent == number else stretched} the bound away from 1.0"
-                )
             if stretch is not None and None not in stretch and rule.kind in DIFFERENCES_KINDS:
                 raise ValueError(
                     f"{rule.describe()} on {on}: the interaction is 1.0 at both ends of the "
@@ -127,8 +115,7 @@ class Side(NamedTuple):
     def limits(self, rule: ConstraintSpec) -> NDArray | None:
         """The least and the most a ``max_step`` lets each rise be; None where it limits none."""
         if self.levels:
-            up, down = cast(Any, rule.bounds)
-            return np.array([[np.log(1.0 - down)], [np.log(1.0 + up)]])
+            return np.array(replace(rule, per=None)._slope)[:, None]
         return None if rule.per is None or self.spans is None else np.outer(rule._slope, self.spans)
 
 
@@ -226,6 +213,7 @@ def attach_interaction_rows(
         rules = rules_of(ispec)
         if not rules:
             continue
+        _refuse_flat(group.feature_name, rules, ispec, specs)
         sides = ispec._rule_sides(group.level, specs)
         _refuse_unordered(group.feature_name, rules, ispec.parent_names, sides)
         rows = _table_rows(rules, sides, _solver_map(matrix))
@@ -238,6 +226,24 @@ def attach_interaction_rows(
                 f"Interaction {group.feature_name!r}: {bounds.describe()} holds along "
                 f"{ispec.feat1_name!r} for {ispec._held_text()}"
             )
+
+
+def _refuse_flat(
+    name: Hashable, rules: ConstraintRules, ispec: Any, specs: Mapping[Any, Any]
+) -> None:
+    """NEON: Refuse a cap with a bound at no effect along a whole curve, which averages no effect."""
+    for parent, stretch in zip(ispec.parent_names, getattr(ispec, "_stretch", ())):
+        kind = specs[parent]._term_kind
+        for rule in rules if stretch is None and kind != "categorical" else ():
+            at = rule._shown.no_effect
+            if rule.kind == "cap" and at in cast(tuple, rule.bounds):
+                only = at if rule.against is None else "what it is against"
+                stretched = "" if kind == "numeric" else f", or put {parent!r} on a stretch"
+                raise ValueError(
+                    f"NEON: Interaction {name!r}: {rule.describe()} has a bound at {at}, and the "
+                    f"interaction averages {at} along {parent!r}, so it could only be {only} "
+                    f"everywhere. Move the bound away from {at}{stretched}"
+                )
 
 
 def _refuse_unordered(
@@ -288,7 +294,7 @@ def _table_rows(
             shift: Any = 0.0
             if rule.against is not None:
                 shift = cast(NDArray, first.given) @ cast(NDArray, second.given).T
-            tables = [(first.values, second.values, rule._log_bounds[:, None, None] + shift)]
+            tables = [(first.values, second.values, rule._predictor_bounds[:, None, None] + shift)]
         else:
             along, across = first.limits(rule), second.limits(rule)
             tables = [] if along is None else [(first.rises, second.values, along[:, :, None])]

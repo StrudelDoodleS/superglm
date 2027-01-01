@@ -1249,12 +1249,12 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
-        floor, ceiling = (None, None) if cap is None else cap.bounds
+        floor, ceiling = (side is not None for side in (cap.bounds if cap else (None, None)))
         # A reaching cap's floor ties each non-base curve to the base from below, and its
         # ceiling ties the base to every level. A boundary-only level therefore separates only
         # where the tied levels separate jointly; one-sided caps are skipped when upper boundaries exist.
-        if None in (floor, ceiling) and upper_rows.any():
-            floor = ceiling = None
+        if not (floor and ceiling) and upper_rows.any():
+            floor = ceiling = False
         together = functools.cache(scan_base)
         for level, (*scanned, separated, values) in scans.items():
             tie = ceiling if level == base else floor
@@ -4462,9 +4462,7 @@ class SplineNumeric(TensorInteraction):
         super().__init__(spline_name, num_name, stretch=stretch)
         if constraint is not None:
             stretches = {num_name: None, spline_name: self._stretch[0]}
-            self.constraint_rules = interaction_rules(
-                constraint, self.parent_names, stretches, number=num_name
-            )
+            self.constraint_rules = interaction_rules(constraint, self.parent_names, stretches)
         # Set at build time: numeric summary, rule enforcement range, and endpoints
         # checked when constructing exact rating bands.
         self._number: NumberScale | None = None

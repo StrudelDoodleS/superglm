@@ -302,7 +302,7 @@ class _SplineRows:
             self.pieces, self.limits = placed_rules(spec)
         rules = rules_of(spec)
         cap = next((rule for rule in rules if rule.kind == "cap"), None)
-        self.cap = None if cap is None else cap._log_bounds
+        self.cap = None if cap is None else cap._predictor_bounds
         self.mean = spec._training_basis_mean
         self.given = spec._given if rules.against else None
         self.monotone = any(

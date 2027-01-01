@@ -135,7 +135,9 @@ sg.interaction(age.below(30), area, constraint=C.cap(1, None))
 
 Limits:
 
-- Needs a log link.
+- NEON: Works on every link. The number is a factor on a log link, an odds ratio on a logit link and
+  an amount added on any other, where 0 stands for no effect in place of 1 and a cap reads
+  `C.cap(-2, 3)` ([what the numbers mean](constrain-a-smooth.md#what-the-numbers-of-a-rule-mean)).
 - Bounds the interaction alone; main effects multiply on top.
 - A bound of exactly 1.0 (`C.cap(1, None)` or `C.cap(None, 1)`) needs a point
   where the interaction *is* 1.0 (a base level or outside a stretch). Along a
@@ -230,7 +232,8 @@ every region.
 
 Limits:
 
-- Needs a log link. `down` defaults to `up`, with `up > 0` and `0 < down < 1`.
+- NEON: `down` defaults to `up`, and both are above 0, with `down` below 1 on a log or logit link.
+  On any other link both are amounts.
 - Bounds the interaction alone; main effects step on top.
 - On two splines, `per=` applies along each input in that input's own units
   (for example, 2% per year of age and 2% per unit of power).
@@ -502,9 +505,7 @@ In `SuperLSS`, `.with_interactions` holds inside the parameter predictor where
 the term is declared, without affecting a term of the same name on another
 parameter.
 
-- On a non-log link, `SuperLSS` drops a cap or step limit with
-  `ShapeConstraintIgnoredWarning` from both the term and its interactions,
-  while any other rules on that term still reach.
+- NEON: A cap or step limit holds on every parameter, on the scale of that parameter's link.
 - A rule the term itself cannot take warns (`ShapeConstraintIgnoredWarning`)
   and drops from the term and its interactions; an unreachable interaction
   raises `ValueError` as in `SuperGLM`.

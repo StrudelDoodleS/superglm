@@ -77,13 +77,9 @@ _FORM = "Give each rule its kind and numbers, and each jump or kink its place."
 _AGAINST = "A cap against another curve is set in code."
 _RANGES = "{term!r} has shaped ranges, which take no rule, jump or kink; undo the ranges first."
 _SHRUNK = "{term!r} shrinks (Shrink, in the Knots tool), which takes no rule, jump or kink; turn Shrink off first."
-_ADDS = (
-    "{term!r} adds to the prediction rather than multiplying it, so a cap, step limit or point "
-    "anchor has no relativity to hold; fit the model with a log link to set one."
-)
 _NOT_LOG = (
-    "A cap, step limit or point anchor holds relativities, which need a log link, and {term!r} is "
-    "fitted on a {link} link; fit the model with a log link to set one."
+    "NEON: The editor sets a cap, step limit or point anchor on a log link, and {term!r} is fitted "
+    "on a {link} link; set one in code."
 )
 _KIND = "{term!r} is a {kind} spline, which takes no rule, jump or kink; choose another Kind in the Knots tool first."
 # The spline kinds a fit-time rule is not built for.
@@ -193,7 +189,8 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         ]
         if isinstance(fitted, OrderedCategorical)
         else None,
-        "cap_handles": term.metadata.get("centering_mode") != "mean",
+        "cap_handles": display_for(model, name).link in ("log", "floored_log")
+        and term.metadata.get("centering_mode") != "mean",
     }
     if source is not None and (source.polynomial_ranges or source.select or kind in _NO_RULES):
         said = _RANGES if source.polynomial_ranges else _SHRUNK if source.select else _KIND
@@ -204,15 +201,15 @@ def rule_tools(model, term: EditableTerm, draft_spec=None) -> dict[str, Any] | N
         was.select or was.polynomial_ranges or _spline_kind_name(was) in _NO_RULES
     )
     link = display_for(model, name).link
-    additive = None if link in ("log", "floored_log") else _ADDS if link == "identity" else _NOT_LOG
-    off = additive or (_REFIT if unruled else None)
+    off_log = None if link in ("log", "floored_log") else _NOT_LOG
+    off = off_log or (_REFIT if unruled else None)
     if off:
         defaults = {"cap": None}
         refused = dict.fromkeys(("cap", "max_step"), off.format(term=name, link=link))
     else:
         reach = rules_of(spec).reaches_interactions
         defaults, refused = _kept_defaults(model, term, fitted, stretch, reach)
-    if numeric and (why := additive or _anchor_refusal(spec, source)):
+    if numeric and (why := off_log or _anchor_refusal(spec, source)):
         refused["anchor"] = why.format(term=name, link=link)
     if any(rule.kind == "anchor" for rule in rules_of(spec)):
         refused |= dict.fromkeys(("jump", "kink", "reach"), _ANCHORED.format(term=name))
@@ -526,7 +523,8 @@ def _read(
     def rule(data):
         if data.get("against") is not None:
             raise EditorValueError(_AGAINST)
-        return as_drawn(model, term.name, read_rule(places, **data))
+        made = read_rule(places, **data).on(display_for(model, term.name).link)
+        return as_drawn(model, term.name, made)
 
     rules = declared_rules(spec)
     ends = [*rules.change_points, *(point.at for point in getattr(spec, "_points", ()))]
