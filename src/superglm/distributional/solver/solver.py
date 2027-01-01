@@ -78,7 +78,7 @@ from superglm.distributional.solver.curvature import (
 from superglm.distributional.solver.derivatives import (
     PredictorLikelihoodEvaluation,
     nearest_semidefinite_curvature,
-    require_curvature,
+    require_cluster_curvature,
     transform_natural_derivatives,
     transform_natural_information,
 )
@@ -467,6 +467,25 @@ class _OptimizationRun:
     # Coefficient-only evidence for this exact accepted state and fit context;
     # it never replaces the Fisher geometry used for coefficient directions.
     observed_geometry: DenseJointGeometry | None = None
+
+
+def require_curvature(family, plan, requested, cluster=None) -> ExpectedInformationFamily | None:
+    """NEON: Return ``family`` if it gives expected curvature for ``plan``'s rows, else None.
+
+    NEON: Raises where a fit with ``coefficient_curvature=requested`` and ``cluster`` could not use
+    the curvature of these rows, which is how ``cross_validate`` asks before the first fit.
+    """
+    if cluster is not None:
+        require_cluster_curvature(family, plan)
+    provider = expected_information_provider(family, plan)
+    if requested == "fisher" and provider is None:
+        if isinstance(family, ExpectedInformationFamily):
+            raise ValueError(
+                "coefficient_curvature='fisher' uses complete-row expected information, which "
+                "truncated or censored rows do not have; use coefficient_curvature='observed'"
+            )
+        raise ValueError("Fisher coefficient curvature requires expected information capability")
+    return provider
 
 
 def _validated_context(

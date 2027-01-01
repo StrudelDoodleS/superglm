@@ -54,7 +54,7 @@ from superglm.distributional.response import (
     response_spec,
     unvalidated_response,
 )
-from superglm.distributional.solver.derivatives import require_curvature
+from superglm.distributional.solver.solver import require_curvature
 from superglm.distributional.weights import (
     UnsupportedLikelihoodContractError,
     resolve_likelihood_weights,
@@ -176,13 +176,12 @@ class RowBounds(NamedTuple):
         """NEON: Refuse a fold whose training rows ``model.fit`` would refuse because of their bounds.
 
         NEON: A fold that trains on complete rows only is not asked about: its fit reads no bounds.
+        The answer depends on whether rows are bounded, not on which, so all rows' ``plan`` gives it.
         """
-        for train, _ in splits:
-            rows = np.flatnonzero(np.isin(self.plan.weights.input_positions, train))
-            read = self.read.take(rows)
-            if len(read.truncated_rows()) or len(read.censored_rows()):
-                plan, requested = self.plan.take(rows), model._coefficient_curvature
-                require_curvature(model.family, plan, requested, model._cluster)
+        rows = np.union1d(self.read.truncated_rows(), self.read.censored_rows())
+        rows = self.plan.weights.input_positions[rows]
+        if any(np.isin(rows, train).any() for train, _ in splits):
+            require_curvature(model.family, self.plan, model._coefficient_curvature, model._cluster)
 
 
 class LSSFolds:
