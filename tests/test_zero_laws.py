@@ -448,6 +448,124 @@ def test_a_level_of_zeros_alone_is_predicted_near_zero(family, law):
     assert not any("dropped" in text for text in model.result_.warnings)
 
 
+@pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
+def test_a_level_whose_counts_above_zero_are_all_one_leaves_the_step(base):
+    """Pin that a base-form count hurdle beside a low-weight level whose positive counts are all 1
+    converges, warns naming the level, withholds its ``mean`` standard error (``NaN``), emits no
+    dropped-direction warning and keeps a finite prediction interval; without ``vanishes_at_walls``
+    covering ``mean`` or the zero-curvature check in ``_disclosures``, the fit either reports a
+    huge finite standard error (1e5 or more) or emits misleading collinear-column advice.
+
+    The level's rows carry case weight ``1e-4`` so its effect is zeroed out of the step while its
+    fitted ``mean`` still exceeds ``_UNSEEN``, exercising the curvature branch of ``_disclosures``.
+    """
+    frame, y = _book(COUNT["poisson"])
+    level = (frame["group"] == "c").to_numpy()
+    y = np.where(level, np.minimum(y, 1.0), y)
+    terms = lambda: [cat("group"), s("x")]  # noqa: E731
+    with pytest.warns(sg.SeparationWarning, match="'mean:group' 'c'"):
+        model = _model(sg.Hurdle(base), terms, terms, weight_semantics="case")
+        model.fit_reml(frame, y, sample_weight=np.where(level, 1e-4, 1.0))
+    assert model.result_.converged
+    effect = model.term_inference("mean", "group")
+    assert np.isnan(effect.se[list(effect.levels).index("c")])
+    assert not any("dropped" in text for text in model.result_.warnings)
+    at = frame[level].iloc[:1]
+    low, high = model.mean_interval(at)[["mean_lower", "mean_upper"]].to_numpy()[0]
+    assert low < model.predict(at)[0] < high < 1.01
+
+
+def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
+    """Pin that a crossed cell whose positive counts are all 1 is named in ``SeparationWarning``
+    and produces no dropped-direction warning; without scanning interactions alongside main
+    effects, the cell would have no finite estimate and go unmentioned.
+    """
+    frame, y = _book(COUNT["poisson"])
+    frame["side"] = np.where(frame["x"] > -0.3, "right", "left")
+    y = np.where((frame["group"] == "c") & (frame["side"] == "left"), np.minimum(y, 1.0), y)
+    group, side = cat("group"), cat("side")
+    mean = lambda: [group, side, sg.interaction(group, side), s("x")]  # noqa: E731
+    with pytest.warns(sg.SeparationWarning, match="'mean:group:side' .*'c' x 'left'"):
+        model = _model(sg.Hurdle(sg.PoissonLS()), mean, lambda: []).fit_reml(frame, y)
+    assert not any("dropped" in text for text in model.result_.warnings)
+
+
+@pytest.mark.parametrize(
+    "ones, column", [(True, "x"), pytest.param(False, "far", marks=pytest.mark.pins_behaviour)]
+)
+def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, column):
+    """Pin that a reference level whose positive counts are all 1 emits ``SeparationWarning``
+    without a dropped-direction warning, and emits no ``SeparationWarning`` when
+    ``intercept=False`` fixes its mean; without the ``_UNSEEN`` exclusion in ``_disclosures``, a
+    reference level of ones triggers misleading dropped-direction advice.
+
+    The ``pins_behaviour`` control pins that a genuinely near-collinear column alongside healthy
+    levels still triggers the dropped-direction warning.
+    """
+    frame, y = _book(COUNT["poisson"])
+    y = np.where(ones & (frame["group"] == "c"), np.minimum(y, 1.0), y)
+    frame["far"] = 1e9 + frame["x"]
+    law, terms = sg.Hurdle(sg.PoissonLS()), [cat("group", base="c"), column]
+    model, told = said_by(lambda: SuperLSS(law, mean=terms).fit_reml(frame, y))
+    assert any("'mean:group' 'c'" in str(each) for each in told) == ones
+    assert any("dropped" in text for text in model.result_.warnings) != ones
+    fixed = SuperLSS(law, law.mean(*terms, intercept=False))
+    _, told = said_by(lambda: fixed.fit_reml(frame, y))
+    assert not any(isinstance(each, sg.SeparationWarning) for each in told)
+
+
+@pytest.mark.parametrize("kind", ["factor", "number"])
+def test_a_blank_read_as_the_average_can_give_a_level_of_ones_an_estimate(kind):
+    """Pin that under ``missing="average"`` a ``Categorical`` level or two-value ``Numeric``
+    value whose own positive counts are all 1 is not named as separated when a blank row has a
+    count above 1 (and is still refused when blank counts are at most 1); without checking
+    averaged blank rows, a fit with a finite estimate would warn or be refused under
+    ``separation="error"``.
+    """
+    frame = pd.DataFrame({"g": ["a"] * 4 + ["b"] * 2 + [None] * 2})
+    if kind == "number":
+        frame["g"] = frame["g"].map({"a": 0.0, "b": 1.0})
+    y = np.array([0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 3.0])
+    spec = sg.Categorical if kind == "factor" else sg.Numeric
+    terms = [sg.term("g", spec(missing="average"))]
+    fitted = lambda y: SuperLSS(  # noqa: E731
+        sg.Hurdle(sg.PoissonLS()), mean=terms, separation="error"
+    ).fit(frame, y)
+    model, told = said_by(lambda: fitted(y))
+    assert model.result_.converged and not told
+    assert model.predict_parameters(frame)["mean"][4] > 0.1
+    with pytest.raises(sg.SeparationError, match="'mean:g'"):
+        fitted(np.minimum(y, [9, 9, 9, 9, 9, 9, 9, 1]))
+
+
+@pytest.mark.parametrize("term", ["group", "flag", "rank"])
+def test_separation_says_what_a_level_of_ones_does(term):
+    """Pin that ``separation`` refuses (``"error"``), warns at the caller's line (``"warn"``) or
+    silences (``"ignore"``) categorical levels, two-value numeric columns and
+    ``OrderedCategorical`` specials whose positive counts are all 1; without routing through
+    ``apply_separation_policy`` and ``_scan_design_cells``, these policies or term types would be
+    missed or warnings would point inside ``superglm``.
+    """
+    frame, y = _book(COUNT["poisson"])
+    level = frame["group"] == "c"
+    frame["flag"] = level.astype(float)
+    order = ["low", "fair", "good", "high"]
+    frame["rank"] = pd.cut(frame["x"], 4, labels=order).astype(str).where(~level, "none")
+    ranks = sg.OrderedCategorical(order=order, specials=["none"])
+    on = {"group": cat("group"), "flag": "flag", "rank": sg.term("rank", ranks)}[term]
+
+    def fitted(policy):
+        model = SuperLSS(sg.Hurdle(sg.PoissonLS()), mean=[on], separation=policy)
+        return model.fit_reml(frame, np.where(level, np.minimum(y, 1.0), y))
+
+    with pytest.raises(sg.SeparationError, match=f"'mean:{term}'"):
+        fitted("error")
+    with pytest.warns(sg.SeparationWarning, match=f"'mean:{term}'") as told:
+        assert fitted("warn").result_.converged
+    assert told[0].filename == __file__
+    assert not said_by(lambda: fitted("ignore"))[1]
+
+
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize(
     "family, said",
@@ -748,11 +866,13 @@ def test_a_chance_inside_its_range_is_drawn_however_loose():
 
 @pytest.mark.parametrize("curves", (0, 1))
 def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
-    """In a base-form count hurdle, a level whose positive counts are all 1 must still return
-    finite mean intervals and predictive draws after both ``fit`` and ``fit_reml``.
+    """Pin that a base-form count hurdle beside a level whose positive counts are all 1 names
+    the level at fit time and returns finite mean intervals and predictive draws after both
+    ``fit`` and ``fit_reml``; without holding or fixing the undetermined level's effect while
+    drawing the zero probability, intervals would distort or predictive draws would fail.
 
-    The base count ``mean`` is held at its fitted boundary with a warning while the zero
-    probability remains drawn, so the interval reflects uncertainty in the claim probability.
+    After ``fit``, the base ``mean`` is held fixed at its boundary with a draw warning; after
+    ``fit_reml``, the level's effect has zero variance in draws, so no draw warning is emitted.
     """
     y = np.r_[np.zeros(180), np.ones(15), np.full(5, 2.0), np.zeros(90), np.ones(10)]
     frame = pd.DataFrame({"region": np.repeat(["main", "small"], [200, 100])})
@@ -761,16 +881,19 @@ def test_a_region_whose_counts_above_zero_are_all_ones_has_an_interval(curves):
         sg.Hurdle(sg.PoissonLS()), lambda: [cat("region"), *[s("x")] * curves], lambda: []
     )
     _, told = said_by(lambda: (model.fit_reml if curves else model.fit)(frame, y))
-    assert not told
+    assert "'mean:region' 'small'" in str(told[0])
     small = frame[-1:]
     eta, error = (table["zero"].item() for table in _links(model, small))
-    interval, (told,) = said_by(lambda: model.mean_interval(small))
-    assert "1 row kept at the fitted mean" in str(told)
+    # After fit_reml, zeroed data curvature gives the level's effect zero draw variance, so
+    # open_at_an_end neither holds the row nor emits the draw warning.
+    kept = ["1 row kept at the fitted mean"] * (1 - curves)
+    interval, told = said_by(lambda: model.mean_interval(small))
+    assert all(words in str(said) for words, said in zip(kept, told, strict=True))
     assert interval["mean"].item() == pytest.approx(0.1, rel=1e-5)
     ends = expit([-eta - 1.96 * error, -eta + 1.96 * error])
     np.testing.assert_allclose(interval[["mean_lower", "mean_upper"]].iloc[0], ends, rtol=0.03)
-    drawn, (told,) = said_by(lambda: model.posterior_predictive(small, 2000))
-    assert "1 row kept at the fitted mean" in str(told)
+    drawn, told = said_by(lambda: model.posterior_predictive(small, 2000))
+    assert all(words in str(said) for words, said in zip(kept, told, strict=True))
     assert set(np.unique(drawn)) == {0.0, 1.0} and drawn.mean() == pytest.approx(0.1, abs=0.03)
 
 

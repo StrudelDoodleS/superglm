@@ -868,6 +868,10 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     )
 
     @property
+    def vanishes_at_walls(self) -> tuple[int, ...]:  # ty: ignore[invalid-attribute-override] -- by base law
+        return (0, -1) if 0 in self.run_to else (-1,)
+
+    @property
     def start_law(self) -> _ZeroFamily | None:
         """Return this ``Hurdle`` wrapped around ``base.start_law`` in ``"base"`` form, else the parent's start law."""
         own = None if self._overall else getattr(self.base, "start_law", None)

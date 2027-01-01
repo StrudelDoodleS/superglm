@@ -2567,7 +2567,9 @@ class _SmoothingSearch:
         (interior, finish budget left). When coefficients are
         held and their round shift is zero inside ``handoff_step``, hands off even
         when ``practical_convergence`` is disabled, requiring ``_newton_is_near()``
-        whenever a scale is held.
+        whenever a scale is held. Near zero variance the penalty-only Hessian in
+        ``_newton_is_near()`` can stay indefinite, so once at most ``_FINISH_ITERATIONS``
+        rounds remain (and at least that many have run) hand-off proceeds without it.
         """
         config, evidence = self.outer_config, self.state.evidence
         update = evidence.update
@@ -2583,8 +2585,13 @@ class _SmoothingSearch:
         ):
             return False
         if self.layout.held and evidence.maximum <= config.handoff_step:
+            # Reserve the last _FINISH_ITERATIONS rounds for the Newton finish (after at least
+            # _FINISH_ITERATIONS rounds so short searches do not hand off immediately).
+            done, last = len(self.history), config.max_iterations - _FINISH_ITERATIONS
             if not np.any(self._held_shift()) and (
-                not self.layout.held_scales or self._newton_is_near()
+                not self.layout.held_scales
+                or done >= max(last, _FINISH_ITERATIONS)
+                or self._newton_is_near()
             ):
                 return True
         if not config.practical_convergence:

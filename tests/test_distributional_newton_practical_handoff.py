@@ -1034,3 +1034,24 @@ def test_the_aitken_finish_holds_every_arm_of_its_stop_at_the_objective_s_resolu
 
     assert verdicts["plateau"] == ("stationary", 0, True)
     assert verdicts["early"][1] >= 1
+
+
+def test_a_held_scale_s_last_rounds_go_to_the_finish(monkeypatch):
+    """Pin that a held-scale search hands off once only ``_FINISH_ITERATIONS`` rounds remain
+    (and at least that many have run), even when ``_newton_is_near()`` returns ``False``; without
+    this guard an indefinite penalty-only Hessian near zero variance exhausts ``max_iterations``
+    before the Newton finish is tried.
+    """
+    search, _ = _search_on_a_linear_tail(0.95, 2.0)
+    search.layout = SimpleNamespace(held=(0,), held_scales=(0,))
+    monkeypatch.setattr(search, "_held_shift", lambda: np.zeros(1))
+    monkeypatch.setattr(search, "_newton_is_near", lambda: False)
+
+    def handed(limit, rounds):
+        search.outer_config = dataclasses.replace(search.outer_config, max_iterations=limit)
+        search.history = [None] * rounds
+        return search._aitken_hands_off()
+
+    steps = loop._FINISH_ITERATIONS
+    assert [handed(100, 100 - steps - 1), handed(100, 100 - steps)] == [False, True]
+    assert [handed(steps + 4, 4), handed(steps + 4, steps)] == [False, True]

@@ -68,7 +68,7 @@ from superglm.distributional.predictor import CompiledPredictor, of_predictor
 from superglm.features import interaction
 from superglm.features.driven_curves import driven_curves, predicted_on_driven
 from superglm.features.interaction import CategoricalInteraction
-from superglm.features.missing import BLOCK, numbers_of, valued
+from superglm.features.missing import BLOCK, blank_rows, numbers_of, reads_average, valued
 from superglm.features.numeric import Numeric, two_values
 from superglm.features.ordered_categorical import (
     OrderedCategorical,
@@ -1001,7 +1001,6 @@ def apply_separation_policy(
     findings: Sequence[SeparatedTerm],
     policy: SeparationPolicy,
     *,
-    stacklevel: int,
     formatter: Callable[[list[SeparatedTerm]], str] = format_separation_message,
 ) -> None:
     """Warn, refuse, or ignore separation findings as on the scalar path.
@@ -1017,7 +1016,45 @@ def apply_separation_policy(
     if policy == "error":
         levels = any(finding.kind in ("levels", "cells") for finding in findings)
         raise SeparationError(message, levels=levels)
-    warnings.warn(message, SeparationWarning, stacklevel=stacklevel)
+    warn_caller(message, SeparationWarning)
+
+
+def name_levels_of_ones(
+    predictor: CompiledPredictor, frame: EagerFrame, y: NDArray, weights: NDArray, policy: Any
+) -> None:
+    """Apply ``policy`` to count-hurdle ``mean`` terms whose positive counts are all 1.
+
+    A zero-truncated count law on ``{1, 2, ...}`` has a finite mean estimate only where at least
+    one positive count exceeds 1 (Barndorff-Nielsen 1978, *Information and Exponential Families
+    in Statistical Theory*, Theorem 9.13). Zero responses are excluded from this scan (zeroed in
+    ``above``) so all-zero levels remain with ``scan_predictor_separation``. Nothing is recorded
+    on the term specs because predictions remain valid and the zero-probability predictor still
+    supplies interval uncertainty.
+    """
+    design, above = predictor.compiled, np.where(y > 0.0, weights, 0.0)
+    more = (y > 1.0) & (weights > 0.0)
+
+    def tied(name: str, spec: Any) -> bool:
+        # An averaged blank row carries a share of every level, special or value, so a
+        # positive-weight blank row with count > 1 keeps every mean estimate finite.
+        averaged = spec is not None and reads_average(spec)
+        return averaged and bool(np.any(more & blank_rows(spec, frame.column_array(name))))
+
+    found = _scan_design_cells(design, frame, y - 1.0, above, intercept=predictor.intercept)
+    found = [each for each in found if not tied(each.term, design.specs.get(each.term))]
+    named = "; ".join(f"'{predictor.name}:{f.term}' {_format_labels(f.labels)}" for f in found)
+    message = (
+        "Every positive count is 1 in these levels, cells, specials or values, so the data "
+        f"provide no finite estimate for the count law's mean there: {named}. Unless constrained "
+        "by a fit-time rule, that mean approaches 0 and predicted positive counts equal 1; "
+        "the zero probability is estimated normally. If an affected level is the reference "
+        "level, choose another with base= (otherwise the other levels of that factor also have "
+        "no finite estimate). To obtain a finite estimate, group levels with neighbours "
+        "(collapse_levels or Categorical(grouping=...)), fit a factor as a RandomEffect, or "
+        "remove an affected numeric column. Pass separation='warn' to fit with a warning, "
+        "'error' to refuse, or 'ignore' to silence."
+    )
+    apply_separation_policy(found, policy, formatter=lambda _: message)
 
 
 __all__ = [

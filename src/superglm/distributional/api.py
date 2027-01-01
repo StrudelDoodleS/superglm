@@ -485,7 +485,9 @@ class SuperLSS:
     separation : {"warn", "error", "ignore"}, default="warn"
         How to handle categorical levels, crossed cells, ``OrderedCategorical``
         specials and ``Numeric`` values whose responses sit on a boundary the
-        family declares for a predictor.
+        family declares for a predictor. Also applies to the ``mean`` predictor
+        of a count ``Hurdle`` under ``parametrisation="base"`` (the default for
+        count bases) when every positive count is 1.
     coefficient_curvature : {"observed", "fisher"}, default="observed"
         Curvature used for coefficient updates. ``"fisher"`` requires a
         family that supplies expected information and complete (non-truncated,

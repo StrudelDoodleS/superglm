@@ -98,6 +98,13 @@ class LogLogisticLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
+    # Start REML with stronger smoothing than the 0.1 default for families without expected
+    # information, matching GB2LSS so shape smooths stay bounded beside sparse levels on the
+    # first inner fit.
+    starting_lambda: ClassVar[float] = 10.0
+    # Keep the 0.1 default when any row is truncated, where starting at 10.0 can prevent
+    # convergence or require substantially more passes.
+    truncated_start: ClassVar[float] = 0.1
 
     def _law_rows(self, y, plan):
         return multiplied_rows("log_logistic", y, self._plan(plan, len(y)))

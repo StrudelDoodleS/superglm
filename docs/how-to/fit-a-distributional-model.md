@@ -2035,6 +2035,21 @@ curves, clamping and held draws. Without an intercept, a number is flagged only
 when its off-boundary responses sit at `0`. `GaussianLS` and `GammaLS`
 have no reachable boundary and are never scanned for it.
 
+Count hurdles have a second separation case. In `Hurdle(PoissonLS())` and
+`Hurdle(NegativeBinomialLS())` under their default `parametrisation="base"`,
+the untruncated count law's `mean` has no finite estimate in any group whose
+positive counts are all `1`. Unless constrained by a fit-time rule, that `mean`
+approaches `0` and every predicted positive count equals `1`.
+`separation="warn"` names affected categorical levels, crossed cells,
+`OrderedCategorical` `specials=` and two-value `Numeric` terms (such as `0`/`1`
+indicators, with the same no-intercept rule) once; `"error"` refuses the fit
+and `"ignore"` skips the scan. Predictions remain valid, and prediction
+intervals reflect uncertainty in the zero probability. To obtain a finite
+estimate, group affected levels with neighbours (`collapse_levels` or
+`Categorical(grouping=...)`) or fit the term as a `RandomEffect`. If an
+affected level is the reference level, choose another reference with `base=`
+(otherwise no level of that factor has a finite estimate).
+
 Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any

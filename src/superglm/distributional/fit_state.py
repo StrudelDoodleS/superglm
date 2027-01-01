@@ -67,6 +67,7 @@ from superglm.distributional.smoothing.history import release_rows
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
+from superglm.distributional.solver.solver import _UNSEEN
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import (
     PRESSED_STEP,
@@ -1342,6 +1343,14 @@ def _disclosures(
                 excluded[tie[1]] = True
     disclose = getattr(family, "limit_disclosure", None)
     if layout is not None and excluded is not None and theta is not None:
+        if 0 in getattr(family, "run_to", ()):
+            # Separation warnings already cover count-hurdle levels whose positive counts are
+            # all 1. Exclude zero-curvature mean coefficients (including low-weight levels) and,
+            # when any fitted mean falls below _UNSEEN, the full mean slice so reference levels
+            # (whose dropped direction spans the intercept and other factor levels) are excluded.
+            mean = layout.predictors[0].coefficient_slice
+            gone = solver_result.terminal_data_curvature.diagonal()[mean] == 0.0
+            excluded[mean] |= gone | (theta[:, 0].min() < _UNSEEN)
         for state, names, columns, _ in ended[1:]:
             message = None
             its = family.parameters[state.parameter_index]

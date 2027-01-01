@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import SuperLSS
+from superglm import SuperLSS, cat, s
+from superglm.curve_diagnostics import _lss_book
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     DefaultPredictionFamily,
@@ -59,6 +60,31 @@ def test_log_logistic_reuses_adapter_without_false_optional_capabilities(family)
     plan = family.bind_likelihood(np.zeros(1), weights([2]), obs)
     actual = family.evaluate_natural(np.zeros(1), np.ones((1, 2)), plan)
     assert actual.valid.all() and actual.reported_log_likelihood[0] == 0.0
+
+
+@pytest.mark.parametrize(
+    "truncated, start", [(False, 10.0), pytest.param(True, 0.1, marks=pytest.mark.pins_behaviour)]
+)
+def test_log_logistic_starts_its_smoothing_search_at_ten_without_truncation(
+    family, truncated, start
+):
+    """Pin that ``LogLogisticLSS`` starts ``fit_reml`` (and ``curve_check``) at ``10.0`` without
+    truncation and converges beside sparse levels; without it, starting at ``0.1`` lets ``shape``
+    diverge on sparse levels so inner coefficient fits fail.
+
+    The ``pins_behaviour`` control pins the ``0.1`` start on truncated rows, where starting at
+    ``10.0`` degrades convergence and pass counts.
+    """
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
+    y = np.exp(np.sin(3.0 * frame["x"]) + 0.3 * rng.logistic(size=150)).to_numpy()
+    low = np.quantile(y, 0.1) if truncated else 0.0
+    frame, y = frame[y > low], y[y > low]
+    model = SuperLSS(family, scale=[s("x", k=6), cat("g")], shape=[s("x", k=5)])
+    search = model.fit_reml(frame, y, truncation=(low, None))._require_fitted().smoothing
+    assert (truncated or search.converged) and set(search.initial_lambdas.values()) == {start}
+    read = _lss_book(model, None).predictors[0]
+    assert read.start(read.groups[0], "") == start
 
 
 def test_log_logistic_bounded_carriers_and_all_derivatives(family):
