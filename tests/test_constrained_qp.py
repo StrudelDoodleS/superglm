@@ -4143,10 +4143,10 @@ class TestEqualities:
 
 
 def test_an_unsmoothed_binding_rule_beside_a_near_copy_fits_as_without_the_copy():
-    """NEON: The fit beside a copy 3e-9 apart converges and predicts as the fit without it does.
+    """An unsmoothed binding rule beside a 3e-9 near-copy converges and matches the copy-free fit.
 
-    NEON: The rank rule drops the copy, and the gradient along the dropped direction is about
-    3e-9 of its length, not zero. Reference: the same fit on the table without the copy.
+    The rank rule drops the copy direction, where the true gradient stays well above the
+    roundoff floor. Reference: the same fit on the table without the copy.
     """
     import pandas as pd
 

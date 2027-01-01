@@ -7566,7 +7566,7 @@ def test_each_fit_follow_outcome_changes_what_its_table_says():
 
 @pytest.mark.parametrize("named", [["a"], ["a", "b"]])
 def test_refit_holding_a_term_the_ridge_names_keeps_the_ridge_on_the_others(named):
-    """NEON: Holding ``a`` at the fitted values refits as the ridge declared without ``a`` does."""
+    """Editor hold on ``a`` refits as the model without ``a`` and without ``a`` in the ridge."""
     from superglm.penalties.ridge import Ridge
 
     rng = np.random.default_rng(0)

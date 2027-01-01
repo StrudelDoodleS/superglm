@@ -1789,7 +1789,7 @@ def clone_without_features(
     new_penalty.lambda1 = lam1
     named = getattr(new_penalty, "features", None)
     if named:
-        # NEON: names of the terms left out leave the filter; unknown names stay, and raise.
+        # Strip dropped terms, interactions and groups; unknown names stay and raise on fit.
         crossed = {n for n, s in model._interaction_specs.items() if drop & set(s.parent_names)}
         gone = drop | crossed
         gone |= {g.name for g in model._groups or () if g.feature_name in gone}

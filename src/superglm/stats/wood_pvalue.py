@@ -277,10 +277,11 @@ def wood_test_smooth(
         are ordered by descending Euclidean norm (breaking near-ties by declared
         column order). The p-value averages both signs in either case.
     covariance_root : NDArray or None, default None
-        NEON: a matrix ``B`` with ``B @ B.T`` proportional to ``V_b_j``. Give it where one
-        direction's variance is about ``1 / eps`` times another's (a term beside a near-copy of
-        its column): ``V_b_j`` has then rounded the smaller one away, and the singular values of
-        ``X_j @ B`` keep it (Golub and Van Loan 2013, *Matrix Computations*, sec. 8.6).
+        Matrix ``B`` of shape ``(p_j, r)`` with ``B @ B.T`` positively proportional to
+        ``V_b_j``. Supply it where one direction's variance approaches ``1 / eps`` times
+        another's (such as a term beside a near-copy of its column): ``V_b_j`` then rounds
+        the smaller variance away, whereas the singular values of ``X_j @ B`` keep it
+        (Golub and Van Loan 2013, *Matrix Computations*, 4th ed., sec. 8.6).
 
     Returns
     -------
@@ -307,8 +308,8 @@ def wood_test_smooth(
         return 0.0, 1.0, 0.0
     sizes = evals
     if covariance_root is not None:
-        # NEON: rounding is relative to the largest singular value here, as it is to the largest
-        # eigenvalue above, so the cut and the near-equal rule read singular values.
+        # SVD rounding scales with the largest singular value (as eigh scales with the largest
+        # eigenvalue), so the rank cutoff and near-equal rule read singular values.
         evecs, sizes, _ = np.linalg.svd(r_factor @ covariance_root[piv], full_matrices=False)
         evals = evals[0] * (sizes / sizes[0]) ** 2
 

@@ -821,10 +821,11 @@ class _CoefTable:
         )
 
     def covariance_root(self, columns: slice | NDArray) -> NDArray | None:
-        """NEON: Return ``B`` at ``columns``, ``B B'`` the covariance before its dispersion, or ``None``.
+        """Return ``B`` at ``columns`` with ``B B'`` the unscaled slope inverse, or ``None``.
 
-        NEON: Only where the rows decided the fit's rank (``qr_svd``: near-copies) and the
-        covariance is that decomposition's inverse, with no second dispersion or shape row in it.
+        Returns a root only when the factor route decided the fit's rank (``qr_svd``),
+        ``XtWX_inv_aug`` is that decomposition's inverse (no cluster covariance, second
+        dispersion or face-conditional covariance), and ``_inverse_root`` fits in float64.
         """
         from superglm.solvers.constrained_qp import _inverse_root
 

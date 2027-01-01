@@ -1272,11 +1272,11 @@ def test_columns_of_one_length_give_one_statistic(seed, alike, linked):
 
 
 def test_a_curve_beside_a_near_copy_of_its_column_is_tested_on_all_its_columns():
-    """NEON: The p-value of an unpenalised curve beside a copy 1.5e-8 apart is the partial F test's.
+    """Unpenalised curve p-value beside a 1.5e-8 near-copy matches the partial F test.
 
-    NEON: The copy's variance is about 1e15 times the curve's other directions'. Reference: the
-    residual sums of squares with and without the curve, on orthonormal columns in which the
-    copy is replaced by its own difference from the column.
+    Along the linear direction shared with the copy, fitted variance is about 1e15 times the
+    other five directions'. Reference: partial F test from orthonormal QR residual sums of
+    squares, replacing ``near`` with its difference from ``x`` in the full model.
     """
     from superglm import Numeric, Spline, SuperGLM
 

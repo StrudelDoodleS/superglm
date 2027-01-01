@@ -173,10 +173,11 @@ def _rank_active_state(model, rank_info):
 def fitted_quadratic_penalty(
     model, beta: NDArray, active_groups: list[GroupSlice], exponent: int
 ) -> tuple[NDArray, Callable[[], NDArray]]:
-    """NEON: Return the quadratic penalty ``S`` of ``active_groups`` and a cached root ``P``, ``P'P = S``.
+    """Return quadratic penalty ``S`` and a cached callable for root ``P`` (``P'P = S``).
 
-    NEON: ``S`` is the smoothing penalty plus the curvature a ridge or group penalty has at the
-    fitted ``beta`` (full coefficients), both times ``2**exponent``, the solver's weight scale.
+    ``S`` on ``active_groups`` adds the smoothing penalty and the local curvature of ``Ridge``,
+    ``GroupLasso`` or ``GroupElasticNet`` at full-model ``beta`` (other selection penalties add
+    nothing), both scaled by the objective unit ``2**exponent``.
     """
     from superglm.inference.covariance import _active_penalty_matrix, _active_penalty_root
     from superglm.solvers.centered_system import penalty_factor

@@ -3260,10 +3260,11 @@ def decompose_gram_if_authoritative(
     materially negative eigenvalue or either diagonal still raises: signed
     (observed) rows make it real.
 
-    NEON: ``rows`` is the number of data rows summed into ``matrix``. Summing them rounds the
-    Gram by up to ``_growth(rank, rows) * eps`` of its largest eigenvalue, so by Weyl's
-    inequality a smallest eigenvalue under that may be zero (Stewart 1984, *Rank Degeneracy*),
-    and this returns ``None``.
+    ``rows`` is the number of data rows summed into ``matrix``. When ``rows`` and the
+    rank are non-zero and ``_growth(rank, rows) * eps * pre_truncation_condition**2 >= 1``
+    (the equilibrated Gram's smallest eigenvalue sits within that rounding scale
+    of its largest and may be zero by Weyl's inequality; Stewart 1984, *Rank
+    degeneracy*, SIAM J. Sci. Stat. Comput. 5(2), 403-413), this returns ``None``.
     """
     decomposition = _decompose_gram(
         matrix,
@@ -3277,7 +3278,8 @@ def decompose_gram_if_authoritative(
     if decomposition is None or needs_factor_certification(decomposition, policy=policy):
         return None
     formed = _growth(decomposition.rank, rows) * _EPS
-    if rows and formed * decomposition.pre_truncation_condition**2 >= 1.0:
+    unsettled = formed * decomposition.pre_truncation_condition**2 >= 1.0
+    if rows and decomposition.rank and unsettled:
         return None
     return decomposition
 

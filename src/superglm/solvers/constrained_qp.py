@@ -1803,9 +1803,8 @@ def _solve_qp(
         # get their own floors; see _null_space_mass.
         structural_mass, spectral_mass = _null_space_mass(decomposition, g)
         spectral_floor = _consistency_floor(decomposition)
-        # NEON: for ``H = X'X`` and ``g = X'z``, a dropped direction ``v`` has
-        # ``|v'g| <= ||Xv|| ||z||`` (Cauchy-Schwarz) and ``||Xv||^2`` up to the rank cut, so the
-        # gradient there can be as large as the cut's square root.
+        # For H = X'X and g = X'z, a dropped direction v has ||Xv||^2 up to the relative rank
+        # cutoff times ||H||, so by Cauchy-Schwarz |v'g| <= ||Xv|| ||z|| scales as sqrt(cutoff).
         cut = math.sqrt(_eigensolver_relative_bar(decomposition.width))
         dropped_floor = max(spectral_floor, _NULL_BASIS_ACCURACY_SLACK * cut)
         structural_breach = structural_mass > _STRUCTURAL_CONSISTENCY_FLOOR
@@ -1831,7 +1830,7 @@ def _solve_qp(
                 "example add a ridge term) or drop the aliased columns."
             )
         if spectral_mass > spectral_floor:
-            # NEON: drop that part of ``g`` with its direction: the rank-truncated problem.
+            # Remove the truncated-direction gradient so beta_unc solves H_sym @ beta = g.
             g = H_sym @ beta_unc
 
     abs_A = None if _structure is None else _structure.abs_entries

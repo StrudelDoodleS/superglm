@@ -4570,10 +4570,11 @@ def test_face_fit_covariance_keeps_a_penalty_term_dominated_beyond_one_over_eps(
 
 @pytest.mark.parametrize("fraction", [None, 0.0, 0.5])
 def test_leverage_under_a_ridge_penalty_matches_the_closed_form(fraction):
-    """NEON: Leverage under ``Ridge`` and ``GroupElasticNet`` is ``diag(X (X'X + k I)^-1 X')``.
+    """Leverage under ``Ridge`` and ``GroupElasticNet`` matches the centred closed form.
 
-    NEON: Read on the training rows, on other rows and on other weights; ``k`` is the penalty's
-    curvature on each one-column group, ``fraction`` the elastic net's group part.
+    Checked on the training rows, a subset and scaled sample weights against
+    ``1/n + w diag(X_c (w X_c'X_c + k I)^-1 X_c')``, where ``k`` is the ridge curvature on
+    each one-column group (``fraction`` is the elastic net's group-L2 share).
     """
     from superglm.penalties.group_elastic_net import GroupElasticNet
     from superglm.penalties.ridge import Ridge
