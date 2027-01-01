@@ -198,8 +198,7 @@ def contract_rows(
     split = carried & (y > 0.0) & (y < 1.0)
     if not np.any(split):
         return given, weights
-    first = int(np.flatnonzero(split)[0])
-    found = f"NEON: y holds shares between 0 and 1 (row {first}: {y[first]:.6g}), "
+    found = f"NEON: y holds shares between 0 and 1 (row {np.argmax(split)}: {y[split][0]:.6g}), "
     if weight_semantics != PRIOR_WEIGHTS:
         raise ValueError(
             f'{found}and under weight_semantics="{weight_semantics}" sample_weight says how '

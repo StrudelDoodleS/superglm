@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._warn import warn_caller
-from superglm.distributions import Gaussian, prior_weights_in_normalizer, scale_is_known
+from superglm.distributions import Gaussian, scale_is_known
 from superglm.features.interaction import SplineNumeric
 from superglm.features.missing import BLOCK
 from superglm.features.points import found_points
@@ -510,8 +510,7 @@ def drop1(
 
     check_offset_index(offset, as_eager_frame(X))
     sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
-    y, trials = rows_of(model, y, sample_weight)
-    sample_weight = None if sample_weight is None else trials
+    y, sample_weight = rows_of(model, y, sample_weight)
     if not _fitted_on(model, X, y, sample_weight, offset):
         # The comparison fits read these rows, so the full model is fitted on them too.
         if missing:
@@ -542,19 +541,7 @@ def drop1(
     # A known-scale family's chi-square reference is its unit dispersion, not the
     # result's: fit() pins phi to 1.0 but fit_path() publishes Pearson dispersion.
     chisq_scale = phi if estimated else 1.0
-    if sample_weight is None:
-        diagnostic_weights = np.ones(n, dtype=np.float64)
-    else:
-        from superglm.solvers.dispersion import PRIOR_WEIGHTS, model_weight_semantics
-
-        if prior_weights_in_normalizer(model._distribution) and (
-            model_weight_semantics(model) == PRIOR_WEIGHTS
-        ):
-            from superglm._utils import _validate_strict_prior_weights
-
-            diagnostic_weights = _validate_strict_prior_weights(sample_weight, n)
-        else:
-            diagnostic_weights = np.asarray(sample_weight, dtype=np.float64)
+    diagnostic_weights = np.asarray(sample_weight, dtype=np.float64)
 
     def deviance_in_units(fitted, frame):
         if not exponent:

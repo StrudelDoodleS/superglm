@@ -1244,31 +1244,23 @@ class ModelMetrics:
             a = np.where(zero, 0.0, non_event)
             b = np.where(zero, non_event, 1.0)
             trials = row_trials(w, self._weight_semantics)
-            several = trials > 1.0
-
-            def yes_tails(rows):
-                yes = np.rint(trials[rows] * y[rows])
-                return binomial_tails(np.exp(log_event[rows]), non_event[rows], yes, trials[rows])
-
+            several, jump = trials > 1.0, np.zeros((4, n))
             if np.any(several):
-                a[several], b[several] = yes_tails(several)[:2]
+                chance, yes = np.exp(log_event[several]), np.rint(trials * y)[several]
+                jump[:, several] = binomial_tails(chance, non_event[several], yes, trials[several])
+                a[several], b[several] = jump[:2, several]
             r = rng.uniform(size=n)
             u = a + (b - a) * r
 
             def tails(rows):
                 at_zero, below, above = zero[rows], log_non_event[rows], log_event[rows]
-                found = np.array(
-                    (
-                        np.where(at_zero, -np.inf, below),
-                        np.where(at_zero, below, 0.0),
-                        np.where(at_zero, 0.0, above),
-                        np.where(at_zero, above, -np.inf),
-                    )
+                one_trial = (
+                    np.where(at_zero, -np.inf, below),
+                    np.where(at_zero, below, 0.0),
+                    np.where(at_zero, 0.0, above),
+                    np.where(at_zero, above, -np.inf),
                 )
-                many = several[rows]
-                if np.any(many):
-                    found[:, many] = log(np.array(yes_tails(rows[many])))
-                return tuple(found)
+                return np.where(several[rows], log(jump[:, rows]), one_trial)
 
         elif isinstance(self._family, Poisson):
             count = np.round(w * y) if prior else np.round(y)

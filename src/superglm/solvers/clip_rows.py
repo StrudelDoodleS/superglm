@@ -45,12 +45,7 @@ from numpy.typing import NDArray
 
 from superglm._family_link import pair_of
 from superglm._utils import weighted_row_sum
-from superglm.distributions import (
-    Binomial,
-    Distribution,
-    _own_share_log_likelihood,
-    clip_mu,
-)
+from superglm.distributions import Binomial, Distribution, clip_mu
 from superglm.links import (
     CloglogLink,
     Link,
@@ -602,10 +597,19 @@ def tail_rows_readable(link: object, y: NDArray, eta: NDArray, weights: NDArray)
     )
 
 
+def own_share_log_lik(y: NDArray) -> NDArray:
+    """NEON: ``y log y + (1 - y) log(1 - y)``: the log likelihood per trial of the model that fits
+    each share exactly, 0 at a share of 0 or 1."""
+    split = (y > 0.0) & (y < 1.0)
+    share, own = y[split], np.zeros(y.shape)
+    own[split] = share * np.log(share) + (1.0 - share) * np.log1p(-share)
+    return own
+
+
 def tail_deviance(link: object, y: NDArray, eta: NDArray, weights: NDArray) -> NDArray:
     """NEON: ``w`` times the binomial unit deviance per row, at the unclipped ``eta``."""
     with np.errstate(invalid="ignore"):
-        return -2.0 * weights * (tail_rows(link, y, eta)[0] - _own_share_log_likelihood(y))
+        return -2.0 * weights * (tail_rows(link, y, eta)[0] - own_share_log_lik(y))
 
 
 def likelihood_deviance(
@@ -937,8 +941,7 @@ class HeldRows:
 
     @property
     def deviance(self) -> NDArray:
-        own = _own_share_log_likelihood(self.y)
-        return -2.0 * (_by_outcome(self.y, self.log_p, self.log_q) - own)
+        return -2.0 * (_by_outcome(self.y, self.log_p, self.log_q) - own_share_log_lik(self.y))
 
     @property
     def complement(self) -> NDArray:
@@ -994,22 +997,19 @@ class HeldRows:
 
     def weighted_log_likelihood(self, weights: NDArray) -> NDArray:
         """NEON: Each row's binomial log likelihood at ``w`` trials, an exact 0 at weight 0."""
-        rows = self._weighted_kernel(weights)
-        split = (self.y > 0.0) & (self.y < 1.0)
-        if np.any(split):
-            trials = np.asarray(weights, dtype=np.float64)[self.index][split]
-            yes = trials * self.y[split]
-            from scipy.special import betaln
+        from scipy.special import betaln
 
-            # NEON: log of "trials choose yes"; 0 at a weight of 0.
-            rows[split] -= betaln(yes + 1.0, trials - yes + 1.0) + np.log1p(trials)
+        rows, split = self._weighted_kernel(weights), (self.y > 0.0) & (self.y < 1.0)
+        trials = np.asarray(weights, dtype=np.float64)[self.index][split]
+        yes = trials * self.y[split]
+        # NEON: log of "trials choose yes"; 0 at a weight of 0.
+        rows[split] -= betaln(yes + 1.0, trials - yes + 1.0) + np.log1p(trials)
         return rows
 
     def weighted_deviance(self, weights: NDArray) -> NDArray:
         """``w`` times the unit deviance, an exact 0 on a row of weight 0."""
-        weight = np.asarray(weights, dtype=np.float64)[self.index]
+        own = np.asarray(weights, dtype=np.float64)[self.index] * own_share_log_lik(self.y)
         with np.errstate(over="ignore"):
-            own = weight * _own_share_log_likelihood(self.y)
             return -2.0 * (self._weighted_kernel(weights) - own)
 
     def pearson(self, weights: NDArray) -> NDArray:

@@ -16,13 +16,7 @@ from numpy.typing import NDArray
 
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._roundoff import gamma
-from superglm.distributions import (
-    NegativeBinomial,
-    Poisson,
-    _own_share_log_likelihood,
-    clip_mu,
-    scale_is_known,
-)
+from superglm.distributions import NegativeBinomial, Poisson, clip_mu, scale_is_known
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.penalty_algebra import (
     build_penalty_matrix,
@@ -35,7 +29,7 @@ from superglm.reml.scale import ProfiledScaleTerm, ScaleProfile, prepare_reml_sc
 from superglm.solvers._structured.operators import (
     CompactSymmetricOperator,
 )
-from superglm.solvers.clip_rows import likelihood_information, on_likelihood_rows
+from superglm.solvers.clip_rows import likelihood_information, on_likelihood_rows, own_share_log_lik
 from superglm.solvers.dispersion import dispersion_likelihood_size, validate_weight_semantics
 from superglm.solvers.irls_state import mean_space_log_likelihood_rows
 from superglm.solvers.mode_score import linear_predictor
@@ -416,7 +410,7 @@ def reml_laml_objective(
         # at the unclipped predictor, which the clipped mean below is not.
         # NEON: Less the log likelihood of each row's own share, which the sum
         # below leaves out too: one constant for every state a search compares.
-        nll = 0.5 * result.deviance - float(np.sum(sample_weight * _own_share_log_likelihood(y)))
+        nll = 0.5 * result.deviance - float(np.sum(sample_weight * own_share_log_lik(y)))
     else:
         if mu is None:
             from superglm._family_link import working_mean

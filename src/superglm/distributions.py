@@ -133,15 +133,6 @@ def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArra
     return _saddle_point_log_mass(count, trials - count, trials, trials * chance, trials * other)
 
 
-def _own_share_log_likelihood(y: NDArray) -> NDArray:
-    """NEON: ``y log y + (1 - y) log(1 - y)``: the log likelihood per trial of the model that fits
-    each share exactly, 0 at a share of 0 or 1."""
-    split = (y > 0.0) & (y < 1.0)
-    share, own = y[split], np.zeros(y.shape)
-    own[split] = share * np.log(share) + (1.0 - share) * np.log1p(-share)
-    return own
-
-
 def _saddle_point_log_mass(
     count: NDArray, rest: NDArray, trials: NDArray, count_mean: NDArray, rest_mean: NDArray
 ) -> NDArray:
@@ -714,14 +705,12 @@ class Binomial:
     def deviance_unit(self, y: NDArray, mu: NDArray) -> NDArray:
         """NEON: Binomial unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
-        # NEON: At y of 0 or 1 the model that fits each row exactly has log likelihood 0.
-        deviance = -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
-        split = (y > 0.0) & (y < 1.0)
-        if np.any(split):
+        if np.any((y > 0.0) & (y < 1.0)):
             # NEON: D(y, μ) + D(1-y, 1-μ), D(a, m) = a log(a/m) - a + m: never below 0 near y = μ.
             exact = _poisson_half_deviance(y, mu_safe) + _poisson_half_deviance(1 - y, 1 - mu_safe)
-            deviance = np.where(split, 2 * exact, deviance)
-        return deviance
+            return 2 * exact
+        # NEON: At y of 0 or 1 the model that fits each row exactly has log likelihood 0.
+        return -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
         """Bernoulli log-likelihood."""

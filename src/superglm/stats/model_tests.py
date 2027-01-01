@@ -859,7 +859,6 @@ def vuong_test(
         # Reachable only with sample_weight None (what makes a mixed-contract
         # comparison legal); unit weights still define a lattice for a counting
         # model, so this arm is checked like the others.
-        evaluated_weights = np.ones(n, dtype=np.float64)
         measure = evaluated_weights
         ll_a = _per_obs_log_likelihood(model_a, X, y_arr, offset, what=_VUONG_A)
         ll_b = _per_obs_log_likelihood(model_b, X, y_arr, offset, what=_VUONG_B)

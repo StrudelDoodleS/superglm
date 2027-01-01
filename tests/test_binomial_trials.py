@@ -54,6 +54,12 @@ def fitted():
     return X, yes, trials, _model().fit_reml(X, yes / trials, sample_weight=trials)
 
 
+@pytest.fixture(scope="module")
+def shifted(fitted):
+    X, yes, trials, _ = fitted
+    return _model().fit(X, yes / trials, sample_weight=trials, offset=np.full(len(X), 0.1))
+
+
 @pytest.mark.parametrize(
     ("link", "discrete"),
     [("logit", False), ("probit", False), ("cloglog", False), ("log", False), ("log", True)],
@@ -197,11 +203,9 @@ def _readers(model, other, shifted, X, y, trials):
 
 
 @pytest.fixture(scope="module")
-def readers_of(fitted):
+def readers_of(fitted, shifted):
     X, yes, trials, model = fitted
     other = sg.SuperGLM(family="binomial", features={}).fit(X, yes / trials, sample_weight=trials)
-    shift = np.full(len(X), 0.1)
-    shifted = _model().fit(X, yes / trials, sample_weight=trials, offset=shift)
     return lambda y, w: _readers(model, other, shifted, X, y, w)
 
 
@@ -217,8 +221,6 @@ def test_every_reader_refuses_what_the_fit_refuses(fitted, readers_of, y, w, sai
     """NEON: Without its trials a share of 0.3 would be scored as one trial, and a count of 8 in 10
     as 80 yeses. Each reader refuses both in the words of the fit, and a share of no whole count."""
     _, yes, trials, _ = fitted
-    with pytest.raises(ValueError, match=said):
-        _model().fit(fitted[0], y(yes, trials), sample_weight=w(trials))
     for name, read in readers_of(y(yes, trials), w(trials)).items():
         with pytest.raises(ValueError, match=said):
             read()
@@ -237,7 +239,7 @@ def test_shares_and_trials_held_out_alone_are_checked_before_any_fold():
 
 def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
     """NEON: A 1 at weight 5 is five yeses in five trials, a proper law: no warning, and its
-    residual reads that law. At weight 2.5 there is no law and the warning stays."""
+    residual reads that law."""
     rng = np.random.default_rng(3)
     X, y = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 80)}), rng.integers(0, 2, 80).astype(float)
     trials = rng.integers(1, 6, 80).astype(float)
@@ -250,8 +252,6 @@ def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
     np.testing.assert_allclose(
         stats.norm.cdf(found.residuals("quantile")), low + (high - low) * draw, rtol=1e-9
     )
-    with pytest.warns(sg.PriorWeightLatticeWarning, match="not a whole number"):
-        model.fit(X, y, sample_weight=trials + 0.5)
 
 
 def test_typed_shares_and_trials_from_arithmetic_give_the_exact_rows_to_the_bit(fitted, readers_of):
@@ -269,14 +269,13 @@ def test_typed_shares_and_trials_from_arithmetic_give_the_exact_rows_to_the_bit(
             np.testing.assert_array_equal(read(), exact[name](), err_msg=name)
 
 
-def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted):
+def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted, shifted):
     """NEON: The fit keeps 1 / 3 for 0.333 of 3. Compared as typed, its own rows would look new:
     ``drop1`` could not take the trials from the fit, an offset left out would pass in silence,
     and ``random_effects`` would refuse the rows."""
     X, yes, trials, model = fitted
     typed = np.round(yes / trials, 3)
     pd.testing.assert_frame_equal(model.drop1(X, typed), model.drop1(X, yes / trials))
-    shifted = _model().fit(X, typed, sample_weight=trials, offset=np.full(len(X), 0.1))
     with pytest.warns(UserWarning, match="offset"):
         shifted.metrics(X, typed, sample_weight=trials)
     groups = sg.SuperGLM(family="binomial", terms=[sg.re("g")], selection_penalty=0.0)

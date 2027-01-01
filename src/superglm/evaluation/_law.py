@@ -690,7 +690,7 @@ def _glm_family_law(
                 "actual_expected_table() without above= instead."
             )
         failure = 1.0 - mu if complement is None else complement
-        return (*_binomial_law(mu, failure, w * y, trials), True, 0.0)
+        return (*_binomial_law(mu, failure, np.rint(w * y), trials), True, 0.0)
     raise ValueError(
         f"a {type(family).__name__} SuperGLM has no law here for the log score or the CRPS; "
         "compare its predicted means with a score for the mean (which='squared_error', "
@@ -1008,20 +1008,14 @@ def _binomial_law(
     return cdf, log_score, crps
 
 
-def binomial_tails(
-    p: NDArray, q: NDArray, yes: NDArray, trials: NDArray
-) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+def binomial_tails(p: NDArray, q: NDArray, yes: NDArray, trials: NDArray) -> tuple[NDArray, ...]:
     """NEON: ``P(C < k)``, ``P(C <= k)``, ``P(C >= k)`` and ``P(C > k)`` of each row's count ``k = yes``,
     each read on its own side, with ``P(C < k) <= P(C <= k)`` kept through rounding."""
     law, at = _binomial_law(p, q, yes, trials)[0], np.arange(len(p))
     below, own = (yes - 1.0) / trials, yes / trials
     less, from_own = law.point(below, at), law.point(below, at, above=True)
-    return (
-        less,
-        np.maximum(less, law.point(own, at)),
-        from_own,
-        np.minimum(from_own, law.point(own, at, above=True)),
-    )
+    up_to, more = law.point(own, at), law.point(own, at, above=True)
+    return less, np.maximum(less, up_to), from_own, np.minimum(from_own, more)
 
 
 #: A binomial row's first window reaches this many standard deviations, and
@@ -1066,8 +1060,8 @@ _BINOMIAL_BLOCK = 1 << 20
 
 
 def _binomial_crps(p: NDArray, q: NDArray, s: NDArray, n: NDArray) -> NDArray[np.float64]:
-    """``crps(C, s) = sum_k (F(k) - 1{s <= k})^2`` over cells ``k = 0, ..., n - 1``, ``C``
-    binomial of ``n`` trials, plus ``(k + 1 - s)(1 - 2 F(k))`` for a count ``s`` inside cell ``k``.
+    """NEON: ``crps(C, s) = sum_k (F(k) - 1{s <= k})^2`` over cells ``k = 0, ..., n - 1``, ``C``
+    binomial of ``n`` trials, at a whole count ``s``.
 
     The sum runs over the whole support (Jordan, Krueger and Lerch 2019, *J. Stat. Softw.*
     90(12), Appendix A.5). Below a cell ``lo`` each term is within ``2 F(lo)`` of 0 or 1, and
@@ -1115,20 +1109,13 @@ def _binomial_window(
         term[below] = _binomial_below(k[below], n[rows], p[rows], q[rows])
         term[~below] = _binomial_above(k[~below], n[other], p[other], q[other])
         inside[first:stop] = np.add.reduceat(term * term, local)
-    up = np.ceil(s)
-    ones = np.maximum(lo - up, 0.0) + np.maximum(up - 1.0 - hi, 0.0)
-    cell = np.clip(np.floor(s), 0.0, n - 1.0)
-    rest = np.where(s > cell, np.maximum(cell + 1.0 - s, 0.0), 0.0)
-    split = np.flatnonzero(rest)
-    step = np.zeros(len(p))
-    below_cell = _binomial_below(cell[split], n[split], p[split], q[split])
-    step[split] = rest[split] * (1.0 - 2.0 * below_cell)
+    ones = np.maximum(lo - s, 0.0) + np.maximum(s - 1.0 - hi, 0.0)
     outside = np.zeros(len(p))
     left, right = np.flatnonzero(lo > 0.0), np.flatnonzero(hi < n - 1.0)
     outside[left] = lo[left] * _binomial_below(lo[left], n[left], p[left], q[left])
     beyond = _binomial_above(hi[right], n[right], p[right], q[right])
     outside[right] += (n[right] - 1.0 - hi[right]) * beyond
-    return inside + ones + step, 2.0 * outside
+    return inside + ones, 2.0 * outside
 
 
 __all__ = ["RowLaw", "distribution_function_reason", "law_offsets", "row_law", "same_rows"]
