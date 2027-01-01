@@ -1775,26 +1775,18 @@ def anchored_dense_moments(
 def two_pass_centred_gram(
     first: NDArray, gram: NDArray, remainder: NDArray, sum_w: float
 ) -> NDArray:
-    """Return the symmetric Gram about ``a + l`` given moments about ``a``.
+    """``sum W (x - a - l)(x - a - l)'`` from the moments about ``a``, symmetrized.
 
     ``G - e l' - l e' + l l' sum W`` with ``e = sum W (x - a)``, ``G`` the
     moments about ``a`` and ``l`` the remainder (``e / sum W`` on a dense
     column, 0 elsewhere): Björck's correction of the corrected two-pass
     algorithm, which keeps the bound ``n u (1 + n^2 u^2 kappa^2)`` (Chan,
     Golub & LeVeque 1983, eq. 1.7 and Table 1). ``(l_j sum W) l_k`` keeps
-    every intermediate in range. The same identity centres raw signed
-    moments in REML, with zero anchor and the fitted mean as ``l``.
+    every intermediate in range.
     """
-    # Keep the caller's Gram intact. Reuse one outer-product buffer for
-    # the quadratic correction and then for the symmetric result.
-    work = np.outer(first, remainder)
-    centred = gram - work
-    centred -= work.T
-    np.multiply.outer(sum_w * remainder, remainder, out=work)
-    centred += work
-    np.add(centred, centred.T, out=work)
-    work *= 0.5
-    return work
+    centred = gram - np.outer(first, remainder) - np.outer(remainder, first)
+    centred = centred + np.outer(sum_w * remainder, remainder)
+    return 0.5 * (centred + centred.T)
 
 
 def dense_mean_pair(dm: DesignMatrix, W: NDArray, sum_w: float) -> tuple[NDArray, NDArray] | None:
@@ -1845,44 +1837,32 @@ def weighted_mean_pair(
     return np.where(dense, pair[0] + pair[1], mean), hi, lo
 
 
-def _positive_semidefinite_hessian(hessian: NDArray) -> NDArray:
-    """Remove negative eigenvalues introduced by round-off before rank selection.
-
-    Zero columns must stay zero. Scale the active block to unit diagonal
-    before rebuilding it, so a large penalty cannot set the rounding scale
-    of data entries and move the null space off the right-hand side.
-    """
-    if np.all(np.diag(hessian) != 0.0):
-        # Every column is active. Give LAPACK a disposable column-major
-        # copy without a full scan for zeros or an indexed gather.
-        active = np.s_[:, :]
-        trial = hessian.T.copy(order="F")
-    else:
-        columns = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
-        active = np.ix_(columns, columns)
-        trial = hessian[active].T
-
-    if not trial.size or dpotrf(trial, lower=1, clean=0, overwrite_a=1)[1] == 0:
-        return hessian
-    block = hessian[active]
-    scale = np.sqrt(np.abs(np.diag(block)))
-    scale[scale == 0.0] = 1.0
-    units = np.outer(scale, scale)
-    values, vectors = np.linalg.eigh(block / units)
-    if values[0] < 0.0:
-        rebuilt = (vectors * np.maximum(values, 0.0)) @ vectors.T
-        result = np.zeros_like(hessian)
-        result[active] = 0.5 * (rebuilt + rebuilt.T) * units
-        return result
-    return hessian
-
-
 def _attach_centered_penalty(
     sum_w, mean_x, mean_z, data_gram, rhs, penalty, *, mean_hi=None, mean_lo=None
 ):
     """Attach a fresh trial penalty using the same numerical checks on every path."""
     penalty_symmetric = 0.5 * (penalty + penalty.T)
-    hessian = _positive_semidefinite_hessian(data_gram + penalty_symmetric)
+    hessian = data_gram + penalty_symmetric
+    # Both terms are PSD: project onto the PSD cone before rank work, omitting zero
+    # columns so round-off cannot create rank there. Scale columns to a unit diagonal
+    # first: beside a heavy penalty, an unscaled rebuild rounds at the largest entry's
+    # size and shifts data entries and the null space off the right-hand side.
+    active = np.flatnonzero(np.any(hessian != 0.0, axis=0) | np.any(hessian != 0.0, axis=1))
+    # A symmetric matrix's transpose is column-major, letting LAPACK factor this copy in place.
+    trial = hessian[np.ix_(active, active)].T
+    if len(active) and dpotrf(trial, lower=1, clean=0, overwrite_a=1)[1] != 0:
+        active_hessian = hessian[np.ix_(active, active)]
+        scale = np.sqrt(np.abs(np.diag(active_hessian)))
+        scale[scale == 0.0] = 1.0
+        units = np.outer(scale, scale)
+        hessian_eigenvalues, hessian_eigenvectors = np.linalg.eigh(active_hessian / units)
+        if hessian_eigenvalues.size and hessian_eigenvalues[0] < 0.0:
+            active_hessian = (
+                hessian_eigenvectors * np.maximum(hessian_eigenvalues, 0.0)[None, :]
+            ) @ hessian_eigenvectors.T
+            active_hessian = 0.5 * (active_hessian + active_hessian.T) * units
+            hessian = np.zeros_like(hessian)
+            hessian[np.ix_(active, active)] = active_hessian
     penalty_symmetric.setflags(write=False)
     hessian.setflags(write=False)
     return CenteredSystem(

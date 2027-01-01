@@ -167,12 +167,6 @@ def _weighted_bincount_2d(bin_idx, W, M, n_bins):
     n = len(bin_idx)
     n_cols = M.shape[1]
     result = np.zeros((n_bins, n_cols))
-    # A single numeric covariate in the dense split needs only one
-    # multiply-add per row. Avoid entering a column loop for each one.
-    if n_cols == 1:
-        for i in range(n):
-            result[bin_idx[i], 0] += W[i] * M[i, 0]
-        return result
     for i in range(n):
         b = bin_idx[i]
         w = W[i]

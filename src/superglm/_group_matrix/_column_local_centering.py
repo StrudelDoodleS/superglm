@@ -24,7 +24,6 @@ from ._group_matrix_core import (
     FactorSmoothGroupMatrix,
     SparseGroupMatrix,
     SparseSSPGroupMatrix,
-    SplineCategoricalGroupMatrix,
 )
 from ._group_matrix_discretized import (
     DiscretizedSCOPGroupMatrix,
@@ -110,13 +109,6 @@ def _admitted_readers(group_matrices, supports) -> list[_Reader] | None:
             readers.append(_Reader.BY_BIN)
         elif factor_rows_fit(gm) or (mixed and sparse_rows_fit(gm)):
             readers.append(_Reader.BY_ROW)
-        elif (
-            mixed
-            and type(gm) is SplineCategoricalGroupMatrix
-            and gm.B_level.dtype == gm.R_inv.dtype == np.float64
-            and 8 * len(gm.row_idx) * gm.shape[1] <= _MAX_KEPT_PROJECTION_BYTES
-        ):
-            readers.append(_Reader.BY_ROW)
         else:
             return None
     return readers
@@ -128,8 +120,6 @@ def _project(gm) -> NDArray | FactorRows:
         return FactorRows.project(gm)
     if type(gm) is SparseSSPGroupMatrix:
         return gm.B @ gm.R_inv
-    if type(gm) is SplineCategoricalGroupMatrix:
-        return gm.B_level @ gm.R_inv
     return gm.B_unique @ gm.R_inv
 
 
@@ -170,8 +160,6 @@ class ColumnRepair:
         if isinstance(support, FactorRows):
             return np.stack([support.rmatvec(row) for row in weighted])
         if reader is _Reader.BY_ROW:
-            if type(gm) is SplineCategoricalGroupMatrix:
-                weighted = weighted[:, gm.row_idx]
             return weighted @ support
 
         level = isinstance(gm, DiscretizedSplineCategoricalGroupMatrix)

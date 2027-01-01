@@ -16,6 +16,8 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from superglm._parallel import resolve_max_memory
+
 from ._group_matrix_core import FactorSmoothGroupMatrix, SparseSSPGroupMatrix
 from ._group_matrix_kernels import (
     _factor_smooth_support_dense_cross,
@@ -29,6 +31,11 @@ from ._group_matrix_kernels import (
 _MAX_PROJECTION_BYTES = 512 << 20
 
 
+def _projection_budget() -> int:
+    """NEON: bytes one projection may take: the ceiling, or a quarter of the user's ``max_memory`` if less."""
+    return min(_MAX_PROJECTION_BYTES, resolve_max_memory() // 4)
+
+
 def sparse_rows_fit(group: object) -> TypeGuard[SparseSSPGroupMatrix]:
     """Whether a sparse spline can supply its projected observation rows."""
     if type(group) is not SparseSSPGroupMatrix:
@@ -38,7 +45,7 @@ def sparse_rows_fit(group: object) -> TypeGuard[SparseSSPGroupMatrix]:
         type(group.B) is sp.csr_matrix
         and type(group.R_inv) is np.ndarray
         and group.B.dtype == group.R_inv.dtype == np.float64
-        and 8 * n * width <= _MAX_PROJECTION_BYTES
+        and 8 * n * width <= _projection_budget()
     )
 
 
@@ -62,7 +69,7 @@ def factor_rows_fit(group: object) -> TypeGuard[FactorSmoothGroupMatrix]:
         return (
             group.bin_idx is not None
             and group.bin_idx.shape == (n,)
-            and 8 * (n + len(basis)) * group.block_size <= _MAX_PROJECTION_BYTES
+            and 8 * (n + len(basis)) * group.block_size <= _projection_budget()
         )
     # matvec reads the saved CSR buffers. A replaced buffer would make
     # matrix multiplication and matvec describe different designs.
@@ -71,7 +78,7 @@ def factor_rows_fit(group: object) -> TypeGuard[FactorSmoothGroupMatrix]:
         and group.B.data is group._data
         and group.B.indices is group._indices
         and group.B.indptr is group._indptr
-        and 8 * n * group.block_size <= _MAX_PROJECTION_BYTES
+        and 8 * n * group.block_size <= _projection_budget()
     )
 
 

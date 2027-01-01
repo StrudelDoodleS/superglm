@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 
 import superglm as sg
 from superglm._group_matrix import _group_matrix_algebra as algebra
@@ -50,3 +51,52 @@ def test_a_curve_per_level_is_not_expanded_beside_a_random_effect(monkeypatch, b
     factor = next(gm for gm in model._dm.group_matrices if isinstance(gm, FactorSmoothGroupMatrix))
     # NEON: once over the whole fit it takes 40 to 46 columns; master took 720 ("fs") and 1,320 ("sz").
     assert len(expanded) <= 2 * factor.shape[1]
+
+
+def test_two_curves_per_level_beside_a_number_keep_the_dense_split():
+    """NEON: the work estimate charges a row one level's columns, so the number leaves the row pass."""
+    from superglm.reml.w_derivatives import _split_pays
+    from superglm.solvers.centered_system import _dense_split
+
+    rng = np.random.default_rng(20270102)
+    n = 2000
+    frame = pd.DataFrame(
+        {
+            "region": rng.integers(12, size=n).astype(str),
+            "brand": rng.integers(9, size=n).astype(str),
+            "age": rng.uniform(18, 90, n),
+            "income": rng.normal(50, 10, n),
+        }
+    )
+    model = sg.SuperGLM(
+        family="poisson",
+        features={"age": sg.Spline(k=8), "income": sg.Numeric()},
+        interactions=[
+            sg.FactorSmooth("age", group="region", k=10),
+            sg.FactorSmooth("age", group="brand", k=10),
+        ],
+        selection_penalty=0,
+    )
+    model.fit_reml(frame, rng.poisson(0.4, n), max_reml_iter=1)
+    assert _split_pays(_dense_split(model._dm))
+
+
+def test_a_projection_keeps_to_max_memory():
+    """NEON: a projection larger than a quarter of ``max_memory`` is declined."""
+    from superglm._group_matrix._factor_smooth_products import factor_rows_fit
+    from superglm._parallel import parallel_config
+
+    n = 4000
+    factor = FactorSmoothGroupMatrix(
+        sp.csr_matrix(np.ones((n, 5))),
+        np.zeros(n, dtype=int),
+        2,
+        levels=(0, 1),
+        natural_map=np.eye(5),
+        repeated_penalty_components=(),
+    )
+    size = 8 * n * 5
+    with parallel_config(max_memory=4 * size):
+        assert factor_rows_fit(factor)
+    with parallel_config(max_memory=4 * size - 4):
+        assert not factor_rows_fit(factor)
