@@ -1005,6 +1005,11 @@ def lss_settled_by_rule_message(family_name: str, names: Sequence[str]) -> str:
     )
 
 
+def lss_rule_free_message(said: str) -> str:
+    """NEON: What the fit without the shape rules ``said`` of its errors, which the ruled fit shows."""
+    return f"NEON: The standard errors are those of the fit without the shape rules. Of that fit: {said}"
+
+
 def lss_unfinished_errors_message(family_name: str) -> str:
     """NEON: The disclosure where the errors shown are those of a rule-free fit that did not converge."""
     return (
