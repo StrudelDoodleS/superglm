@@ -31,7 +31,7 @@ Test file names are in `tests/` unless another folder is given. Where a script i
 - **Intervals of a chance or a layer:** none (quantile intervals and `portfolio` are checked for a hurdle gamma against R's simulation).
 - **Hold-out smoothing (`fit_ncv`) and post-fit criteria:** `fit_ncv` is checked against mgcv only for Gaussian and Poisson (including offsets); none for other families, or for AIC and BIC after `fit_ncv` or under a shape rule.
 - **Hurdles, Dirichlet, tied zeros and extra links:** none for generalised gamma or log-logistic hurdles, curves in the default form of a hurdle, or cauchit, inverse squared, square root and power links (Dirichlet and tied zeros use only SciPy on our written-out likelihood).
-- **Remaining modelling and evaluation tools:** none for lasso and group-lasso penalties (`fit_path`), lift, Lorenz curve and Gini, `cross_validate` scores, `term_importance`, `term_drop_diagnostics` or interaction ranking (`screen_interactions`).
+- **Remaining modelling and evaluation tools:** none for lasso and group-lasso penalties (`fit_path`), lift, Lorenz curve and Gini, `cross_validate` scores of complete rows, `term_importance`, `term_drop_diagnostics` or interaction ranking (`screen_interactions`).
 
 ## The libraries
 
@@ -315,7 +315,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | Offset check | statsmodels | 1e-8 | `test_offset_check.py` | PR |
 | `compare` and `refit_undo` | statsmodels | 1e-10 | `test_evaluation_compare.py` | PR |
 | Residual plots, tail checks, scores (CRPS) | own reference | SciPy and mpmath | `test_stats_bands.py`, `test_tail_checks.py`, `test_lss_scores.py` | PR |
-| Lift, Lorenz curve and Gini; `cross_validate` scores | none | | | |
+| Lift, Lorenz curve and Gini; `cross_validate` scores of complete rows | none | | | |
+| NEON: `cross_validate` of censored or truncated rows | own reference | Held-out `"nll"` of a gamma model with frequency weights and an offset, right-censored, left-censored, truncated and both, against SciPy's density and probabilities at each fold's parameters: 1e-9 | `test_cross_validate_bounds.py` | PR |
 | `term_importance`, `term_drop_diagnostics` | none | | | |
 | Ranking of interactions (`screen_interactions`) | none | | | |
 

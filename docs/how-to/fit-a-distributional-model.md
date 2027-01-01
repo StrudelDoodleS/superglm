@@ -1973,7 +1973,8 @@ uniform again. `scores` gives the log score of a bounded row; the CRPS scores
 are for complete rows and refuse bounded ones, so ask for
 `scores(..., which=("log",))`. `actual_expected`, `calibration` and `compare`
 read every row as complete. Each of these warns when the model was fitted with
-bounds and is called without them.
+bounds and is called without them. NEON: `cross_validate` takes the same two arguments: see
+[Cross-validate censored or truncated rows](check-a-distributional-fit.md#cross-validate-censored-or-truncated-rows).
 
 `BetaLSS`, `GammaMixtureLSS`, `PoissonLS`, `ZIP`, `ZINB`, `ZIT` and `Hurdle` accept complete observations only. The fifteen
 other scalar families take these bounds, including `NegativeBinomialLS`,

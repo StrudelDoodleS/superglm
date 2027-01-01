@@ -855,6 +855,32 @@ def test_the_classes_guide_runs():
     assert made["scores"]["log"] < made["baseline"]
 
 
+def test_the_censored_cross_validation_example_runs(capsys):
+    """The guide's censored rows print the scores it shows, and reading every limit as a complete
+    outcome prefers the other family, as it says."""
+    path = _ROOT / "docs/how-to/check-a-distributional-fit.md"
+    (block,) = (block for block in _python_blocks(path) if "censored=running" in block)
+    made: dict = {}
+    exec(compile(block, str(path), "exec"), made)
+    shown = path.read_text(encoding="utf-8").split(block)[1].split("```text\n")[1].split("```")[0]
+    printed = capsys.readouterr().out.split()
+    assert printed[::2] == shown.split()[::2] == ["LogNormalLS", "GammaLS"]
+    scores = [float(score) for score in printed[1::2]]
+    np.testing.assert_allclose(scores, [float(s) for s in shown.split()[1::2]], atol=2e-4)
+    assert scores[0] < scores[1]
+    lognormal, gamma = (
+        superglm.cross_validate(
+            superglm.SuperLSS(family, mean=[superglm.s("load")]),
+            made["parts"],
+            made["days"],
+            cv=made["folds"],
+            scoring="nll",
+        ).pooled_scores["nll"]
+        for family in (superglm.LogNormalLS(), superglm.GammaLS())
+    )
+    np.testing.assert_allclose([gamma, lognormal], [3.7031, 3.7116], atol=2e-4)
+
+
 def test_the_related_rows_guide_runs():
     """Execute every Python block in the related-rows guide in order and verify its behaviour.
 
