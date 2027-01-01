@@ -275,7 +275,7 @@ def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
     square = of(
         link=sg.PowerLink(2.0), terms=[sg.s("x", k=6, constraint=C.cap(-0.5, 0.5, against=inverse))]
     )
-    with pytest.raises(ValueError, match=r"power\(-1\) link"):
+    with pytest.raises(ValueError, match=r"power\(-1\.0\) link"):
         square.fit(X, 1.0 + X["x"])
 
 

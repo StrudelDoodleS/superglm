@@ -227,6 +227,26 @@ def test_only_a_ceiling_holds_a_level_that_runs_up_in_a_blanks_average(parameter
     assert blank == pytest.approx(others, abs=1e-9)
 
 
+@pytest.mark.parametrize("bounds, counted", [((None, 0.6), "ABC"), ((-0.6, None), "ABCD")])
+def test_only_a_floor_holds_a_level_of_zeros_on_the_cloglog_link(bounds, counted):
+    """A lower cap bound keeps an all-zero level in the blank-row average on the cloglog link.
+
+    ``log(-log(P(0)))`` falls as zeros become more likely; reading it like the logit link keeps the
+    level under an upper bound that does not stop it, and drops it under the bound that does.
+    """
+    X, _, _ = book()
+    rng, family = np.random.default_rng(3), sg.Hurdle(sg.PoissonLS())
+    y = np.where(
+        (X.region == "D") | (rng.random(len(X)) < 0.4), 0.0, 1.0 + rng.poisson(1.0, len(X))
+    )
+    term = sg.cat("region", base="A", missing="average", constraint=sg.Constraint.fit.cap(*bounds))
+    fitted = warned(
+        lambda: sg.SuperLSS(family, family.mean(), family.zero(term, link="cloglog")).fit(X, y)
+    )[0]
+    blank, others = blank_beside(fitted, X, "zero", counted)
+    assert blank == pytest.approx(others, abs=1e-9)
+
+
 @pytest.mark.parametrize("base", ["A", "D"])
 def test_a_level_without_a_claim_is_held_in_a_search_beside_an_average_too(base):
     """Under ``fit_reml``, a zero-response level beside ``missing="average"`` receives a level hold.

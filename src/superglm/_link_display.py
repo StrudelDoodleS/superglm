@@ -136,7 +136,7 @@ def link_name(link: Link) -> str:
         if _inverse_is(link, _LINK_PROBE):
             return "identity"
     stem = type(link).__name__.removesuffix("Link") or type(link).__name__
-    power = f"({link.power:g})" if isinstance(link, PowerLink) else ""
+    power = f"({float(link.power)})" if isinstance(link, PowerLink) else ""
     return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower() + power
 
 

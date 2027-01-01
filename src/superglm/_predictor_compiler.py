@@ -489,6 +489,7 @@ class _Build:
     claims: LevelClaims | None = None
     response_ends: tuple = ()
     least_blank_rows: int = 1
+    rule_link: str = "log"
 
     @cached_property
     def informative(self) -> list[NDArray[np.bool_]]:
@@ -510,7 +511,8 @@ class _Build:
         """
         from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
 
-        up = self.parameter in RISE_ON_ZEROS
+        # A zero probability's cloglog link, log(-log(P(0))), falls as zeros become more likely.
+        up = self.parameter in RISE_ON_ZEROS and self.rule_link != "zero_cloglog"
         ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
         return list(zip(ways or ["zero"], self.informative, strict=True))
 
@@ -1822,6 +1824,7 @@ def compile_predictor_design(
         claims=claims,
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
+        rule_link=rule_link,
     )
     designs = [(specs, interaction_specs.values())]
     refuse = partial(refuse_blanks, X, designs)
