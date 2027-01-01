@@ -1327,11 +1327,9 @@ _FIRST_USE: dict[str, str] = {
                     "sum_rows",
                     "sum_levels",
                     "fill_tables",
-                    "_entry",
                     "_exchange",
                     "read_tables",
                     "add_values",
-                    "_place",
                     "centre_tables",
                     "_copy_whole",
                     "_drop_unseen",
@@ -1344,7 +1342,7 @@ _FIRST_USE: dict[str, str] = {
                 )
             ),
             *(
-                "superglm.all_pairs.level_lists." + name
+                "superglm.all_pairs.designs." + name
                 for name in ("add_levels", "sum_levels", "count_pairs")
             ),
             *("superglm.all_pairs.row_keys." + name for name in ("_list_rows", "_list_partners")),

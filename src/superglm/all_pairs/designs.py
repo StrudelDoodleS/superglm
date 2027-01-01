@@ -4,10 +4,11 @@
 for an explicit matrix such as a spline basis, and :class:`StackedDesign` puts designs side by
 side. Each is a ``named.NamedDesign`` over the same rows.
 
-Method: a row lists its uncommon levels only (``level_lists``). A column's commonest level is what
-its other levels leave of the row's own total, so it costs nothing a row. Sums over rows are
-formed a piece of ``passes.PIECE`` rows at a time and added in order, so they do not depend on the
-number of threads.
+Method: a row lists its uncommon levels only. A level is named by its *slot*: row ``i`` holds
+``held[start[i] : start[i + 1]]``, ascending, so the slots of one column (``first[c]`` to
+``first[c + 1]``) lie together. A column's commonest level is what its other levels leave of the
+row's own total, so it costs nothing a row. Sums over rows are formed a piece of ``passes.PIECE``
+rows at a time and added in order, so they do not depend on the number of threads.
 """
 
 from __future__ import annotations
@@ -16,14 +17,66 @@ from collections.abc import Callable, Sequence
 from itertools import pairwise
 
 import numpy as np
+import numpy.random
+from numba import njit
 from numpy.typing import NDArray
 
-from superglm.all_pairs import level_lists, passes
-from superglm.all_pairs.block_ops import BLOCK
+from superglm.all_pairs import passes
+from superglm.all_pairs.block_ops import BLOCK, add, clear, copy, gather, scatter
 from superglm.all_pairs.columns import PairColumns
 from superglm.all_pairs.level_table import level_table
 from superglm.all_pairs.named import NamedDesign
 from superglm.all_pairs.passes import Threads, aligned_blocks
+
+
+@njit(cache=True, nogil=True)
+def add_levels(table, start, held, first_row, last_row, out, first, width):
+    """Add to ``out[:, first : first + width]`` each row's ``table[s]`` for its slots, and the last block."""
+    block = np.empty((1, BLOCK))
+    for i in range(first_row, last_row):
+        clear(block, 0, 1)
+        gather(table, held, start[i], start[i + 1], table[-1:], block, 0)
+        for k in range(width):
+            out[i, first + k] += block[0, k]
+
+
+@njit(cache=True, nogil=True)
+def sum_levels(rows, first, width, start, held, first_row, last_row, table):
+    """``table[s]``: the sum of ``rows[:, first : first + width]`` over the rows that hold slot ``s``.
+
+    The block after the last slot is the sum over all rows.
+    """
+    clear(table, 0, len(table))
+    block, total = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
+    for i in range(first_row, last_row):
+        for k in range(width):
+            block[0, k] = rows[i, first + k]
+        add(total, 0, block, 0)
+        scatter(table, held, start[i], start[i + 1], block, 0)
+    copy(table, len(table) - 1, total, 0)
+
+
+@njit(cache=True, nogil=True)
+def count_pairs(start, held, weights, first, first_column, last_column, gram):
+    """``gram[s, t] += weight`` for the slots ``s <= t`` a row holds, ``s`` in the columns given.
+
+    A column at a time, so that the additions stay in the rows of one column's slots.
+    """
+    place = np.empty(len(weights), np.int64)
+    for i in range(len(weights)):
+        at = start[i]
+        while at < start[i + 1] and held[at] < first[first_column]:
+            at += 1
+        place[i] = at
+    for c in range(first_column, last_column):
+        end = first[c + 1]
+        for i in range(len(weights)):
+            at = place[i]
+            if at < start[i + 1] and held[at] < end:
+                row, weight = gram[held[at]], weights[i]
+                for q in range(at, start[i + 1]):
+                    row[held[q]] += weight
+                place[i] = at + 1
 
 
 class _Rows:
@@ -39,8 +92,8 @@ class _Rows:
 
     def multiply(self, coefficients: NDArray) -> NDArray:
         """NEON: ``X B``."""
-        out, add = np.zeros((self.rows, coefficients.shape[1])), self.adder(coefficients)
-        self.threads.over_rows(lambda at: add(at, out) or (), self.rows)
+        out, onto = np.zeros((self.rows, coefficients.shape[1])), self.adder(coefficients)
+        self.threads.over_rows(lambda at: onto(at, out) or (), self.rows)
         return out
 
 
@@ -87,13 +140,11 @@ class LevelEffects(_Rows):
             table[-1] = part[self._common].sum(axis=0)
             tables.append((table, first, width))
 
-        def add(at, out):
+        def onto(at, out):
             for table, first, width in tables:
-                level_lists.add_levels(
-                    table, self._start, self._held, at.start, at.stop, out, first, width
-                )
+                add_levels(table, self._start, self._held, at.start, at.stop, out, first, width)
 
-        return add
+        return onto
 
     def gather(self, rows: NDArray) -> NDArray:
         """NEON: ``X' R``: the sum of the row values at each level."""
@@ -102,14 +153,12 @@ class LevelEffects(_Rows):
         for first in range(0, rows.shape[1], BLOCK):
             width = min(BLOCK, rows.shape[1] - first)
 
-            def add(at, first=first, width=width):
+            def sums(at, first=first, width=width):
                 table = aligned_blocks(self._first[-1] + 1)
-                level_lists.sum_levels(
-                    rows, first, width, self._start, self._held, at.start, at.stop, table
-                )
+                sum_levels(rows, first, width, self._start, self._held, at.start, at.stop, table)
                 return (table,)
 
-            (table,) = self.threads.over_rows(add, self.rows)
+            (table,) = self.threads.over_rows(sums, self.rows)
             out[:, first : first + width] = self._by_level(table)[:, :width]
         return out
 
@@ -123,7 +172,7 @@ class LevelEffects(_Rows):
 
         def count(run):
             start, stop = run
-            level_lists.count_pairs(self._start, self._held, weights, self._first, start, stop, raw)
+            count_pairs(self._start, self._held, weights, self._first, start, stop, raw)
 
         with self.threads.pool():
             self.threads.each(count, pairwise(edges))
@@ -153,10 +202,10 @@ class DenseColumns(_Rows):
 
     def adder(self, coefficients: NDArray) -> Callable[[slice, NDArray], None]:
 
-        def add(at, out):
+        def onto(at, out):
             out[at] += self._matrix[at] @ coefficients
 
-        return add
+        return onto
 
     def gather(self, rows: NDArray) -> NDArray:
         rows = np.ascontiguousarray(rows)
@@ -193,11 +242,11 @@ class StackedDesign(_Rows):
     def adder(self, coefficients: NDArray) -> Callable[[slice, NDArray], None]:
         adders = [part.adder(coefficients[at]) for part, at in zip(self._parts, self._at)]
 
-        def add(at, out):
+        def onto(at, out):
             for one in adders:
                 one(at, out)
 
-        return add
+        return onto
 
     def gather(self, rows: NDArray) -> NDArray:
         return np.vstack([part.gather(rows) for part in self._parts])
