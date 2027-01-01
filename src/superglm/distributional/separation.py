@@ -615,14 +615,16 @@ def disclose_driven_curves(
         built, own = predictor.compiled, () if read is None else read[-1][at]
         multiplies = is_multiplicative(predictor.link)
         if not multiplies and "one" not in own:
-            # Only multiplicative links scale the parameter directly, and standalone zero parts
-            # (the only non-log links with a "one" boundary) scale the odds or -log(P(0)).
+            # Only multiplicative links scale the parameter directly; standalone zero parts
+            # (the only non-log links with a "one" boundary) are read on their odds.
             for spec in built.interaction_specs.values():
                 vars(spec).pop("_responses", None)
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
         up = _way_on_zeros([p.name for p in compiled], predictor.name, own, predictor.link) > 0.0
-        how = {"rises": up, "upper": "one" if multiplies else "above"}
+        # A ``ZeroCloglogLink`` is the cloglog link of the chance of a response above 0.
+        link = None if multiplies else getattr(predictor.link, "_complement", predictor.link)
+        how = {"rises": up, "upper": "one" if multiplies else "above", "link": link}
         curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, **how)
         if read is not None:
             frame, y, weights, boundaries = read

@@ -1133,7 +1133,7 @@ def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
         age = term("age", bands)
     curves = [age, g, interaction(SplineCategorical("age", "g"))]
     mean = family.mean(*(curves if amounts == "the same curves" else [cat("g")]))
-    told = r"'zero:age:g', level 'c'.*: age \S+ to '?7\S+ \(\d+ rows, .*, {}\): driven to"
+    told = r"'zero:age:g', level 'c'.*: age \S+ to '?7\S+ \(\d+ rows, .*, {}\): driven to odds"
     for y, right, said in ((0.0, 1.0, "every response 0"), (counts, 0.0, "no response 0")):
         with pytest.warns(SeparationWarning, match=told.format(said)):
             model = SuperLSS(family, mean, family.zero(*curves, link=link)).fit_reml(
@@ -1141,7 +1141,31 @@ def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
             )
         chance = model.predict_parameters(X)["zero"]
         assert abs(chance[past].mean() - right) < 0.05 and abs(chance[near].mean() - 0.5) < 0.15
-        assert model.summary()["note"].str.contains(rf"age .*{said}\): driven to").sum() == 1
+        assert model.summary()["note"].str.contains(rf"age .*{said}\): driven to odds").sum() == 1
+
+
+def test_a_cloglog_zero_part_names_the_range_a_yes_no_model_names():
+    """Pin that a never-zero range is named on the cloglog link as a binomial ``SuperGLM`` names it.
+
+    Both read the curve on its odds; read on ``-log(P(0))``, a chance of a zero of 1e-30 was not
+    named at all.
+    """
+    rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
+    X = pd.DataFrame({"age": rng.uniform(20, 80, 2000), "g": rng.choice(list("abcde"), 2000)})
+    counts = 1.0 + rng.poisson(2.0, 2000)
+    y = np.where((rng.random(2000) < 0.05) & ~((X.g == "e") & (X.age > 45)), 0.0, counts)
+    age, g = s("age", k=10), cat("g", base="a")
+    curves = [age, g, interaction(age, g)]
+    zero = family.zero(*curves, link="cloglog")
+    found = []
+    for model, response in (
+        (SuperLSS(family, family.mean(), zero), y),
+        (SuperGLM(family="binomial", link="cloglog", terms=curves), (y > 0.0).astype(float)),
+    ):
+        with pytest.warns(SeparationWarning, match="driven to odds") as said:
+            model.fit_reml(X, response)
+        found += [re.findall(r"level 'e': age (\S+) to (\S+) \((\d+) rows", str(said[0].message))]
+    assert len(found[0]) == 1 and found[0] == found[1]
 
 
 def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():

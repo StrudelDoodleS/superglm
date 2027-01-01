@@ -1373,9 +1373,8 @@ landing on the range (or past it when the range touches an end of the training
 covariate values). The value beside the range is the closer of the two at the
 nearest covariate values with an off-boundary response (the lower when the
 boundary pulls the curve down, the higher when it pushes it up). A binomial
-curve is read on its odds; a standalone zero part is read on its odds under a
-logit link and on `-log(P(0))` under a cloglog link. Comparing with the curve's
-own neighbouring value leaves out a group that is extreme everywhere, and the
+curve and a standalone zero part are read on their odds. Comparing with the
+curve's own neighbouring value leaves out a group that is extreme everywhere, and the
 hundredth leaves out a range that is only thin, where smoothing keeps the curve
 near its neighbours. The base level is named (on numeric and ordered-factor
 spline axes alike) where every other level with an off-boundary response on the
