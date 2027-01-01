@@ -18,6 +18,7 @@ from superglm.all_pairs.designs import DenseColumns, LevelEffects, StackedDesign
 from superglm.all_pairs.kernel import PairKernel
 from superglm.all_pairs.named import Penalty
 from superglm.all_pairs.passes import Threads
+from tests.all_pairs_reference import explicit_matrix
 
 
 @pytest.fixture
@@ -164,6 +165,65 @@ def test_effects_of_exactly_zero_go_to_infinity(unit):
     assert fit.route == "named only" and fit.converged
     assert fit.named_edf[0] < 1e-6
     assert fit.scale == pytest.approx(unit**2 * 256 / 255, rel=1e-12)
+
+
+@pytest.mark.parametrize("size", [1.0, 1e6])
+def test_two_penalties_on_the_same_columns_stay_exact_however_far_apart(size):
+    """A tensor product's two margins, turned so that neither is diagonal."""
+    bend = np.diff(np.eye(6), n=2, axis=0)
+    values = np.linalg.eigvalsh(bend.T @ bend)
+    values[:2] = 0.0
+    one, two = np.tile(values, 6), size * np.repeat(values, 6)
+    turn = np.linalg.qr(np.random.default_rng(1).normal(size=(36, 36)))[0]
+    penalties = [Penalty(slice(0, 36), turn.T @ (v[:, None] * turn), 24) for v in (one, two)]
+    smoothing = named.Smoothing(penalties, np.eye(36), 400)
+    assert smoothing.fixed_rank == 4
+    some = one + two > 0.0
+    logs = []
+    for ratio in (1.0, 1e-16, 1e-8, 1e8, 1e16):
+        lambdas = np.array([np.sqrt(ratio), 1.0 / np.sqrt(ratio) / size])
+        parts = lambdas * np.column_stack([one, two])[some]
+        whole = parts.sum(axis=1)
+        point = smoothing.at(lambdas)
+        np.testing.assert_allclose(
+            point.rank_terms, (parts / whole[:, None]).sum(axis=0), rtol=1e-12
+        )
+        determinant = np.sum(np.log1p(lambdas @ np.stack([one, two]))) - np.sum(np.log(whole))
+        logs.append(point.log_det - determinant)
+    np.testing.assert_allclose(logs, logs[0], atol=1e-10)
+
+
+@pytest.mark.parametrize("route", ["direct", "krylov"])
+def test_a_surface_that_bends_one_way_only_has_its_closed_form(route):
+    """Strong bends that the second margin does not touch, and noise outside every column.
+
+    Four directions are left to the first margin, nearly unshrunk, whose energy is then four times
+    the scale; the second margin's own are left out, in a fit at smoothing values 1e16 apart too.
+    """
+    rng = np.random.default_rng(1)
+    bend = np.diff(np.eye(4), n=2, axis=0)
+    turn = np.linalg.qr(rng.normal(size=(16, 16)))[0]
+    margins = [np.kron(np.eye(4), bend.T @ bend), np.kron(bend.T @ bend, np.eye(4))]
+    one, two = (turn.T @ matrix @ turn for matrix in margins)
+    design = np.column_stack([np.ones(400), rng.normal(size=(400, 16))])
+    effects = 300.0 * np.linalg.eigh(two)[1][:, :8] @ rng.normal(size=8)
+    coded = pair_columns(rng.integers(0, 3, (400, 2)), [3, 3])
+    held = np.linalg.qr(np.column_stack([design, explicit_matrix(coded)]))[0]
+    noise = rng.normal(size=400)
+    noise -= held @ (held.T @ noise)
+    noise *= np.sqrt((400 - 5 - 4) / np.sum(noise**2))  # five unpenalised columns; scale one
+    penalties = [Penalty(slice(1, 17), matrix, 8) for matrix in (one, two)]
+    best = 4.0 / (effects @ one @ effects)
+    response = design[:, 1:] @ effects + noise
+    for settings in ({"start": ([best, 1e16 * best], np.inf), "max_rounds": 0}, {}):
+        fit = reml.fit_pairs(
+            DenseColumns(design), penalties, PairKernel(coded), response, route=route,
+            tolerance=1e-4, **settings,
+        )  # fmt: skip
+        assert fit.converged and fit.lambdas[0] == pytest.approx(best, rel=0.1)
+        np.testing.assert_allclose(fit.named_edf, [4.0, 0.0], atol=0.01)
+        assert fit.scale == pytest.approx(1.0, rel=0.01)  # X'WX keeps eight digits at the top
+        np.testing.assert_allclose(fit.fitted, response - noise, atol=0.01)
 
 
 def test_a_diagonal_penalty_is_held_as_a_vector():

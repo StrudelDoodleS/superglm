@@ -5,7 +5,11 @@
 penalties' ranks and the unpenalised directions. ``Smoothing.at`` factors ``A = X'WX + S`` for one
 set of smoothing values.
 
-Method: directions of the coefficients that no penalty touches and that change no fitted value
+Method: two penalties on the same columns are diagonalised together once (Newcomb 1961, *Quart.
+Appl. Math.* 19, 144-146), so that ``S`` is a sum of two diagonal matrices at every pair of
+smoothing values, however far apart. Three or more have no such basis and are factored each time.
+
+Directions of the coefficients that no penalty touches and that change no fitted value
 (aliased columns, such as an intercept beside a full set of indicators) make ``A`` singular. They
 get a ridge of their own: ``X'W`` and every ``S_j`` vanish on them, so the ridge changes no fitted
 value and no number that REML reads.
@@ -162,7 +166,8 @@ class _Group:
             matrix = penalty.matrix
             block[at, at] = np.diag(matrix) if matrix.ndim == 1 else matrix
             blocks.append(block)
-        balanced = sum(block / max(np.trace(block), np.finfo(float).tiny) for block in blocks)
+        sizes = [max(float(np.trace(block)), np.finfo(float).tiny) for block in blocks]
+        balanced = sum(block / size for block, size in zip(blocks, sizes, strict=True))
         values, vectors = np.linalg.eigh(balanced)
         # The balanced sum's null space is that of S at every positive smoothing value.
         self.rank = (
@@ -171,13 +176,26 @@ class _Group:
             else int(np.sum(values > width * _EPS * max(values[-1], 0.0)))
         )
         self.null, inside = vectors[:, : width - self.rank], vectors[:, width - self.rank :]
-        if len(members) > 1:
+        self._shares = None
+        if len(members) == 2:
+            # In the coordinates ``turn`` the balanced sum is the identity, of which the first penalty
+            # holds a share in each direction. The ranks say how many shares are exactly 0 and 1.
+            turn = inside / np.sqrt(values[width - self.rank :])
+            share = np.clip(np.linalg.eigvalsh(turn.T @ blocks[0] @ turn / sizes[0]), 0.0, 1.0)
+            first, second = (penalty.rank for _, penalty in members)
+            share[: max(self.rank - first, 0)], share[second:] = 0.0, 1.0
+            self._shares = np.column_stack([share, 1.0 - share]) * sizes
+        elif len(members) > 2:
             self._blocks = [inside.T @ block @ inside for block in blocks]
 
     def derivatives(self, lambdas: NDArray) -> tuple[NDArray, float]:
-        """``tr(S^+ lambda_j S_j)`` for the members, and ``log|S|_+``."""
+        """``tr(S^+ lambda_j S_j)`` for the members, and ``log|S|_+`` up to a constant."""
         if len(self.members) == 1:
             return np.array([float(self.rank)]), self.rank * float(np.log(lambdas[0]))
+        if self._shares is not None:
+            parts = self._shares * lambdas
+            whole = parts.sum(axis=1)
+            return np.sum(parts / whole[:, None], axis=0), float(np.sum(np.log(whole)))
         total = sum(value * block for value, block in zip(lambdas, self._blocks, strict=True))
         root = 1.0 / np.sqrt(np.diag(total))
         factor = cho_factor(total * root * root[:, None], lower=True)
