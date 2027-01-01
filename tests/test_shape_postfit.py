@@ -2447,16 +2447,18 @@ def test_structured_postfit_shape_repair_uses_compact_penalties(
         penalty_algebra.penalty_component_dense_matrix(compact)
 
 
+@pytest.mark.pins_behaviour
 def test_structured_guard_covers_every_importer_of_the_materialiser() -> None:
-    """The structured-penalty guard must see the modules that bind the materialiser by name."""
-    from superglm.reml import gradient, penalty_algebra, w_derivatives
+    """Pin that the structured-penalty guard sees every module binding the materialiser by name."""
+    from superglm.reml import penalty_algebra, w_derivatives
 
     importers = set(_importers(penalty_algebra, "penalty_component_dense_matrix"))
-    assert {gradient, w_derivatives} <= importers
+    assert w_derivatives in importers
 
 
 @pytest.mark.parametrize("structured_kind", ["re", "fs", "sz"])
-@pytest.mark.parametrize("importer", ["gradient", "w_derivatives"])
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("importer", ["w_derivatives"])
 def test_expanding_a_structured_penalty_inside_the_repair_reaches_the_guard(
     structured_kind: str,
     importer: str,

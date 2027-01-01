@@ -411,9 +411,14 @@ class FactorSmoothGroupMatrix:
                 self.raw_width,
             )
         natural = np.asarray(raw @ self.natural_map, dtype=np.float64)
-        if self.factor_basis == "sz":
-            natural = adjoint_sum_to_zero_blocks(natural)
-        return natural.ravel()
+        return self._public_blocks(natural).ravel()
+
+    def _public_blocks(self, blocks: NDArray, *, axis: int = 0) -> NDArray:
+        """Apply the FS or SZ adjoint level contrast along ``axis`` of a 2D or 3D block array."""
+        if self.factor_basis == "fs":
+            return blocks
+        levels_first = blocks.swapaxes(0, axis)
+        return adjoint_sum_to_zero_blocks(levels_first).swapaxes(0, axis)
 
     def factor_smooth_sufficient_stats(
         self,
@@ -642,10 +647,11 @@ class FactorSmoothGroupMatrix:
     ) -> tuple[NDArray, NDArray, NDArray]:
         """Fuse the dense-reference Gram and two transpose products."""
         local_gram, local_xtw, local_rhs = self.factor_smooth_sufficient_stats(W, Wz)
-        if self.factor_basis == "sz":
-            local_xtw = adjoint_sum_to_zero_blocks(local_xtw)
-            local_rhs = adjoint_sum_to_zero_blocks(local_rhs)
-        return self._public_gram(local_gram), local_xtw.ravel(), local_rhs.ravel()
+        return (
+            self._public_gram(local_gram),
+            self._public_blocks(local_xtw).ravel(),
+            self._public_blocks(local_rhs).ravel(),
+        )
 
     def toarray(self) -> NDArray:
         """Materialize the implicit matrix as an explicit small-model oracle."""

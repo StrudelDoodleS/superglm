@@ -63,10 +63,9 @@ class RawMomentRejection:
     (``try_raw_moment_centering``).  The factored rung and the raw-moment
     rung form the same moments by the same execution-plan call, so a
     factored rejection decides the raw-moment rung of the same build.
-    ``supports`` maps each discretized SSP group those two rungs' build
-    projected to that projection, ``B_unique @ R_inv``
-    (``_BlockWeightCache.supports``), which the repair reads instead of
-    projecting again; ``None`` from the pattern rung.
+    ``supports`` carries the SSP supports and projected factor smooth rows
+    from ``_BlockWeightCache.supports`` into the repair. The pattern rung
+    supplies ``None``.
     """
 
     source: str | None = None

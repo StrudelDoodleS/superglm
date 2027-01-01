@@ -16,6 +16,7 @@ import scipy.sparse
 from numpy.typing import NDArray
 
 from superglm._group_matrix._column_local_centering import column_local_centering
+from superglm._group_matrix._factor_smooth_products import FactorRows, factor_rows_fit
 from superglm._group_matrix._group_matrix_centered import (
     RawMomentRejection,
     _compensated_add,
@@ -1603,27 +1604,26 @@ def _bounded_transpose_products(
 ) -> NDArray:
     """``X' diag(W) rows`` for an ``(n, k)`` block of rows, one pass of each group.
 
-    A discretized SSP group meets ``W rows`` through its projected support
+    A discretised SSP group meets ``W rows`` through its projected support
     ``B_unique R_inv`` (formed once into ``formed``), so the rows' sums never
     meet a projection that cancels (Higham 2002, eq. 3.13). One-hot groups sum
-    by level, SCOP groups by bin, sparse groups multiply their basis; any other
-    group takes its ``rmatvec`` of each weighted column. A long design's groups
-    share the fit's threads.
+    by level, SCOP groups by bin, and fitting factor smooths by level on their
+    projected marginal (also cached in ``formed``). Sparse groups multiply
+    their basis; other groups take ``rmatvec`` of each weighted column.
     """
     W = _native(W)
     rows_ro = _native(rows)
     products = np.empty((dm.p, rows.shape[1]), dtype=np.float64)
-    supports = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
     summed = []
     for gm in dm.group_matrices:
-        if type(gm) in supports and gm not in formed:
-            is_float64 = gm.B_unique.dtype == gm.R_inv.dtype == np.float64
-            formed[gm] = gm.B_unique @ gm.R_inv if is_float64 else None
-        summed.append(
-            formed[gm] is not None
-            if type(gm) in supports
-            else type(gm) in (*ONE_HOT_CODE_TYPES, DiscretizedSCOPGroupMatrix)
-        )
+        if type(gm) is DiscretizedSSPGroupMatrix or type(gm) is SupportCompressedSSPGroupMatrix:
+            if gm not in formed and gm.B_unique.dtype == gm.R_inv.dtype == np.float64:
+                formed[gm] = gm.B_unique @ gm.R_inv
+            summed.append(gm in formed)
+        else:
+            if factor_rows_fit(gm) and gm not in formed:
+                formed[gm] = FactorRows.project(gm)
+            summed.append(type(gm) in (*ONE_HOT_CODE_TYPES, DiscretizedSCOPGroupMatrix))
     weighted = None if all(summed) else rows * W[:, None]
     stops = np.cumsum([gm.shape[1] for gm in dm.group_matrices], dtype=np.intp)
 
@@ -1636,7 +1636,7 @@ def _bounded_transpose_products(
             ]
         elif summed[index]:
             binned = cast(Any, gm)
-            support = formed[gm] if type(gm) in supports else binned.B_scop_unique
+            support = binned.B_scop_unique if type(gm) is DiscretizedSCOPGroupMatrix else formed[gm]
             sums = _weighted_bincount_2d(_native(binned.bin_idx), W, rows_ro, binned.n_bins)
             target[:] = np.dot(support.T, sums)
         elif type(gm) is SparseSSPGroupMatrix:
@@ -1645,8 +1645,9 @@ def _bounded_transpose_products(
             target[:] = np.asarray(gm.M.T.dot(weighted))
         else:
             assert weighted is not None
+            reader = formed.get(gm, gm)
             for column in range(rows.shape[1]):
-                target[:, column] = gm.rmatvec(np.ascontiguousarray(weighted[:, column]))
+                target[:, column] = reader.rmatvec(np.ascontiguousarray(weighted[:, column]))
 
     pooled_passes(
         fill,

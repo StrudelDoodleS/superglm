@@ -65,6 +65,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._factor_smooth_products import factor_rows_fit
 from ._group_matrix_algebra import (
     _MAX_CROSS_EXPANSION_BYTES,
     _BlockWeightCache,
@@ -154,6 +155,9 @@ def _side(gm, n: int) -> tuple[float, int, int]:
         return 0.0, int(gm.n_bins), width
     if isinstance(gm, categorical):
         return 0.0, int(gm.n_levels), width
+    if factor_rows_fit(gm):
+        # Each row touches one level's spline columns, not every level of the interaction.
+        return float(max(gm.raw_width, gm.block_size)), int(gm.n_levels), width
     return float(width), n, width
 
 

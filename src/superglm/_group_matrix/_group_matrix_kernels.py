@@ -645,13 +645,13 @@ def _factor_smooth_support_dense_cross(
     dense_small,
     n_levels,
 ):
-    """Aggregate discrete factor-smooth by dense-small weighted cross-products."""
+    """Return per-level weighted cross-products; index ``basis`` by row if ``bin_idx`` is None."""
     width = basis.shape[1]
     small_width = dense_small.shape[1]
     result = np.zeros((n_levels, width, small_width))
     for row in range(len(codes)):
         level = codes[row]
-        support_row = bin_idx[row]
+        support_row = row if bin_idx is None else bin_idx[row]
         weight = weights[row]
         for basis_column in range(width):
             weighted_basis = weight * basis[support_row, basis_column]

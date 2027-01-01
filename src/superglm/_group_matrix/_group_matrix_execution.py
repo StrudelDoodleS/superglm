@@ -28,6 +28,7 @@ from ._group_matrix_algebra import (
     _profile_elapsed,
     _runtime_group_matrix_types,
 )
+from ._group_matrix_core import ONE_HOT_CODE_TYPES, FactorSmoothGroupMatrix
 from ._group_matrix_discretized import DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix
 from ._level_partition import certified_disjoint
 
@@ -86,8 +87,6 @@ class MatrixExecutionPlan:
         self.shape = (self.n, self.p)
 
         runtime_types = _runtime_group_matrix_types()
-        from ..group_matrix import FactorSmoothGroupMatrix
-
         self._tensor_group_type = runtime_types[4]
         self._fused_group_types = (
             runtime_types[1],
@@ -148,33 +147,13 @@ class MatrixExecutionPlan:
         self, weights: NDArray, *, profile: dict | None, _factors=None, row_visits: bool = False
     ) -> NDArray:
         """Return a signed Gram without the general weighted-moment dispatch."""
-        gram = np.zeros((self.p, self.p), dtype=np.float64)
-        tasks = self._signed_gram_tasks(weights, gram)
+        gram, _, _, tasks = self._moment_tasks(
+            weights, (), include_xtw=False, signed=True, profile=None
+        )
         run_block_tasks(
             tasks, self._assembly_cache(profile, _factors), profile, row_visits=row_visits
         )
         return gram
-
-    def _signed_gram_tasks(self, weights: NDArray, gram: NDArray, channel=None) -> list[BlockTask]:
-        """The block tasks of :meth:`_compressed_signed_gram`, writing into ``gram``."""
-        tasks: list[BlockTask] = []
-        for left_index, left_group in enumerate(self.group_matrices):
-            tasks.append(
-                BlockTask(
-                    index=len(tasks),
-                    cost=diagonal_cost(left_group, self.n),
-                    nbytes=diagonal_bytes(left_group, self.n),
-                    run=partial(self._signed_diagonal, left_index, weights),
-                    place=partial(self._place_signed_diagonal, left_index, gram),
-                )
-            )
-            for right_index in range(left_index + 1, self._n_groups):
-                if self._raw_zero(left_index, right_index):
-                    continue
-                tasks.append(
-                    self._cross_task(len(tasks), left_index, right_index, weights, gram, channel)
-                )
-        return tasks
 
     def signed_moment_tasks(
         self, weights: NDArray, *, include_xtw: bool, channel: int
@@ -186,41 +165,8 @@ class MatrixExecutionPlan:
         ``(channel, left, right)`` keys. ``weights`` must already be a finite
         row vector.
         """
-        if not include_xtw:
-            gram = np.zeros((self.p, self.p), dtype=np.float64)
-            return gram, None, self._signed_gram_tasks(weights, gram, channel)
         gram, xtw, _rhs, tasks = self._moment_tasks(weights, (), include_xtw, True, None, channel)
         return gram, xtw, tasks
-
-    def _place_signed_diagonal(self, left_index, gram, block) -> None:
-        columns = self._group_columns[left_index]
-        gram[columns, columns] = block
-
-    def _signed_diagonal(self, left_index, weights, cache, profile) -> NDArray:
-        """One group's diagonal block of a signed Gram."""
-        left_group = self.group_matrices[left_index]
-        diagonal_start = perf_counter() if profile is not None else 0.0
-        support = None
-        if (
-            self._support_mask[left_index]
-            and left_group.B_unique.dtype == left_group.R_inv.dtype == np.float64
-        ):
-            support = cache.solver_support(left_group)
-        if self._support_mask[left_index]:
-            block = left_group.gram(weights, _support=support)
-        elif self._sparse_mask[left_index]:
-            block = cache.sparse_gram(left_group, weights)[0]
-        else:
-            block = _gram_any_sign(left_group, weights)
-        if profile is not None:
-            if self._tensor_mask[left_index]:
-                diagonal_profile_key = "block_diag_tensor_s"
-            elif self._fused_mask[left_index]:
-                diagonal_profile_key = "block_diag_discrete_ssp_s"
-            else:
-                diagonal_profile_key = "block_diag_other_s"
-            _profile_elapsed(profile, diagonal_profile_key, diagonal_start)
-        return block
 
     def moments(
         self,
@@ -252,19 +198,21 @@ class MatrixExecutionPlan:
 
     def _fixed_support_cache(self) -> _BlockWeightCache | None:
         """A call-local owner, never retained by this mutable numerical plan."""
-        from ..group_matrix import CategoricalGroupMatrix, DenseGroupMatrix, SparseSSPGroupMatrix
+        from ..group_matrix import DenseGroupMatrix, SparseSSPGroupMatrix
 
         support_types = (DiscretizedSSPGroupMatrix, SupportCompressedSSPGroupMatrix)
-        allowed = (*support_types, CategoricalGroupMatrix, DenseGroupMatrix, SparseSSPGroupMatrix)
-        if not all(type(group) in allowed for group in self.group_matrices):
-            return None
-        supports = [group for group in self.group_matrices if type(group) in support_types]
-        if not supports or any(
-            group.B_unique.dtype != np.float64 or group.R_inv.dtype != np.float64
-            for group in supports
-        ):
-            return None
-        return _BlockWeightCache()
+        plain = (*ONE_HOT_CODE_TYPES, DenseGroupMatrix, SparseSSPGroupMatrix)
+        needs_projection = False
+        for group in self.group_matrices:
+            if type(group) in support_types:
+                if not (group.B_unique.dtype == group.R_inv.dtype == np.float64):
+                    return None
+                needs_projection = True
+            elif type(group) is FactorSmoothGroupMatrix:
+                needs_projection = True
+            elif type(group) not in plain:
+                return None
+        return _BlockWeightCache() if needs_projection else None
 
     def _projects_no_support(self) -> bool:
         """Whether no group projects a support: each direction's cache then holds only Grams."""
@@ -397,11 +345,11 @@ class MatrixExecutionPlan:
 
     def _diagonal_values(self, left_index, W, rhs_vectors, want_xtw, signed, cache, profile):
         """One group's diagonal Gram block, its ``X'W`` (if wanted) and ``X'r`` per rhs."""
-        left_span, left_group = self._group_entries[left_index]
+        left_group = self.group_matrices[left_index]
         diagonal_start = perf_counter() if profile is not None else 0.0
         fusion_vector = rhs_vectors[0] if rhs_vectors else (W if want_xtw else None)
         group_xtw = None
-        group_rhs: list = [None] * len(rhs_vectors)
+        group_rhs = []
         support = None
         if (
             self._support_mask[left_index]
@@ -430,8 +378,7 @@ class MatrixExecutionPlan:
             if want_xtw:
                 group_xtw = fused_xtw
             if rhs_vectors:
-                group_rhs[0] = fused_rhs
-            first_remaining = 1
+                group_rhs.append(fused_rhs)
         else:
             # A batched channel sums a categorical's levels once for both
             # products, each of which forms the same bincount on its own.
@@ -451,9 +398,8 @@ class MatrixExecutionPlan:
                 group_gram = _gram_any_sign(left_group, W) if signed else left_group.gram(W)
             if want_xtw:
                 group_xtw = left_group.rmatvec(W) if level_sums is None else level_sums
-            first_remaining = 0
-        for index in range(first_remaining, len(rhs_vectors)):
-            group_rhs[index] = left_group.rmatvec(rhs_vectors[index])
+        for index in range(len(group_rhs), len(rhs_vectors)):
+            group_rhs.append(left_group.rmatvec(rhs_vectors[index]))
         if profile is not None:
             if self._tensor_mask[left_index]:
                 diagonal_profile_key = "block_diag_tensor_s"
@@ -463,9 +409,6 @@ class MatrixExecutionPlan:
                 diagonal_profile_key = "block_diag_other_s"
             _profile_elapsed(profile, diagonal_profile_key, diagonal_start)
         return group_gram, group_xtw, group_rhs
-
-    def _diagonal_task_values(self, left_index, W, rhs_vectors, want_xtw, signed, cache, profile):
-        return self._diagonal_values(left_index, W, rhs_vectors, want_xtw, signed, cache, profile)
 
     def _cross_task(self, task_index, left_index, right_index, W, gram, channel=None) -> BlockTask:
         """A queue task forming ``X_left' W X_right`` and placing it and its transpose.
@@ -554,7 +497,7 @@ class MatrixExecutionPlan:
                     cost=diagonal_cost(left_group, self.n),
                     nbytes=diagonal_bytes(left_group, self.n),
                     run=partial(
-                        self._diagonal_task_values,
+                        self._diagonal_values,
                         left_index,
                         W,
                         rhs_vectors,
