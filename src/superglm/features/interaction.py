@@ -1151,9 +1151,9 @@ class SplineCategorical:
     ) -> list[GroupInfo]:
         """Hold each level's curve where its responses all sit on a boundary.
 
-        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
-        centre as scored, offset, cap)``, ``binned`` the discrete path's ``(support basis, bin index,
-        bin values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
+        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve, centre
+        as scored, offset, cap, reads zeros)``, ``binned`` the discrete path's ``(support basis, bin
+        index, bin values)``. There only the penalty bounds a curve (``separated_curve_support``).
         Beyond the level's anchors (first and last values where responses vary) the curve is held
         (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
         the directions only that range sees are held (``continuation_basis``). Findings go on
@@ -1164,26 +1164,12 @@ class SplineCategorical:
         from superglm.diagnostics.separation import (
             UPPER_BOUNDARIES,
             SeparatedCurve,
-            SeparatedRange,
             continuation_basis,
             separated_curve_support,
         )
 
-        if "above" in separation[2]:
-            # NEON: A zero part that stands by itself. A stretch without a zero is named and not held:
-            # held, its rows would bend the curve beside it, and left out of the fit they would be
-            # lost to the mean. The same scan finds it on a copy, with the response turned round.
-            zeros, finder = (*separation[:2], ("zero",), *separation[3:]), copy.deepcopy(self)
-            given, rest = (groups, x_cat, x_spline), (geometry_weight, own_effect, binned)
-            finder._hold_separated_levels(*given, (separation[0] <= 0.0, *zeros[1:]), *rest)
-            groups = self._hold_separated_levels(*given, zeros, *rest)
-            for c in finder._separated_curves:
-                own = [SeparatedRange(r.low, r.high, r.n_rows, r.weight, "above") for r in c.ranges]
-                self._separated_curves += (replace(c, ranges=tuple(own)),)
-            return groups
-
         response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
-        centre_as_scored, offset, cap = separation[5:]
+        centre_as_scored, offset, cap, reads_zeros = separation[5:]
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -1427,7 +1413,8 @@ class SplineCategorical:
             )
             own = rows[fitted[rows]]
             given = [values[own] for values in (x_spline, y, exposure, counts)]
-            left_out = [own[_left_out(r, *given)] for r in ranges]
+            # NEON: Zeros tell a hurdle's amounts nothing, but its zero part needs those rows.
+            left_out = [own[reads_zeros & _left_out(r, *given)] for r in ranges]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
             )

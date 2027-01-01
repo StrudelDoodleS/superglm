@@ -67,13 +67,13 @@ def driven_curves(
     rows: tuple[NDArray, NDArray, Sequence[str]],
     *,
     link: Any | None = None,
-    rises: bool = False,
+    **options: Any,
 ) -> list[SeparatedCurve]:
     """Find and record plain, ordered, ``fs``, and ``sz`` curves driven to a response boundary.
 
     Evaluates fitted curves from ``beta`` (without intercept) against ``rows``
     (``(y, sample_weight, boundaries)`` on ``frame``) and stores each hit on the owning term's
-    ``_separated_curves``. ``link`` and ``rises`` pass through to ``driven_ranges``. Only curves
+    ``_separated_curves``. ``link`` and ``options`` pass through to ``driven_ranges``. Only curves
     whose range across the spline domain clears the pre-screen threshold are scanned row by row.
     Each ``FactorSmooth`` level is evaluated together with any main-effect spline on the same
     variable, omitting ranges already reported on the main effect.
@@ -99,7 +99,7 @@ def driven_curves(
             for kind in (lower, upper, ~lower & ~upper)
         )
         level = _level_responses(value, flags, idx, x[at], weights[at], y[at])
-        return driven_ranges(level, read, link, rises=rises)
+        return driven_ranges(level, read, link, **options)
 
     def coefficients(term: Any) -> NDArray:
         return np.concatenate([beta[g.sl] for g in groups if g.feature_name == term])

@@ -1100,36 +1100,29 @@ def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, b
         fitted(slice(None), base, separation="error")
 
 
+@pytest.mark.parametrize("amounts", ["a level", "the same curves"])
 @pytest.mark.parametrize("link", ["logit", "cloglog"])
-def test_a_level_s_curve_in_a_zero_part_of_its_own_is_held_over_zeros_alone(link):
-    """NEON: Where every response of a level above 45 is 0, its curve in the zero part is held there, as
-    any count's, so it moves with the base level's curve. Where none is 0 the curve is named and
-    left to the penalty: its rows stay in the fit, so the mean is that of the fit without the term.
+def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(link, amounts):
+    """NEON: Pin a hurdle's chance of a zero over a range where one level has only zeros, or none.
+
+    Held there at its last value, as a count's curve is, it gave a mean of 1.5 to rows that are all
+    0. A curve of the amounts is still held, but its rows stay in the fit for the zero part.
     """
     rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
     X = pd.DataFrame({"age": rng.uniform(20, 80, 900), "g": np.repeat(["a", "b", "c"], 300)})
     counts, past = 1.0 + rng.poisson(2.0, 900), (X.g == "c") & (X.age > 45)
-    healthy = np.where(rng.random(900) < 0.5, 0.0, counts)
-    new = pd.DataFrame({"age": [55.0, 75.0] * 2, "g": ["a", "a", "c", "c"]})
+    healthy, near = np.where(rng.random(900) < 0.5, 0.0, counts), (X.g == "c") & (X.age < 40)
     age, g = s("age", k=10), cat("g", base="a")
-
-    def fitted(y, *terms):
-        return SuperLSS(family, family.mean(cat("g")), family.zero(*terms, link=link)).fit_reml(
-            X, y
-        )
-
-    told = r"level 'c': age \S+ to 7\S+ \(\d+ rows, .*, {}\): {}"
-    with pytest.warns(
-        SeparationWarning, match=told.format("every response 0", "held at its value")
-    ):
-        model = fitted(np.where(past, 0.0, healthy), age, g, interaction(age, g))
-    eta = model.predict_link(new)["zero"].to_numpy()
-    np.testing.assert_allclose(eta[2] - eta[0], eta[3] - eta[1], atol=1e-8)
-    y = np.where(past, counts, healthy)
-    with pytest.warns(SeparationWarning, match=told.format("no response 0", "left to the smooth")):
-        model = fitted(y, age, g, interaction(age, g))
-    means = [one.predict_parameters(new)["mean"] for one in (model, fitted(y))]
-    np.testing.assert_allclose(*means, rtol=1e-6)
+    curves = [age, g, interaction(age, g)]
+    mean = family.mean(*(curves if amounts == "the same curves" else [cat("g")]))
+    told = r"'zero:age:g', level 'c': age \S+ to 7\S+ \(\d+ rows, .*, {}\): driven to"
+    for y, right, said in ((0.0, 1.0, "every response 0"), (counts, 0.0, "no response 0")):
+        with pytest.warns(SeparationWarning, match=told.format(said)):
+            model = SuperLSS(family, mean, family.zero(*curves, link=link)).fit_reml(
+                X, np.where(past, y, healthy)
+            )
+        chance = model.predict_parameters(X)["zero"]
+        assert abs(chance[past].mean() - right) < 0.05 and abs(chance[near].mean() - 0.5) < 0.15
 
 
 def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():

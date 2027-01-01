@@ -2366,6 +2366,7 @@ def driven_ranges(
     link: Any | None = None,
     *,
     rises: bool = False,
+    upper: str = "one",
 ) -> list[SeparatedRange]:
     """The ranges of responses on one boundary that a level's fitted curve follows there.
 
@@ -2373,7 +2374,7 @@ def driven_ranges(
     prediction is under ``DRIVEN_SHARE`` of the lower of the two beside it: ``exp`` of the
     curve's move under a log link, or its reciprocal for a parameter that ``rises`` on responses
     of 0. A binomial's, of which ``link`` is the link, is read on its odds at the level's mean
-    response, and their reciprocal where every response is 1.
+    response, and their reciprocal where every response is 1. NEON: ``upper`` names that end.
     """
     side = -level.side if rises else level.side
     starts = np.flatnonzero(np.diff(side, prepend=2))
@@ -2402,7 +2403,7 @@ def driven_ranges(
         multiple = np.where(toward > 0, 1.0 / share, share)
     runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))
     # Right-censored responses are encoded as infinite, making the level mean non-finite.
-    upper = "one" if np.isfinite(level.mean) else "right-censored"
+    upper = upper if np.isfinite(level.mean) else "right-censored"
     nearest = np.where(left >= right, starts - 1, stops + 1)
     return [
         SeparatedRange(

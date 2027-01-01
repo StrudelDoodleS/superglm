@@ -144,11 +144,9 @@ def _way_on_zeros(names: Collection[str], name: str, ends: Collection[str], link
     ``"one"`` in ``ends`` read their own 0/1 outcomes, where 0 drives downwards, as does a
     chance of zero on the cloglog link.
     """
-    if rises_on_zeros(name, link_name(link), ends):
-        return 1.0
-    if name in RISE_ON_ZEROS or "one" in ends:
-        return -1.0
-    return -1.0 if {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
+    if name in RISE_ON_ZEROS:
+        return 1.0 if rises_on_zeros(name, link_name(link), ends) else -1.0
+    return -1.0 if "one" in ends or {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
 
 
 def level_claims(
@@ -614,21 +612,24 @@ def disclose_driven_curves(
     """
     found = []
     for at, (predictor, state) in enumerate(zip(compiled, layout.predictors, strict=True)):
-        built = predictor.compiled
-        if not is_multiplicative(predictor.link):
-            # Only there is a curve's move a multiple of the prediction.
+        built, own = predictor.compiled, () if read is None else read[-1][at]
+        multiplies = is_multiplicative(predictor.link)
+        if not multiplies and "one" not in own:
+            # NEON: Only there is a curve's move a multiple of the prediction; in a zero part that
+            # stands by itself (the other links with that end) it is one of the odds, or of
+            # ``-log(P(0))``.
             for spec in built.interaction_specs.values():
                 vars(spec).pop("_responses", None)
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
-        own = () if read is None else read[-1][at]
-        rises = _way_on_zeros([p.name for p in compiled], predictor.name, own, predictor.link) > 0.0
-        curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, rises=rises)
+        up = _way_on_zeros([p.name for p in compiled], predictor.name, own, predictor.link) > 0.0
+        how = {"rises": up, "upper": "one" if multiplies else "above"}
+        curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, **how)
         if read is not None:
             frame, y, weights, boundaries = read
             rows = of_predictor(y, at), weights, boundaries[at]
             of = built.specs, built.interaction_specs, built.groups, beta, frame, rows
-            curves += driven_curves(*of, rises=rises)
+            curves += driven_curves(*of, **how)
         found.extend(_on_parameter(predictor, curves))
     if found:
         warn_caller(format_driven_curves(found, parameter_effects=True), SeparationWarning)

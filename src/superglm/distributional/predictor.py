@@ -785,6 +785,7 @@ def compile_predictors(
                     intercept=predictor.intercept,
                     parameter=predictor.name,
                     rule_link=link_name(link),
+                    reads_zeros=parameter_tuple[-1].name != "zero" or parameter.name == "zero",
                     claims=told and told._replace(without={} if told.on_mean else without),
                     response_ends=() if response_ends is None else response_ends[parameter_index],
                     # Non-mean parameters require at least ten informative blank rows for

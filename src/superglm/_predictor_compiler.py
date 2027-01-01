@@ -490,6 +490,7 @@ class _Build:
     response_ends: tuple = ()
     least_blank_rows: int = 1
     rule_link: str = "log"
+    reads_zeros: bool = True
 
     @cached_property
     def informative(self) -> list[NDArray[np.bool_]]:
@@ -1266,7 +1267,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     """What a spline-by-factor build needs to hold its levels' separated curves, or ``None``.
 
     A floor against another model's curves holds them where a flat curve could not follow them.
-    The final element is the factor's relativity cap when it reaches interactions, or ``None``.
+    The last two elements are the factor's relativity cap when it reaches interactions, or ``None``,
+    and NEON: whether a response of 0 tells the parameter anything.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
@@ -1276,18 +1278,16 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     spline = build.specs.get(ispec.spline_name)
     factor = rules_of(build.specs.get(ispec.cat_name))
     caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
-    ends = build.separation_boundaries
-    if "one" in ends and build.parameter in ("zero", "extra_zero") and build.rule_link != "log":
-        ends = ("zero", "above")  # NEON: of a zero part that stands by itself, not a class.
     return (
         build.separation_response,
         build.sample_weight,
-        ends,
+        build.separation_boundaries,
         isinstance(build.specs.get(ispec.cat_name), Categorical),
         spline if isinstance(spline, _SplineBase) else None,
         build.centre_held_as_scored,
         build.separation_offset,
         next(iter(caps), None),
+        build.reads_zeros,
     )
 
 
@@ -1714,6 +1714,7 @@ def compile_predictor_design(
     response_ends: tuple = (),
     least_blank_rows: int = 1,
     rule_link: str = "log",
+    reads_zeros: bool = True,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1739,7 +1740,9 @@ def compile_predictor_design(
     cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the
     predictor whose own curves a cap against a fitted model reads, and
     ``rule_link`` names that predictor's link, on which cap, step-limit and
-    anchor values are interpreted (``read_on_link``).  ``claims`` supplies
+    anchor values are interpreted (``read_on_link``).  NEON: ``reads_zeros`` is false where a
+    response of 0 tells the predictor nothing (a hurdle's amounts): its curves are held without
+    leaving rows out of the fit.  ``claims`` supplies
     per-row response counts
     determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
     level's curve).  ``group_pricing`` and ``alias_prune`` are as
@@ -1828,6 +1831,7 @@ def compile_predictor_design(
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
         rule_link=rule_link,
+        reads_zeros=reads_zeros,
     )
     designs = [(specs, interaction_specs.values())]
     refuse = partial(refuse_blanks, X, designs)
