@@ -104,8 +104,9 @@ double spread = wind_scale(WIND_SCALE_SITE_HILL);
 
 - NEON: Each function returns what `predict_parameters()` has in that column, and takes only the columns its own parameter reads. An offset of that parameter comes last, as the sum of its offsets.
 - NEON: The head of the file says which function is `predict()`. Where `predict()` combines several parameters, the head says that, and no function returns it.
+- NEON: Some families have rows without a distribution: each parameter is fine on its own, but together they describe none. Examples are a hurdle of counts in its mean form, whose mean must be above the chance of a count above 0, and the mean form of the generalised gamma and of GB2. `predict_parameters()` and `predict()` give `NaN` for such a row. A C function reads the columns of one parameter and returns its number; the head of the file says so.
 - NEON: Each function has its own `enum` constants, also for a factor that two parameters read: `WIND_LOCATION_SITE_HILL` and `WIND_SCALE_SITE_HILL`.
-- NEON: With `within=`, each function keeps to that gap on the scale of its own linear predictor.
+- NEON: With `within=`, each function keeps to that gap on the scale of its own linear predictor. An inverse link has an edge at 0: a row closer to it than the gap may get a very large number where the model refuses the row, or `NAN` where the model has a number. Leave `within=` out there.
 
 ## Every night together with `update()`
 

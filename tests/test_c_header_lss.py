@@ -40,8 +40,8 @@ def _fit(family, y, X=None, **predictors):
 
 def _parts(text):
     """Each function's own part of the file, by the function's name."""
-    found = re.split(r"(?m)^(?=/\* Fitted superglm model: )", text)[2:]
-    return {re.search(r"#ifndef SUPERGLM_(\w+)_H", part)[1]: part for part in found}
+    head, *found = re.split(r"(?m)^(?=/\* Fitted superglm model: )", text)[1:]
+    return dict(zip(re.findall(r"(?m)^ \*   (\w+)\(\): ", head), found, strict=True))
 
 
 def _agree(model, X, folder, within=None, offsets=None, name="score"):
@@ -282,9 +282,61 @@ def test_the_head_says_which_function_is_predict(family, mean):
     head = model.to_c().split("*/")[0]
     said = re.findall(r"(\w+)\(\): .* model\.predict\(\) returns", head)
     assert said == ([mean] if mean else [])
-    assert ("model.predict() combines them" in head) == (mean is None)
+    assert ("No function here returns what model.predict() does" in head) == (mean is None)
     values = model.predict_parameters(_data()[0])["mean"]
     assert np.allclose(values, model.predict(_data()[0])) == (mean is not None)
+
+
+def test_the_head_names_the_rows_without_a_distribution():
+    """NEON: A hurdle of counts has no distribution where its mean is below its chance of a count
+    above 0. ``predict()`` gives NaN there and the function of the mean a number, unsaid."""
+    X = _data()[0]
+    family = sg.Hurdle(sg.PoissonLS(), parametrisation="mean")
+    model = _fit(family, _COUNT, X, mean=[sg.term("z", sg.Numeric())], zero=[sg.s("x", k=5)])
+    head, _, text = model.to_c().partition("*/")
+    assert "Some rows have no distribution" in head
+    assert text.count("except one whose parameters together form no distribution") == 1
+    row = X.head(1).assign(
+        z=-50.0
+    )  # NEON: a mean near 0 or far too large, whatever the slope's sign
+    assert np.isnan(model.predict(pd.concat([row, row.assign(z=50.0)]))).any()
+    plain = _fit(sg.GammaLS(), _Y, X, mean=[sg.term("z", sg.Numeric())]).to_c()
+    assert "distribution:" not in plain and "form no distribution" not in plain
+
+
+@needs_cc
+def test_two_files_with_one_function_name_do_not_compile_together(tmp_path):
+    """NEON: The second file's function was left out in silence, so the first model answered for the
+    second: ZIP named "a" and a hurdle named "a_extra" both define a_extra_zero()."""
+    from tests.test_c_header import CC
+
+    line = [sg.term("z", sg.Numeric())]
+    first = _fit(sg.ZIP(), _COUNT, mean=line).to_c(name="a")
+    second = _fit(sg.Hurdle(sg.PoissonLS()), _COUNT, mean=line).to_c(name="a_extra")
+    for text in (first + second, first + first):
+        (tmp_path / "main.c").write_text(text, encoding="ascii")
+        command = [CC, "-std=c99", "-fsyntax-only", "main.c"]
+        built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert ("a_extra_zero" in built.stderr) == (text != first + first)
+        assert (built.returncode == 0) == (text == first + first)
+
+
+@needs_cc
+def test_a_level_known_to_the_other_piece_of_a_splice_is_scored(tmp_path):
+    """NEON: A group without a row above the threshold read NAN from the tail's file, where the
+    tail itself gives it the average group's scale."""
+    rng = np.random.default_rng(815)
+    X = pd.DataFrame({"region": np.tile(["east", "west", "south"], 400)})
+    y = rng.gamma(2.5, 1.0, len(X))
+    y[(X["region"] == "south") & (y > 4.0)] = 2.0
+    tail = sg.GeneralizedParetoLSS()
+    region = tail.scale(sg.re("region", unseen="error"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = sg.Splice(sg.GammaLS(), region, threshold=4.0, tail=tail).fit_reml(X, y)
+    rows = X.iloc[:3]
+    assert np.isfinite(model.tail_.predict_parameters(rows)["scale"]).all()
+    _agree(model.tail_, rows, tmp_path)
 
 
 @needs_cc

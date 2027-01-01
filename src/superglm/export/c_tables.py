@@ -198,8 +198,8 @@ def _adding(part: Part, each: Table, name: str, unit: float, blank: str) -> str:
     return "\n    else ".join([*chain, f"{{ sum += {add}; }}"])
 
 
-def fixed_text(answer: Answer, parts: Parts, within: float) -> str:
-    """Emit the C99 header with whole-number look-up tables within ``within`` of ``predict()``."""
+def fixed_text(answer: Answer, parts: Parts, within: float) -> tuple[str, str]:
+    """Emit the scorer with whole-number look-up tables within ``within`` of ``predict()``."""
     names, f = parts.names, parts.names.function
     for part in parts.parts:
         if part.by is not None:

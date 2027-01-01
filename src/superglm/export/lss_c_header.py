@@ -1,8 +1,9 @@
 """NEON: C99 header of a fitted ``SuperLSS``, one function for each parameter (``SuperLSS.to_c``).
 
 ``lss_c_text`` shows each parameter to ``_c_parts.parts_of`` with the attributes of a ``SuperGLM``
-(``_one_parameter``) and joins the files ``c_header.text_of`` writes, each with its own include
-guard. ``value_lines`` is the step a ``SuperLSS`` has of its own: from the linear predictor to a
+(``_one_parameter``) and puts what ``c_header.text_of`` writes for each into one file, behind one
+include guard, so that two files with a function of the same name do not compile together.
+``value_lines`` is the step a ``SuperLSS`` has of its own: from the linear predictor to a
 parameter that stays inside its support.
 
 Not here: the terms (``_c_parts``), the C of curves and levels (``c_header``) and look-up tables
@@ -27,7 +28,17 @@ from superglm.distributional.family import ParameterSupport, family_label
 from superglm.distributional.offsets import sources_of
 from superglm.distributional.posterior import _single_parameter
 from superglm.export._c_parts import Names, parts_of
-from superglm.export.c_header import _MEANS, NAN, Answer, check, no_c_for, number, said, text_of
+from superglm.export.c_header import (
+    _MEANS,
+    NAN,
+    Answer,
+    check,
+    guarded,
+    no_c_for,
+    number,
+    said,
+    text_of,
+)
 
 
 def _logistic(link: Any) -> str:
@@ -110,6 +121,8 @@ def lss_c_text(model: Any, within: float | None, name: str) -> str:
     fitted = model._require_fitted()
     family, allocated = fitted.family, Names(name)
     title, mean = f"{said(family_label(family))} family", _single_parameter(family, "mean")
+    # NEON: A mean that exists only where the other parameters allow it (``has_law``).
+    tied = getattr(family, "mean_needs_law", False)
     functions = [allocated.own(parameter) for parameter in fitted.parameter_names]
     head, texts = [f"Fitted superglm model: {title}, one function for each parameter."], []
     others = set(functions)  # NEON: no two functions share a name; arguments may
@@ -117,8 +130,8 @@ def lss_c_text(model: Any, within: float | None, name: str) -> str:
         zip(functions, fitted.fit_state.predictor_templates, strict=True)
     ):
         link, column = fitted.layout.predictors[k].link, f'"{said(template.name)}"'
-        is_predict = ", which is what model.predict() returns" * (k == mean)
-        head.append(f"  {function}(): {column}{is_predict}.")
+        told = ", which is what model.predict() returns" * (k == mean)
+        head.append(f"  {function}(): {column}{told}.")
         names = Names(function, others)
         parts = parts_of(_one_parameter(fitted, k), names, _offset_said(template))
         answer = Answer(
@@ -126,8 +139,13 @@ def lss_c_text(model: Any, within: float | None, name: str) -> str:
             f"model.predict_parameters()[{column}]",
             link,
             value_lines(link, family.parameters[k].support),
+            ", except one whose parameters together form no distribution" * (tied and k == 0),
         )
-        texts.append(text_of(answer, parts, within))
+        texts.append("\n" + "".join(text_of(answer, parts, within)))
         others |= names.taken - {given.name for given in parts.inputs}
-    head += ["model.predict() combines them: no function here returns it."] * (mean is None)
-    return "/* " + "\n * ".join(head) + "\n */\n\n" + "\n".join(texts)
+    head += ["No function here returns what model.predict() does."] * (mean is None)
+    if tied:
+        head.append("Some rows have no distribution: their parameters do not fit together. There")
+        head.append("model.predict_parameters() and model.predict() give NaN, and a function here,")
+        head.append("which reads the columns of one parameter, still returns its number.")
+    return guarded(name, "/* " + "\n * ".join(head) + "\n */\n", "".join(texts))

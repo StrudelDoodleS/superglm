@@ -2914,7 +2914,9 @@ class SuperLSS:
 
         The head of the file says which function is :meth:`predict`. Where :meth:`predict` combines
         several parameters, as the mean of a zero-inflated count in ``parametrisation="base"``
-        does, no function returns it. Blanks, levels never seen, values past a curve's ends and
+        does, no function returns it. Where a row's parameters together form no distribution,
+        :meth:`predict_parameters` has ``NaN`` and the function of the mean, which reads its own
+        columns only, a number; the head says so for the families that have such rows. Blanks, levels never seen, values past a curve's ends and
         rows without an answer are as in :meth:`SuperGLM.to_c <superglm.SuperGLM.to_c>`, and so is
         the C: it needs ``<math.h>`` and ``<stdint.h>`` only, and compiles as C99 or C++. Two
         parameters that read one factor have an ``enum`` each, as their levels may differ.

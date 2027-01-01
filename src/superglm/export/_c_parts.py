@@ -353,11 +353,12 @@ def _by_level(read: Callable[[NDArray], NDArray], labels: list) -> list[float]:
 
 
 def _labels(spec: Any) -> list:
-    """NEON: The labels a fitted factor knows, a merged group's each on its own."""
+    """NEON: The labels a fitted factor knows: a merged group's each on its own, and a random
+    effect's from the other pieces of a splice."""
     grouping = getattr(spec, "_grouping", None)
     levels = spec._ordered_levels if spec._term_kind == "ordered" else spec._levels
     if grouping is None:
-        return list(levels)
+        return [*levels, *getattr(spec, "_levels_elsewhere", ())]
     fitted, group = set(map(str, levels)), grouping.original_to_group
     return [label for label in grouping.all_original_levels if str(group[label]) in fitted]
 

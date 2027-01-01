@@ -82,14 +82,16 @@ _MEANS: dict[type, Callable[[Any], str]] = {
 class Answer:
     """NEON: The number one C function returns.
 
-    ``title`` names its family and link, ``reader`` is the Python that gives the same number, and
-    ``lines`` are the C statements that turn ``eta`` into it and return it.
+    ``title`` names its family and link, ``reader`` is the Python that gives the same number,
+    ``lines`` are the C statements that turn ``eta`` into it and return it, and ``but`` names rows
+    that ``reader`` refuses and the function cannot tell.
     """
 
     title: str
     reader: str
     link: Any
     lines: list[str]
+    but: str = ""
 
 
 def no_c_for(link: Any) -> NotImplementedError:
@@ -144,10 +146,26 @@ def function(kind: str, name: str, given: str, lines: Sequence[str]) -> str:
     return f"\nstatic inline {kind} {name}({given}) {{\n    " + "\n    ".join(lines) + "\n}\n"
 
 
+def guarded(name: str, comment: str, content: str) -> str:
+    """NEON: The file ``name``: its ``comment``, and its ``content`` behind one include guard."""
+    return f"""{comment}#ifndef SUPERGLM_{name}_H
+#define SUPERGLM_{name}_H
+
+#include <math.h>
+#include <stdint.h>
+
+#ifdef __FAST_MATH__
+#error "Compile this header without -ffast-math: it uses NAN for blank and refused inputs."
+#endif
+{content}
+#endif
+"""
+
+
 def whole_text(
     answer: Answer, parts: Parts, gap: Sequence[str], before: str, body: list[str]
-) -> str:
-    """Assemble the complete C99 header from its header comment, enums, helpers and scorer body.
+) -> tuple[str, str]:
+    """NEON: Return the comment of one scorer, and its enums, helpers and body.
 
     ``gap`` supplies the comment lines stating accuracy against ``predict()``, ``before`` holds
     helper definitions emitted before the scorer, and ``body`` computes ``eta`` in the scorer.
@@ -156,21 +174,11 @@ def whole_text(
     lines = [
         f"Fitted superglm model: {answer.title}, {count} term{'s' * (count != 1)}.",
         *gap,
-        f"Returns NAN for any row that {answer.reader} refuses.",
+        f"Returns NAN for any row that {answer.reader} refuses{answer.but}.",
         "Inputs, in order:",
         *(f'  {i.name}: "{said(i.column)}", {i.about}.' for i in parts.inputs),
     ]
-    text = "/* " + "\n * ".join(lines) + "\n */\n"
-    text += f"""#ifndef SUPERGLM_{f}_H
-#define SUPERGLM_{f}_H
-
-#include <math.h>
-#include <stdint.h>
-
-#ifdef __FAST_MATH__
-#error "Compile this header without -ffast-math: it uses NAN for blank and refused inputs."
-#endif
-"""
+    comment, text = "/* " + "\n * ".join(lines) + "\n */\n", ""
     for given in parts.inputs:
         if given.names:
             shown = [*(f'"{said(label)}"' for label in given.labels), "any other level"]
@@ -181,7 +189,7 @@ def whole_text(
             text += f"\nenum {names.own(f'{given.name}_level')} {{\n{''.join(each)}}};\n"
     arguments = [f"{'int' if i.names else 'double'} {i.name}" for i in parts.inputs]
     last = function("double", f, ", ".join(arguments) or "void", [*body, *answer.lines])
-    return f"{text}{before}{last}\n#endif\n"
+    return comment, f"{text}{before}{last}"
 
 
 def reading(parts: Parts) -> tuple[str, list[str], dict[str, str]]:
@@ -243,8 +251,8 @@ def _by_factor(part: Part, by: Input, own: str, names: Names, piece: str) -> str
     return text + function("double", own, "double x, int level", lines)
 
 
-def _exact_text(answer: Answer, parts: Parts) -> str:
-    """Emit the C99 header evaluating each curve directly as piecewise cubic polynomials."""
+def _exact_text(answer: Answer, parts: Parts) -> tuple[str, str]:
+    """Emit the scorer evaluating each curve directly as piecewise cubic polynomials."""
     names = parts.names
     says = [
         f"{names.function}() returns the single-row prediction of {answer.reader}, to rounding.",
@@ -305,8 +313,8 @@ def check(within: float | None, name: str) -> None:
         )
 
 
-def text_of(answer: Answer, parts: Parts, within: float | None) -> str:
-    """NEON: The file of one function, as cubic pieces or, with ``within``, as look-up tables."""
+def text_of(answer: Answer, parts: Parts, within: float | None) -> tuple[str, str]:
+    """NEON: The comment and the C of one scorer, as cubic pieces or, with ``within``, as tables."""
     if within is None:
         return _exact_text(answer, parts)
     from superglm.export.c_tables import fixed_text
@@ -322,4 +330,5 @@ def c_text(model: Any, within: float | None = None, name: str = "score") -> str:
     offset = "as in predict(offset=)" if _fit_used_offset(model) else ""
     parts = parts_of(model, Names(name), offset)
     title = f"{said(type(model._distribution).__name__)} family, {type(model._link).__name__}"
-    return text_of(Answer(title, "model.predict()", model._link, mean_lines(model)), parts, within)
+    answer = Answer(title, "model.predict()", model._link, mean_lines(model))
+    return guarded(name, *text_of(answer, parts, within))
