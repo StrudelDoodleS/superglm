@@ -100,13 +100,13 @@ class ProjectedProfile:
         self._last: Point | None = None
 
     @cached_property
-    def _log_weights(self) -> tuple[NDArray, NDArray]:
+    def _log_weights(self) -> tuple[NDArray, float]:
         """Weights ``w`` with ``z' log(I + C/lam) z = sum w log(1 + e/lam)``, and what ``e = 0`` holds."""
         squares = np.mean(self._loads[:, 1:] ** 2, axis=1)
         clear = self._values > 1e-12 * self.largest
         first = np.divide(squares, self._values, where=clear, out=np.zeros_like(squares))
         weights = np.divide(first, self._values, where=clear, out=np.zeros_like(squares))
-        return weights, max(np.mean(self.small.squares[1:]) - first.sum(), 0.0)
+        return weights, max(float(np.mean(self.small.squares[1:]) - first.sum()), 0.0)
 
     def _losses(self, shrinkages: NDArray) -> NDArray:
         """Each target's penalised residual sum of squares, (targets, shrinkages)."""
