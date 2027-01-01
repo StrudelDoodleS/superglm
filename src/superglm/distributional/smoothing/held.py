@@ -364,8 +364,9 @@ def slopes_left(
     For held columns, records the raw penalised-likelihood score so refitting
     with the tilted objective keeps ``fit`` stationary, and when ``held`` is
     given (and not materially concave) records ``held_bend`` as the excess of
-    ``held.curvature`` over the profile likelihood curvature. Delegates
-    unestimated-direction detection for both held and unheld columns to
+    ``held.curvature`` over the profile likelihood curvature. Directions in which
+    no peak is left take ``exact``'s curvature, where given (:func:`_with_a_peak`).
+    Delegates unestimated-direction detection for both held and unheld columns to
     :func:`informed`, which records them in ``lost`` and ``informed``.
     """
     if layout.held:
@@ -390,10 +391,16 @@ def slopes_left(
 def _with_a_peak(
     moves: NDArray[np.float64], curvature: NDArray[np.float64], criterion: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """NEON: Return ``curvature`` with the ``criterion``'s in the directions where it has no peak.
+    """Return ``curvature`` with ``criterion`` used only along directions without a peak.
 
-    Every other direction keeps its own, so a level at its limit leaves the errors of the others as
-    they are without it. At a limit neither curves, and rounding gives the sign, which is dropped.
+    ``curvature`` is the held-column curvature when every parameter has a peak (from a gradient
+    pass for scales, else the profile likelihood's); ``criterion`` is the full second derivative
+    of the REML criterion. In ``moves`` coordinates (each column changes no training row's link by
+    more than 1), eigenvectors with eigenvalue below ``_NO_INFORMATION`` have no peak and take
+    ``criterion`` in that subspace alone, without cross terms. Every other direction keeps its
+    own, so a level at its limit does not change the others' standard errors. At a limit neither
+    curves and rounding decides the sign, so small negative values are taken by magnitude. Values
+    at or below ``-_NO_INFORMATION`` stay negative, so ``slopes_left`` sets no anchor.
     """
     values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
     flat = values < _NO_INFORMATION

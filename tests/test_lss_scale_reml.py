@@ -1245,11 +1245,13 @@ def test_a_tweedie_whose_power_runs_to_its_limit_is_read_as_the_gamma_it_is(case
 
 @pytest.mark.parametrize("case", ["two at the limit", "one at the limit beside two others"])
 def test_a_tweedie_power_at_its_limit_leaves_another_group_its_own_errors(case):
-    """NEON: Pin a group's errors beside a power at its limit to those of a fit of its own rows.
+    """A ``TweedieLSS`` power at 1.95 must not alter another group's mean or dispersion errors.
 
-    Where the last refit took the criterion's curvature for every group because one of them has no
-    peak, the sign of a rounding error chose between ``CurvaturePolicyError``, an error 10 to 15%
-    too small in the other groups, and the right one.
+    Fits groups that share no parameters, each with its own mean, dispersion and power (two groups
+    both at the 1.95 limit, or one at the limit beside two others), and checks a group's mean and
+    dispersion standard errors against a fit on its own rows. If this fails, ``fit_reml()`` raises
+    ``CurvaturePolicyError`` (first case) or understates that group's dispersion standard error by
+    9.6% without warning (second case).
     """
     n, groups = 300, []
     for seed in (808,) if case == "two at the limit" else (807, 802):
