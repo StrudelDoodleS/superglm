@@ -1198,6 +1198,23 @@ def test_a_count_hurdle_keeps_its_upper_tail_at_any_mean(size):
         at = np.repeat(theta, len(p), axis=0)
         np.testing.assert_array_equal(family.quantile(p, at), quantiles)
         np.testing.assert_array_equal(family.draw(p, at), quantiles)
+        theta[0, -1] = 1e-20  # NEON: a small given chance of a zero is kept at a count of 0.
+        np.testing.assert_allclose(family.cdf(0.0, theta), 1e-20)
+
+
+@pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
+def test_a_count_hurdle_reads_its_parameters_from_a_list(base):
+    """NEON: ``cdf``, ``quantile`` and ``draw`` take the parameters as a list of rows at a base mean
+    near 0 too, and give the numbers they give for the array.
+    """
+    size = [] if base == sg.PoissonLS() else [2.0]
+    family, theta = sg.Hurdle(base), [[1e-8, *size, 0.4], [2.0, *size, 0.3]]
+    for read, at in (
+        (family.cdf, [1.0, 1.0]),
+        (family.quantile, [0.9] * 2),
+        (family.draw, [0.9] * 2),
+    ):
+        np.testing.assert_array_equal(read(at, theta), read(at, np.array(theta)))
 
 
 @pytest.mark.parametrize("level", [-1.0, 0.0])

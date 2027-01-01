@@ -514,8 +514,7 @@ def rises_on_zeros(name: str, link: str, ends: Collection[str]) -> bool:
     The cloglog link of a chance of zero falls as zeros become more likely. A multinomial class
     (log link, both ends) never counts, whatever its label.
     """
-    a_class = link == "log" and "one" in ends
-    return name in RISE_ON_ZEROS and link != "zero_cloglog" and not a_class
+    return name in RISE_ON_ZEROS and link != "zero_cloglog" and (link != "log" or "one" not in ends)
 
 
 def _separated_flags(
@@ -2726,6 +2725,8 @@ def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
     seen = {r.boundary for item in findings for r in item.ranges}
     if seen & {"right-censored", "mixed censored"}:
         return "right-censored" if seen == {"right-censored"} else "0 or right-censored"
+    if "above" in seen:  # NEON: words of the warning.
+        return "above 0" if seen == {"above"} else "0 (or above 0)"
     return "0 (or 1)" if seen != {"zero"} else "0"
 
 
@@ -2773,7 +2774,7 @@ def format_curve_separation(
         f"maximum-likelihood value is {edge} itself)"
     )
     head = (
-        f"Separation in a spline-by-factor term: {len(findings)} level(s) have a range of the "
+        f"Separation in a spline-by-factor term: {len({(f.term, f.level) for f in findings})} level(s) have a range of the "
         f"covariate where every response is {edge}. {limit}, so nothing "
         "in the data stops the level's curve heading to that limit on those rows; only its "
         "smoothing penalty does, and the rest of the curve can set that penalty weak. The "

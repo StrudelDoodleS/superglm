@@ -659,8 +659,8 @@ class _ZeroFamily(
         if self._law.cut:
             below = below - np.asarray(self.base.cdf(0.0, base))
         below = np.minimum(zero + kept * below, 1.0)
-        if (rare := self._rare(zero, kept)).any():
-            below[rare] = 1.0 - self.survival(y[rare], theta[rare])
+        if (rare := (y >= 1.0) & self._rare(zero, kept)).any():
+            below[rare] = 1.0 - kept[rare] * self._base_above(y[rare], base[rare])
         return readonly(np.where(y < 0.0, 0.0, below))
 
     def _rare(self, zero: NDArray, kept: NDArray) -> NDArray[np.bool_]:
@@ -706,17 +706,17 @@ class _ZeroFamily(
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
         if np.any(rare):
-            value[rare] = self._far_count(p[rare], theta[rare])
+            value[rare] = self._far_count(p[rare], kept[rare], base[rare])
         return readonly(value)
 
-    def _far_count(self, p: NDArray, theta: NDArray) -> NDArray[np.float64]:
+    def _far_count(self, p: NDArray, kept: NDArray, base: NDArray) -> NDArray[np.float64]:
         """NEON: Return the smallest count from 1 with ``P(Y > y) <= 1 - p``, by doubling, then halving.
 
         ``NaN`` where it reaches ``2**53``, as the negative binomial's own quantile.
         """
         low, high, count = np.zeros(len(p)), np.full(len(p), np.inf), np.ones(len(p))
         while (apart := (high - low > 1.0) & (low < 2.0**53)).any():
-            met = self.survival(count, theta) <= 1.0 - p
+            met = kept * self._base_above(count, base) <= 1.0 - p
             high, low = np.where(apart & met, count, high), np.where(apart & ~met, count, low)
             count = np.where(np.isfinite(high), np.floor(0.5 * (low + high)), 2.0 * low)
         return np.where(np.isfinite(high), high, np.nan)

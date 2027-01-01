@@ -509,13 +509,10 @@ class _Build:
         ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
         and ``"one"`` when it diverges upward.
         """
-        from superglm.diagnostics.separation import UPPER_BOUNDARIES, rises_on_zeros
+        from superglm.diagnostics.separation import rises_on_zeros
 
         up = rises_on_zeros(self.parameter, self.rule_link, self.response_ends)
-        ways = [
-            "one" if (end != "one" if up else end in UPPER_BOUNDARIES) else "zero"
-            for end in self.response_ends
-        ]
+        ways = ["zero" if end == ("one" if up else "zero") else "one" for end in self.response_ends]
         return list(zip(ways or ["zero"], self.informative, strict=True))
 
     @cached_property
@@ -1279,10 +1276,13 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     spline = build.specs.get(ispec.spline_name)
     factor = rules_of(build.specs.get(ispec.cat_name))
     caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
+    ends = build.separation_boundaries
+    if "one" in ends and build.parameter in ("zero", "extra_zero") and build.rule_link != "log":
+        ends = ("zero", "above")  # NEON: of a zero part that stands by itself, not a class.
     return (
         build.separation_response,
         build.sample_weight,
-        build.separation_boundaries,
+        ends,
         isinstance(build.specs.get(ispec.cat_name), Categorical),
         spline if isinstance(spline, _SplineBase) else None,
         build.centre_held_as_scored,

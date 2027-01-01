@@ -135,20 +135,18 @@ def class_predictors(family: DistributionalFamily) -> slice | None:
     return getattr(family, "class_predictors", None)
 
 
-def _way_on_zeros(
-    names: Collection[str], name: str, boundaries: Collection[str], link: Link
-) -> float:
+def _way_on_zeros(names: Collection[str], name: str, ends: Collection[str], link: Link) -> float:
     """NEON: Return how zero responses drive ``name``'s linear predictor: ``1.0`` up, ``-1.0`` down, or ``0.0``.
 
     Zeros push dispersion and zero-probability parameters upwards and mean or size parameters
     downwards. Amount parameters in families with a separate zero-mass predictor do not read
     zero responses (``0.0``), so no fit-time rule bounds a claimless end. Other parameters with
-    ``"one"`` in ``boundaries`` read their own 0/1 outcomes, where 0 drives downwards, as does a
+    ``"one"`` in ``ends`` read their own 0/1 outcomes, where 0 drives downwards, as does a
     chance of zero on the cloglog link.
     """
-    if rises_on_zeros(name, link_name(link), boundaries):
+    if rises_on_zeros(name, link_name(link), ends):
         return 1.0
-    if name in RISE_ON_ZEROS or "one" in boundaries:
+    if name in RISE_ON_ZEROS or "one" in ends:
         return -1.0
     return -1.0 if {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
 
@@ -624,8 +622,7 @@ def disclose_driven_curves(
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
         own = () if read is None else read[-1][at]
-        names = [p.name for p in compiled]
-        rises = _way_on_zeros(names, predictor.name, own, predictor.link) > 0.0
+        rises = _way_on_zeros([p.name for p in compiled], predictor.name, own, predictor.link) > 0.0
         curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, rises=rises)
         if read is not None:
             frame, y, weights, boundaries = read

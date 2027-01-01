@@ -1331,7 +1331,10 @@ range is still held and named beyond them. Elsewhere the hold applies whatever
 bounds the term, a selection penalty included; `separation="ignore"` turns it
 off. `separation="error"` refuses the design in `SuperGLM` (in `SuperLSS` it
 warns and fits). Because binary curves are not held, `separation="error"` does
-not refuse them. To let the data shape these ranges, merge the level into a
+not refuse them. NEON: In a zero part that stands by itself (the `zero` of
+`Hurdle(PoissonLS())`) a range where every response is 0 is held, and one where
+none is 0 is named and left to the smoothing penalty: its rows stay in the fit,
+because the mean is estimated from them. To let the data shape these ranges, merge the level into a
 similar one or drop the interaction.
 
 (a-range-the-build-does-not-hold)=

@@ -1164,9 +1164,23 @@ class SplineCategorical:
         from superglm.diagnostics.separation import (
             UPPER_BOUNDARIES,
             SeparatedCurve,
+            SeparatedRange,
             continuation_basis,
             separated_curve_support,
         )
+
+        if "above" in separation[2]:
+            # NEON: A zero part that stands by itself. A stretch without a zero is named and not held:
+            # held, its rows would bend the curve beside it, and left out of the fit they would be
+            # lost to the mean. The same scan finds it on a copy, with the response turned round.
+            zeros, finder = (*separation[:2], ("zero",), *separation[3:]), copy.deepcopy(self)
+            given, rest = (groups, x_cat, x_spline), (geometry_weight, own_effect, binned)
+            finder._hold_separated_levels(*given, (separation[0] <= 0.0, *zeros[1:]), *rest)
+            groups = self._hold_separated_levels(*given, zeros, *rest)
+            for c in finder._separated_curves:
+                own = [SeparatedRange(r.low, r.high, r.n_rows, r.weight, "above") for r in c.ranges]
+                self._separated_curves += (replace(c, ranges=tuple(own)),)
+            return groups
 
         response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
         centre_as_scored, offset, cap = separation[5:]

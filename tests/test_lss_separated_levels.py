@@ -1100,6 +1100,52 @@ def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, b
         fitted(slice(None), base, separation="error")
 
 
+@pytest.mark.parametrize("link", ["logit", "cloglog"])
+def test_a_level_s_curve_in_a_zero_part_of_its_own_is_held_over_zeros_alone(link):
+    """NEON: Where every response of a level above 45 is 0, its curve in the zero part is held there, as
+    any count's, so it moves with the base level's curve. Where none is 0 the curve is named and
+    left to the penalty: its rows stay in the fit, so the mean is that of the fit without the term.
+    """
+    rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
+    X = pd.DataFrame({"age": rng.uniform(20, 80, 900), "g": np.repeat(["a", "b", "c"], 300)})
+    counts, past = 1.0 + rng.poisson(2.0, 900), (X.g == "c") & (X.age > 45)
+    healthy = np.where(rng.random(900) < 0.5, 0.0, counts)
+    new = pd.DataFrame({"age": [55.0, 75.0] * 2, "g": ["a", "a", "c", "c"]})
+    age, g = s("age", k=10), cat("g", base="a")
+
+    def fitted(y, *terms):
+        return SuperLSS(family, family.mean(cat("g")), family.zero(*terms, link=link)).fit_reml(
+            X, y
+        )
+
+    told = r"level 'c': age \S+ to 7\S+ \(\d+ rows, .*, {}\): {}"
+    with pytest.warns(
+        SeparationWarning, match=told.format("every response 0", "held at its value")
+    ):
+        model = fitted(np.where(past, 0.0, healthy), age, g, interaction(age, g))
+    eta = model.predict_link(new)["zero"].to_numpy()
+    np.testing.assert_allclose(eta[2] - eta[0], eta[3] - eta[1], atol=1e-8)
+    y = np.where(past, counts, healthy)
+    with pytest.warns(SeparationWarning, match=told.format("no response 0", "left to the smooth")):
+        model = fitted(y, age, g, interaction(age, g))
+    means = [one.predict_parameters(new)["mean"] for one in (model, fitted(y))]
+    np.testing.assert_allclose(*means, rtol=1e-6)
+
+
+def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():
+    """NEON: An offset that splits the zeros from the amounts has no finite slope in a zero part of its
+    own, whatever the amounts: read as 0/1 responses, amounts below 1 gave a slope of thousands.
+    """
+    rng, family = np.random.default_rng(11), Hurdle(GammaLS(), "base")
+    X = pd.DataFrame({"o": rng.normal(size=300)})
+    y = np.where(X.o > 0.0, 0.0, rng.uniform(0.1, 0.8, 300))
+    model = SuperLSS(family, family.mean(), family.scale(), family.zero(offset="o"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        check = model.fit(X, y).offset_check(X, y, parameter="zero")
+    assert np.isnan([check.slope, check.slope_se]).all()
+
+
 @pytest.mark.parametrize("by_size", [False, True])
 def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
     """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.
