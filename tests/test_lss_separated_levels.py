@@ -1070,6 +1070,120 @@ def test_a_level_without_a_positive_costs_a_hurdle_s_zero_part_alone(base):
     assert (edf["mean:g"], edf["zero:g"]) == pytest.approx((1.0, 2.0), abs=1e-6)
 
 
+@pytest.mark.parametrize("base", ["a", "full"])
+@pytest.mark.parametrize("law", [Hurdle(PoissonLS()), Hurdle(GammaLS(), "base")], ids=["n", "y"])
+def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, base):
+    """Pin separation handling for a never-zero level in a hurdle's standalone zero part.
+
+    Under either base level, the level must warn as ``no response 0``, raise under
+    ``separation="error"``, withhold its ``zero`` standard error while keeping ``mean`` errors,
+    and match the fit without it on other levels; without this, it gets a solver-dependent
+    estimate and standard error.
+    """
+    rng = np.random.default_rng(7)
+    g = np.repeat(["a", "b", "full"], [500, 400, 90])
+    y = np.where((g != "full") & (rng.random(len(g)) < 0.4), 0.0, 1.0 + rng.poisson(1.5, len(g)))
+    y = y if law.base == PoissonLS() else y * rng.uniform(0.5, 1.5, len(y))
+    frame, kept = pd.DataFrame({"g": g}), g != "full"
+
+    def fitted(rows, base, **given):
+        terms = {parameter.name: [cat("g", base=base)] for parameter in law.parameters}
+        return SuperLSS(law, **terms, **given).fit(frame[rows], y[rows])
+
+    with pytest.warns(SeparationWarning, match="'zero:g' level 'full': 90 rows, no response 0"):
+        model = fitted(slice(None), base)
+    new = pd.DataFrame({"g": ["a", "b", "full"]})
+    with pytest.warns(NonEstimablePredictionWarning, match="1 row"):
+        eta, error = model.predict_link(new, se_fit=True)
+    assert np.isnan(error["zero"]).tolist() == [False, False, True]
+    assert error["mean"].max() < 0.1
+    for got, own in zip((eta, error), fitted(kept, "a").predict_link(new[:2], se_fit=True)):
+        np.testing.assert_allclose(got[:2], own, rtol=1e-5)
+    with pytest.raises(SeparationError, match="no response 0: 'full'"):
+        fitted(slice(None), base, separation="error")
+
+
+@pytest.mark.parametrize(
+    ("link", "amounts", "base", "ordered"),
+    [
+        ("logit", "a level", "a", False),
+        ("logit", "the same curves", "c", False),
+        ("cloglog", "a level", "c", True),
+        ("cloglog", "the same curves", "a", True),
+    ],
+)
+def test_a_zero_part_of_its_own_follows_a_level_without_or_with_zeros_alone(
+    link, amounts, base, ordered
+):
+    """Pin a hurdle zero-part curve over an all-zero or never-zero range, including the base level.
+
+    Checks both links, numeric and ordered spline axes, and a companion ``mean`` curve whose
+    all-zero rows stay in the fit, with the range named in the warning and ``summary()``;
+    without this, holding the curve or dropping those rows distorts ``zero`` predictions or
+    omits the disclosure.
+    """
+    rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
+    X = pd.DataFrame({"age": rng.uniform(20, 80, 900), "g": np.repeat(["a", "b", "c"], 300)})
+    counts, past = 1.0 + rng.poisson(2.0, 900), (X.g == "c") & (X.age > 45)
+    healthy, near = np.where(rng.random(900) < 0.5, 0.0, counts), (X.g == "c") & (X.age < 40)
+    age, g = s("age", k=10), cat("g", base=base)
+    if ordered:
+        X["age"] = (X.age // 3 * 3).astype(int).astype(str)
+        bands = OrderedCategorical(order=sorted(X.age.unique()), basis=Spline(kind="ps", k=10))
+        age = term("age", bands)
+    curves = [age, g, interaction(SplineCategorical("age", "g"))]
+    mean = family.mean(*(curves if amounts == "the same curves" else [cat("g")]))
+    told = r"'zero:age:g', level 'c'.*: age \S+ to '?7\S+ \(\d+ rows, .*, {}\): driven to odds"
+    for y, right, said in ((0.0, 1.0, "every response 0"), (counts, 0.0, "no response 0")):
+        with pytest.warns(SeparationWarning, match=told.format(said)):
+            model = SuperLSS(family, mean, family.zero(*curves, link=link)).fit_reml(
+                X, np.where(past, y, healthy)
+            )
+        chance = model.predict_parameters(X)["zero"]
+        assert abs(chance[past].mean() - right) < 0.05 and abs(chance[near].mean() - 0.5) < 0.15
+        assert model.summary()["note"].str.contains(rf"age .*{said}\): driven to odds").sum() == 1
+
+
+def test_a_cloglog_zero_part_names_the_range_a_yes_no_model_names():
+    """Pin that a never-zero range is named on the cloglog link as a binomial ``SuperGLM`` names it.
+
+    Both read the curve on its odds; read on ``-log(P(0))``, a chance of a zero of 1e-30 was not
+    named at all.
+    """
+    rng, family = np.random.default_rng(101), Hurdle(PoissonLS())
+    X = pd.DataFrame({"age": rng.uniform(20, 80, 2000), "g": rng.choice(list("abcde"), 2000)})
+    counts = 1.0 + rng.poisson(2.0, 2000)
+    y = np.where((rng.random(2000) < 0.05) & ~((X.g == "e") & (X.age > 45)), 0.0, counts)
+    age, g = s("age", k=10), cat("g", base="a")
+    curves = [age, g, interaction(age, g)]
+    zero = family.zero(*curves, link="cloglog")
+    found = []
+    for model, response in (
+        (SuperLSS(family, family.mean(), zero), y),
+        (SuperGLM(family="binomial", link="cloglog", terms=curves), (y > 0.0).astype(float)),
+    ):
+        with pytest.warns(SeparationWarning, match="driven to odds") as said:
+            model.fit_reml(X, response)
+        found += [re.findall(r"level 'e': age (\S+) to (\S+) \((\d+) rows", str(said[0].message))]
+    assert len(found[0]) == 1 and found[0] == found[1]
+
+
+def test_an_offset_check_of_a_zero_part_reads_whether_a_response_is_above_0():
+    """Pin that ``offset_check`` on a standalone zero part tests separation on ``y > 0``.
+
+    When the offset separates zeros from positive amounts below 1, both slope and standard error
+    must be ``NaN``; without scanning ``y > 0``, separation is missed and a huge slope is fitted.
+    """
+    rng, family = np.random.default_rng(11), Hurdle(GammaLS(), "base")
+    X = pd.DataFrame({"o": rng.normal(size=300)})
+    y = np.where(X.o > 0.0, 0.0, rng.uniform(0.1, 0.8, 300))
+    model = SuperLSS(family, family.mean(), family.scale(), family.zero(offset="o"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        check = model.fit(X, y).offset_check(X, y, parameter="zero")
+    assert np.isnan([check.slope, check.slope_se]).all()
+
+
 @pytest.mark.parametrize("by_size", [False, True])
 def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
     """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.

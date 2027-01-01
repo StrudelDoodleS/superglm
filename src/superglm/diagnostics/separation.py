@@ -508,6 +508,15 @@ UPPER_BOUNDARIES = {"one": 1.0, "right-censored": np.inf}
 RISE_ON_ZEROS = ("dispersion", "zero", "extra_zero", "zero_level")
 
 
+def rises_on_zeros(name: str, link: str, ends: Collection[str]) -> bool:
+    """Return whether all-zero responses push predictor ``name`` upwards on ``link``.
+
+    ``ZeroCloglogLink`` (``"zero_cloglog"``) falls as ``P(0)`` rises, and a multinomial class
+    (log link with ``"one"`` in ``ends``) moves downwards on zeros whatever its label.
+    """
+    return name in RISE_ON_ZEROS and link != "zero_cloglog" and (link != "log" or "one" not in ends)
+
+
 def _separated_flags(
     codes: NDArray,
     n_cells: int,
@@ -869,7 +878,7 @@ def format_separation_message(findings: list[SeparatedTerm]) -> str:
         "collapse to the boundary instead of converging."
     ]
     for f in findings:
-        response = "every response 0" if f.boundary == "zero" else "every response 1"
+        response = BOUNDARY_WORDS[f.boundary]
         lines.append(
             f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {UNITS[f.kind]} have rows with "
             f"{response}: {_format_labels(f.labels)}"
@@ -1049,13 +1058,12 @@ def _line_text(line: SeparatedLine, *, parameter_effects: bool = False) -> str:
         base = "" if line.base is None else f"value {line.base:.12g}"
     else:
         name, base = f"{line.term!r} level {line.label!r}", f"base level {line.base!r}"
-    every = "0" if line.boundary == "zero" else "1"
     counted = _counted(line.rows, "row")
     if line.weight is not None:
         counted += f", weight {_total(line.weight, '.4g')}"
     if line.exposure is not None:
         counted += f", exposure {_total(line.exposure, '.4g')}"
-    text = f"  {name}: {counted}, every response {every}"
+    text = f"  {name}: {counted}, {BOUNDARY_WORDS[line.boundary]}"
     if line.is_base:
         effects = "effects" if parameter_effects else "relativities"
         choose, others = (
@@ -1107,9 +1115,8 @@ def format_separated_levels(
     what = " and ".join(_counted(count[kind], NOUNS[kind]) for kind in kinds)
     one = len(lines) == 1
     boundaries = {line.boundary for line in lines}
-    every = (
-        "all 0, or all 1" if len(boundaries) > 1 else ("all 0" if "zero" in boundaries else "all 1")
-    )
+    words = {"zero": "all 0", "one": "all 1", "above": "never 0"}
+    every = ", or ".join(words[end] for end in words if end in boundaries)
     opening = (
         f"{what} {'has' if one else 'have'} rows whose responses are {every}, so the data give "
         f"{'its' if one else 'their'} effect no finite estimate."
@@ -2359,6 +2366,7 @@ def driven_ranges(
     link: Any | None = None,
     *,
     rises: bool = False,
+    upper: str = "one",
 ) -> list[SeparatedRange]:
     """The ranges of responses on one boundary that a level's fitted curve follows there.
 
@@ -2366,7 +2374,9 @@ def driven_ranges(
     prediction is under ``DRIVEN_SHARE`` of the lower of the two beside it: ``exp`` of the
     curve's move under a log link, or its reciprocal for a parameter that ``rises`` on responses
     of 0. A binomial's, of which ``link`` is the link, is read on its odds at the level's mean
-    response, and their reciprocal where every response is 1.
+    response, and their reciprocal where every response is 1. ``upper`` sets the boundary label
+    recorded for upper-boundary ranges when ``level.mean`` is finite (``"above"`` for a
+    standalone zero part's never-0 end).
     """
     side = -level.side if rises else level.side
     starts = np.flatnonzero(np.diff(side, prepend=2))
@@ -2389,13 +2399,14 @@ def driven_ranges(
         if link is None:
             share = np.exp(-move)
         else:
-            mu = link.inverse(link.link(np.array([level.mean])) + toward * move)
+            mean = 1.0 - level.mean if rises else level.mean
+            mu = link.inverse(link.link(np.array([mean])) + toward * move)
             mu = np.minimum(mu, 1.0 - UNIT_ROUNDOFF)
-            share = (mu / (1.0 - mu) * (1.0 - level.mean) / level.mean) ** -toward
+            share = (mu / (1.0 - mu) * (1.0 - mean) / mean) ** -toward
         multiple = np.where(toward > 0, 1.0 / share, share)
     runs = np.flatnonzero((toward != 0) & (share < DRIVEN_SHARE))
     # Right-censored responses are encoded as infinite, making the level mean non-finite.
-    upper = "one" if np.isfinite(level.mean) else "right-censored"
+    upper = upper if np.isfinite(level.mean) else "right-censored"
     nearest = np.where(left >= right, starts - 1, stops + 1)
     return [
         SeparatedRange(
@@ -2649,6 +2660,7 @@ def continuation_basis(
 BOUNDARY_WORDS = {
     "zero": "every response 0",
     "one": "every response 1",
+    "above": "no response 0",  # Standalone zero part where every response is above 0.
     "mixed": "every response 0 or 1",
     "right-censored": "every response right-censored",
     "mixed censored": "every response 0 or right-censored",
@@ -2717,6 +2729,8 @@ def _boundary_text(findings: Sequence[SeparatedCurve]) -> str:
     seen = {r.boundary for item in findings for r in item.ranges}
     if seen & {"right-censored", "mixed censored"}:
         return "right-censored" if seen == {"right-censored"} else "0 or right-censored"
+    if "above" in seen:
+        return "above 0" if seen == {"above"} else "0 (or above 0)"
     return "0 (or 1)" if seen != {"zero"} else "0"
 
 
@@ -2764,7 +2778,7 @@ def format_curve_separation(
         f"maximum-likelihood value is {edge} itself)"
     )
     head = (
-        f"Separation in a spline-by-factor term: {len(findings)} level(s) have a range of the "
+        f"Separation in a spline-by-factor term: {len({(f.term, f.level) for f in findings})} level(s) have a range of the "
         f"covariate where every response is {edge}. {limit}, so nothing "
         "in the data stops the level's curve heading to that limit on those rows; only its "
         "smoothing penalty does, and the rest of the curve can set that penalty weak. The "

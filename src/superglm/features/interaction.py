@@ -1151,9 +1151,9 @@ class SplineCategorical:
     ) -> list[GroupInfo]:
         """Hold each level's curve where its responses all sit on a boundary.
 
-        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve,
-        centre as scored, offset, cap)``, ``binned`` the discrete path's ``(support basis, bin index,
-        bin values)``. There only the level's penalty bounds its curve (``separated_curve_support``).
+        ``separation`` is ``(response, prior weights, boundaries, level effect, main curve, centre
+        as scored, offset, cap, reads zeros)``, ``binned`` the discrete path's ``(support basis, bin
+        index, bin values)``. There only the penalty bounds a curve (``separated_curve_support``).
         Beyond the level's anchors (first and last values where responses vary) the curve is held
         (``_level_clip``), centred as scored when asked (``_centred_as_scored``); between anchors
         the directions only that range sees are held (``continuation_basis``). Findings go on
@@ -1169,7 +1169,7 @@ class SplineCategorical:
         )
 
         response, prior_weights, boundaries, level_effect, main_curve = separation[:5]
-        centre_as_scored, offset, cap = separation[5:]
+        centre_as_scored, offset, cap, reads_zeros = separation[5:]
         y = np.asarray(response, dtype=np.float64)
         weights = (
             np.ones(len(y)) if prior_weights is None else np.asarray(prior_weights, np.float64)
@@ -1413,7 +1413,8 @@ class SplineCategorical:
             )
             own = rows[fitted[rows]]
             given = [values[own] for values in (x_spline, y, exposure, counts)]
-            left_out = [own[_left_out(r, *given)] for r in ranges]
+            # Keep held all-zero rows in the fit when a hurdle's zero part still needs them.
+            left_out = [own[reads_zeros & _left_out(r, *given)] for r in ranges]
             ranges = tuple(
                 replace(r, left_out=at.size > 0) for r, at in zip(ranges, left_out, strict=True)
             )

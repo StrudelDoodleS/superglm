@@ -1842,7 +1842,7 @@ def _prepare_term_test(
     elif at_blank is not None and at_blank.runs_off:
         separation_note = (
             "SEP: standard error omitted because the reference value is separated "
-            "(responses there are all 0, all 1, or all right-censored)."
+            "(responses there are all 0, all 1, never 0, or all right-censored)."
         )
     elif at_blank is None and isinstance(spec, Numeric) and (held := separated_labels(spec)):
         labels = ", ".join(map(str, held))
@@ -2524,6 +2524,12 @@ def summary_rows(
         for specs in (predictor.compiled.specs, predictor.compiled.interaction_specs)
         for term, note in left_out_notes(specs, driven=True).items()
     }
+    # A factor's base level has no interaction row; attach its curve note to the main-effect spline.
+    for predictor in fitted.compiled_predictors:
+        for name, spec in predictor.compiled.interaction_specs.items():
+            level = getattr(spec, "_base_level", None)
+            if note := left_out.pop(f"{predictor.name}:{name}[{level}]", ""):
+                left_out[f"{predictor.name}:{spec.spline_name}[{spec.cat_name}={level}]"] = note
     nan, found = float("nan"), []
     for at, (state, own) in enumerate(zip(fitted.layout.predictors, predictors, strict=True)):
         rows: list[SummaryRow] = []

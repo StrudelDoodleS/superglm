@@ -490,6 +490,7 @@ class _Build:
     response_ends: tuple = ()
     least_blank_rows: int = 1
     rule_link: str = "log"
+    reads_zeros: bool = True
 
     @cached_property
     def informative(self) -> list[NDArray[np.bool_]]:
@@ -509,11 +510,10 @@ class _Build:
         ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
         and ``"one"`` when it diverges upward.
         """
-        from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
+        from superglm.diagnostics.separation import rises_on_zeros
 
-        # A zero probability's cloglog link, log(-log(P(0))), falls as zeros become more likely.
-        up = self.parameter in RISE_ON_ZEROS and self.rule_link != "zero_cloglog"
-        ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
+        up = rises_on_zeros(self.parameter, self.rule_link, self.response_ends)
+        ways = ["zero" if end == ("one" if up else "zero") else "one" for end in self.response_ends]
         return list(zip(ways or ["zero"], self.informative, strict=True))
 
     @cached_property
@@ -528,8 +528,9 @@ class _Build:
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
         seen = [each * at_end for at_end in self.informative]
-        # An all-positive stretch is also uninformative for a zero-probability predictor.
-        if self.parameter in ("zero", "extra_zero"):
+        # An all-positive stretch is also uninformative for a zero-probability predictor; a
+        # standalone zero part already includes that boundary in self.informative.
+        if self.parameter in ("zero", "extra_zero") and len(seen) == 1:
             seen.append(each * ((cover > 0.0) & ~self.informative[0]))
         if (offset := self.separation_offset) is not None:
             cover = cover * np.exp(offset - np.max(offset))
@@ -1266,7 +1267,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     """What a spline-by-factor build needs to hold its levels' separated curves, or ``None``.
 
     A floor against another model's curves holds them where a flat curve could not follow them.
-    The final element is the factor's relativity cap when it reaches interactions, or ``None``.
+    The last two elements are the factor's relativity cap when it reaches interactions, or ``None``,
+    and whether held all-zero ranges leave their rows out of the fit.
     """
     parents = (rules_of(build.specs.get(name)) for name in ispec.parent_names)
     rules = [rules_of(ispec), *(each for each in parents if each.reaches_interactions)]
@@ -1274,6 +1276,8 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
     if floored or not (build.scan_curves and isinstance(ispec, SplineCategorical)):
         return None
     spline = build.specs.get(ispec.spline_name)
+    # Unwrap an OrderedCategorical main effect to its underlying spline basis.
+    spline = getattr(spline, "_basis_spline", spline)
     factor = rules_of(build.specs.get(ispec.cat_name))
     caps = [rule for rule in factor if rule.kind == "cap" and factor.reaches_interactions]
     return (
@@ -1285,6 +1289,7 @@ def _curve_separation(build: _Build, ispec: Any) -> tuple | None:
         build.centre_held_as_scored,
         build.separation_offset,
         next(iter(caps), None),
+        build.reads_zeros,
     )
 
 
@@ -1711,6 +1716,7 @@ def compile_predictor_design(
     response_ends: tuple = (),
     least_blank_rows: int = 1,
     rule_link: str = "log",
+    reads_zeros: bool = True,
 ) -> CompiledPredictorDesign:
     """Compile an owned design without resolving scalar likelihood concerns.
 
@@ -1736,11 +1742,11 @@ def compile_predictor_design(
     cap or anchor is stated, over ``geometry_weight``.  ``parameter`` names the
     predictor whose own curves a cap against a fitted model reads, and
     ``rule_link`` names that predictor's link, on which cap, step-limit and
-    anchor values are interpreted (``read_on_link``).  ``claims`` supplies
-    per-row response counts
-    determining which ``sz`` levels qualify for a curve of their own (``None`` keeps every
-    level's curve).  ``group_pricing`` and ``alias_prune`` are as
-    ``build_design_matrix`` documents them; ``ranged_margins`` as
+    anchor values are interpreted (``read_on_link``).  ``reads_zeros=False`` holds a level's
+    curves without dropping all-zero rows from the fit, so a hurdle's ``zero`` predictor still
+    sees them.  ``claims`` supplies per-row response counts determining which ``sz`` levels
+    qualify for a curve of their own (``None`` keeps every level's curve).  ``group_pricing``
+    and ``alias_prune`` are as ``build_design_matrix`` documents them; ``ranged_margins`` as
     ``refuse_unsupported_interaction_parents``.  ``eigenbasis_turn=False``
     keeps every raw block in its declared coordinates (``_process_info``).
     ``term_coordinates=True`` holds each main effect that declares its
@@ -1825,6 +1831,7 @@ def compile_predictor_design(
         response_ends=response_ends,
         least_blank_rows=least_blank_rows,
         rule_link=rule_link,
+        reads_zeros=reads_zeros,
     )
     designs = [(specs, interaction_specs.values())]
     refuse = partial(refuse_blanks, X, designs)

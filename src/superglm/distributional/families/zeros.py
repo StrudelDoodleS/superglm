@@ -107,6 +107,10 @@ _LOG_ZERO = {PoissonLS: (1.0,), NegativeBinomialLS: (1.0, 1.0), TweedieLSS: (0.0
 # A uniform threshold switches all rows together for a constant size; per-row thresholds would
 # switch staggered rows and can produce negative size curvature in between.
 _POISSON_SIZE = 2.0**40
+# Base-law P(Y > 0) threshold below which a count hurdle evaluates its upper tail from the
+# survival function: subtracting two CDFs near 1 and dividing by P(Y > 0) amplifies float64
+# rounding (u = 2**-53) above u / _RARE = 2**-33 (about 1.2e-10).
+_RARE = 2.0**-20
 _ZERO_LINKS: dict[type, str] = {LogitLink: "logit", ZeroCloglogLink: "cloglog"}
 # Inclusive endpoints allow zero-part probabilities that round to 0 or 1 (e.g. stacked all-zero
 # effects) to pass support validation before ``_theta`` moves them strictly inside (0, 1).
@@ -250,15 +254,29 @@ class _ZeroFamily(
         )
 
     def response_boundaries(self, links: Sequence[Link]) -> tuple[tuple[str, ...], ...]:
-        """Declare zero-boundary separation rules per predictor.
+        """Return each predictor's response boundaries for separation scanning.
 
         An all-zero level drives the zero-part probability to 1; for hurdles it also leaves every
-        base-law predictor without positive observations, while inflated laws keep the base rules.
+        base-law predictor without positive rows, while inflated laws keep the base boundaries.
+        A standalone zero part (where ``predictor_responses`` is present) adds ``"one"``, because
+        a level without a zero drives its probability to 0.
         """
-        own = links[: self._law.k]
+        own, ends = links[: self._law.k], ("zero", "one")
+        ends = ends if hasattr(self, "predictor_responses") else ends[:1]
         if not self._law.inflated:
-            return (("zero",),) * (len(own) + 1)
-        return (*self.base.response_boundaries(own), ("zero",), *(() for _ in self._TIE))
+            return (*[("zero",)] * len(own), ends)
+        return (*self.base.response_boundaries(own), ends, *(() for _ in self._TIE))
+
+    @property
+    def predictor_responses(self) -> Callable[[NDArray], NDArray[np.float64]]:
+        """Return a scan-column mapper: ``y`` for base predictors, ``y > 0`` for the zero part.
+
+        Raises ``AttributeError`` when the first predictor models the overall mean or ties the
+        zero part to it, where positive responses can still identify a level without a zero.
+        """
+        if self._overall or self._TIE:
+            raise AttributeError("predictor_responses")
+        return lambda y: np.column_stack((*[y] * self._law.k, y > 0.0))
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
         """Validate natural parameters and nudge boundary zero-part probabilities inside ``(0, 1)``.
@@ -641,7 +659,14 @@ class _ZeroFamily(
         below = np.asarray(self.base.cdf(np.maximum(y, 0.0), base))
         if self._law.cut:
             below = below - np.asarray(self.base.cdf(0.0, base))
-        return readonly(np.where(y < 0.0, 0.0, np.minimum(zero + kept * below, 1.0)))
+        below = np.minimum(zero + kept * below, 1.0)
+        if (rare := (y >= 1.0) & self._rare(zero, kept)).any():
+            below[rare] = 1.0 - kept[rare] * self._base_above(y[rare], base[rare])
+        return readonly(np.where(y < 0.0, 0.0, below))
+
+    def _rare(self, zero: NDArray, kept: NDArray) -> NDArray[np.bool_]:
+        """Return count-hurdle rows where base-law ``P(Y > 0)`` falls below ``_RARE``."""
+        return self._law.cut & (1.0 - zero < _RARE * kept)
 
     def cdf_left_limit(self, y, theta: NDArray, weights=None) -> NDArray[np.float64]:
         """Return ``P(Y < y)`` per row (zero for ``y <= 0``)."""
@@ -673,13 +698,30 @@ class _ZeroFamily(
         own = none if self._law.cut else np.zeros_like(none)
         at_zero = p <= zero + kept * (none - own)
         value, above = np.zeros(p.shape), ~at_zero
+        level = np.minimum(own + (p - zero) / kept, 1.0)
+        rare = above & (self._rare(zero, kept) | (self._law.cut & (level == 1.0)))
+        above &= ~rare
         if np.any(above):
-            level = own[above] + (p[above] - zero[above]) / kept[above]
-            value[above] = read(np.minimum(level, 1.0), base[above])
+            value[above] = read(level[above], base[above])
         if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
+        if np.any(rare):
+            value[rare] = self._far_count(p[rare], kept[rare], base[rare])
         return readonly(value)
+
+    def _far_count(self, p: NDArray, kept: NDArray, base: NDArray) -> NDArray[np.float64]:
+        """Return the smallest integer ``y >= 1`` with ``P(Y > y) <= 1 - p``.
+
+        Doubles from 1 to bracket ``y`` then bisects using the survival function; returns ``NaN``
+        past ``2**53``, matching ``NegativeBinomialLS.quantile``.
+        """
+        low, high, count = np.zeros(len(p)), np.full(len(p), np.inf), np.ones(len(p))
+        while (apart := (high - low > 1.0) & (low < 2.0**53)).any():
+            met = kept * self._base_above(count, base) <= 1.0 - p
+            high, low = np.where(apart & met, count, high), np.where(apart & ~met, count, low)
+            count = np.where(np.isfinite(high), np.floor(0.5 * (low + high)), 2.0 * low)
+        return np.where(np.isfinite(high), high, np.nan)
 
 
 # Saved models record _ZeroInflated and _TiedZeroInflated by name; renaming either breaks loading.

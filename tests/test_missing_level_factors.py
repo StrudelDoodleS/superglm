@@ -247,6 +247,44 @@ def test_only_a_floor_holds_a_level_of_zeros_on_the_cloglog_link(bounds, counted
     assert blank == pytest.approx(others, abs=1e-9)
 
 
+@pytest.mark.parametrize("link, away", [("logit", (None, 0.6)), ("cloglog", (-0.6, None))])
+def test_a_level_without_a_zero_leaves_a_blanks_average_unless_a_cap_holds_it(link, away):
+    """Pin that a never-zero level leaves a hurdle zero-part blank average unless bounded by a cap.
+
+    A relativity cap keeps the level only when it bounds the diverging side (lower on logit,
+    upper on cloglog); without this, an arbitrary solver-stop value enters the blank-row average.
+    """
+    X, _, _ = book()
+    rng, family = np.random.default_rng(3), sg.Hurdle(sg.PoissonLS())
+    zero = (X.region != "D") & (rng.random(len(X)) < 0.4)
+    y = np.where(zero, 0.0, 1.0 + rng.poisson(1.0, len(X)))
+    for bounds, counted in ((None, "ABC"), (away, "ABC"), ((-0.6, 0.6), "ABCD")):
+        if link == "logit" and bounds is not None:
+            bounds = [None if end is None else np.exp(end) for end in bounds]
+        cap = None if bounds is None else sg.Constraint.fit.cap(*bounds)
+        term = sg.cat("region", base="A", missing="average", constraint=cap)
+        model = sg.SuperLSS(family, family.mean(), family.zero(term, link=link))
+        blank, others = blank_beside(warned(lambda: model.fit(X, y))[0], X, "zero", counted)
+        assert blank == pytest.approx(others, abs=1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_a_level_without_a_zero_stays_where_the_mean_counts_the_zeros():
+    """Pin that default-form ``ZIP()`` keeps a never-zero level in the blank-row average.
+
+    Because ``mean`` counts the zeros, positive counts identify ``extra_zero`` as
+    ``1 - mean / (mean_y - 1)``; without this, a finite level would be wrongly dropped.
+    """
+    X = pd.DataFrame({"region": ["A"] * 100 + ["B"] * 12 + [None]})
+    y = np.array([0, 0, 0, 1, 3] * 20 + [2, 3] * 6, float)
+    term = sg.cat("region", base="A", missing="average")
+    fitted = sg.SuperLSS(sg.ZIP(), extra_zero=[term]).fit(X[:-1], y)
+    chance = fitted.predict_parameters(X[100:101]).iloc[0]
+    assert chance["extra_zero"] == pytest.approx(1 - chance["mean"] / 1.5, rel=1e-6)
+    blank, every = blank_beside(fitted, X, "extra_zero", "AB")
+    assert blank == pytest.approx(every, abs=1e-9)
+
+
 @pytest.mark.parametrize("base", ["A", "D"])
 def test_a_level_without_a_claim_is_held_in_a_search_beside_an_average_too(base):
     """Under ``fit_reml``, a zero-response level beside ``missing="average"`` receives a level hold.

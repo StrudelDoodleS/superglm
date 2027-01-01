@@ -1171,6 +1171,54 @@ def test_a_curved_hurdle_is_mgcvs():
     _close_to(model.fit_reml(frame, y), ZIPLSS, 2e-3)
 
 
+@pytest.mark.parametrize("size", [None, 2.0, 0.25, 1.07], ids=["poisson", "nb", "long", "ratio"])
+def test_a_count_hurdle_keeps_its_upper_tail_at_any_mean(size):
+    """Pin count-hurdle ``cdf``, ``quantile`` and ``draw`` against 60-digit sums at tiny base means.
+
+    Covers base means from 1e-300 to 10 (``ratio`` sets NB size to 1.07 times the mean);
+    without survival-based tail evaluation, tiny means miscompute ``cdf`` and make quantiles
+    raise ``ValueError``.
+    """
+    family, zero = sg.Hurdle(sg.PoissonLS() if size is None else sg.NegativeBinomialLS()), 0.3125
+    p = np.array([0.35, 0.9, 0.999, 1.0 - 1e-9])
+    for mean in (1e-300, 1e-17, 2.5e-14, 1e-9, 1e-6, 1e-2, 10.0):
+        own = size if size != 1.07 else 1.07 * mean
+        with mp.workdps(60):
+            m, n, terms = mp.mpf(mean), None if own is None else mp.mpf(own), [mp.mpf(1)]
+            for k in range(1, 3000):  # P(N = k + 1) / P(N = k); the sum starts at N = 1.
+                more = m if n is None else m / (m + n) * (n + k)
+                terms.append(terms[-1] * more / (k + 1))
+            tail = np.array(terms)[::-1].cumsum()[::-1]
+            tail = (1 - mp.mpf(zero)) * tail / tail[0]  # P(Y > y) at y = 0, 1, ...
+            quantiles = [next(y for y, t in enumerate(tail) if t <= 1 - mp.mpf(q)) for q in p]
+            tail = tail[:30].astype(float)
+        theta = np.array([[mean, *([] if own is None else [own]), zero]])
+        at = np.repeat(theta, 30, axis=0)
+        np.testing.assert_allclose(family.cdf(np.arange(30.0), at), 1.0 - tail, atol=2e-10)
+        at = np.repeat(theta, len(p), axis=0)
+        np.testing.assert_array_equal(family.quantile(p, at), quantiles)
+        np.testing.assert_array_equal(family.draw(p, at), quantiles)
+        theta[0, -1] = 1e-20  # Preserve a tiny P(Y = 0) directly at y = 0 without 1 - survival.
+        np.testing.assert_allclose(family.cdf(0.0, theta), 1e-20)
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("base", [sg.PoissonLS(), sg.NegativeBinomialLS()], ids=["poisson", "nb"])
+def test_a_count_hurdle_reads_its_parameters_from_a_list(base):
+    """Pin that count-hurdle ``cdf``, ``quantile`` and ``draw`` accept list inputs on rare tails.
+
+    Without converting row lists before tail indexing, list inputs fail where array inputs work.
+    """
+    size = [] if base == sg.PoissonLS() else [2.0]
+    family, theta = sg.Hurdle(base), [[1e-8, *size, 0.4], [2.0, *size, 0.3]]
+    for read, at in (
+        (family.cdf, [1.0, 1.0]),
+        (family.quantile, [0.9] * 2),
+        (family.draw, [0.9] * 2),
+    ):
+        np.testing.assert_array_equal(read(at, theta), read(at, np.array(theta)))
+
+
 @pytest.mark.parametrize("level", [-1.0, 0.0])
 def test_a_hurdle_quantile_refuses_a_level_outside_0_to_1(level):
     """Hurdle and zero-inflated ``quantile()`` must raise ``ValueError`` for probability levels at or below 0.

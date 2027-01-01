@@ -654,8 +654,8 @@ def _lss_recalibration(
     times ``meat_factor`` (1 for prior and case weights, ``1 / w`` for frequency weights,
     which the family already weights).
     """
+    from superglm.distributional import separation
     from superglm.distributional.family import COMPLETE_OBSERVATION
-    from superglm.distributional.separation import predictor_response_boundaries
     from superglm.distributional.solver.packing import packed_pairs
     from superglm.links import outside_eta_domain
 
@@ -666,8 +666,11 @@ def _lss_recalibration(
     columns = np.column_stack([np.ones_like(deviation), deviation])
     family = fitted.family
     link = fitted.layout.predictors[index].link
-    ends = predictor_response_boundaries(family, [own.link for own in fitted.layout.predictors])
-    if _separated(response, offset, ends[index]):
+    links = [own.link for own in fitted.layout.predictors]
+    ends = separation.predictor_response_boundaries(family, links)
+    # Read this predictor's own scan response (for a standalone zero part, whether y > 0).
+    own = separation.of_predictor(separation.scanned_response(response, None, family), index)
+    if _separated(np.nan_to_num(own), offset, ends[index]):
         return _unsettled(response)
     outside = outside_eta_domain(link)
     plan = family.bind_likelihood(response, resolved_weights, COMPLETE_OBSERVATION)

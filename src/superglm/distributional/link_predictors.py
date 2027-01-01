@@ -618,11 +618,15 @@ def held_in_draws(
     held, (sizes, at_zero) = open_at_an_end(fitted, frame, offsets), open_sizes(fitted, frame)
     kept_at_fit = poisson_notes(fitted, at_zero := at_zero & poisson)
     empty, other = "every training response there is 0", "responses above 0"
+    zero_part = fitted.family.parameters[-1].role == "zero"
     if isinstance(fitted.family, ClassFamily):
         empty, other = (
             "no training row there has the class, or none has the reference",
             "both classes",
         )
+    elif hasattr(fitted.family, "predictor_responses") and zero_part:
+        empty = "every training response there is 0, or none is"
+        other = "responses both at 0 and above 0"
     elif hasattr(fitted.family, "predictor_responses"):
         empty, other = (
             "no training row there has that boundary value, or none lies strictly between 0 and 1",
