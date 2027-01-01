@@ -730,7 +730,7 @@ class ModelMetrics:
             or (retained_linear_state(model) is not None and self._fit_geometry_matches)
         )
         if _mu is not None:
-            self._mu = _mu  # NEON: such a caller reads residuals or leverage at once, never AIC
+            self._mu = _mu  # Skip eager _counted: _mu callers read residuals or leverage.
         else:
             self._counted  # Capture eagerly in case the model is refitted before AIC is read.
             from superglm.model import base

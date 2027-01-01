@@ -176,8 +176,8 @@ def fitted_quadratic_penalty(
     """Return quadratic penalty ``S`` and a cached callable for root ``P`` (``P'P = S``).
 
     ``S`` on ``active_groups`` adds the smoothing penalty and the local curvature of ``Ridge``,
-    ``GroupLasso`` or ``GroupElasticNet`` at full-model ``beta`` (other selection penalties add
-    nothing), both scaled by the objective unit ``2**exponent``.
+    ``GroupLasso`` or ``GroupElasticNet`` at full-model ``beta`` (subclasses and other
+    selection penalties add nothing), both scaled by the objective unit ``2**exponent``.
     """
     from superglm.inference.covariance import _active_penalty_matrix, _active_penalty_root
     from superglm.solvers.centered_system import penalty_factor

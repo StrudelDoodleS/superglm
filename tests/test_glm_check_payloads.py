@@ -1219,7 +1219,7 @@ def test_structured_draws_hold_each_predictions_variance(monkeypatch, penalty, u
     model.fit_reml(X, y, sample_weight=np.full(1_500, unit))
     held = X.iloc[:3]
     rows = checks.glm_residual_rows(model, held, y[:3], sample_weight=np.full(3, 100.0 * unit))
-    # NEON: a draw reads residuals alone, so none counts the fit's parameters from its rows again
+    # Simulated draws read residuals only and must not recount fitted parameters from the rows.
     asked = []
     monkeypatch.setattr("superglm.inference.information.edf_from_rows", asked.append)
     replicates = checks.glm_null_replicates(model, held, rows, n_draws=2_000, seed=33)

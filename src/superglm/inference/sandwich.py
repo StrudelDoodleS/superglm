@@ -1142,7 +1142,7 @@ def compute_superglm_sandwich_covariance(
                 return over_budget(gram_peak)
             S_active, _ = fitted_quadratic_penalty(model, solver.beta, active_groups, exponent)
             if ridge_lam > 0.0 and type(penalty) not in (Ridge, GroupElasticNet):
-                # NEON: the solver adds no curvature for a subclass; its ridge strength counts here
+                # Solver curvature skips subclasses by design; add their ridge strength to bread.
                 own = [g.size * [penalty_targets_group(penalty, g)] for g in active_groups]
                 S_active[np.diag_indices_from(S_active)] += ridge_lam * np.concatenate(own)
 

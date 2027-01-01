@@ -561,9 +561,12 @@ class TestFrequencyWeightsReplication:
 class TestPenalizedAndREMLReferences:
     @pytest.mark.pins_behaviour
     def test_a_ridge_subclass_keeps_its_strength_in_the_standard_error(self):
-        """NEON: a Ridge subclass that only changes the default strength has the slope's closed
-        form ``sqrt(sum(s^2) + k phi) / (x'x + k)``, ``s`` the centred scores. Pins that strength,
-        which the solver's own curvature leaves out for a subclass: without it 0.118 for 0.077."""
+        """Pin that a ``Ridge`` subclass keeps its ridge strength in sandwich standard errors.
+
+        Matches the closed form ``sqrt(sum(s^2) + k phi) / (x_c'x_c + k)`` with centred scores
+        ``s`` and centred column ``x_c``. Solver curvature skips subclasses by design; without
+        restoring ``k`` in the sandwich bread this SE is 0.118 instead of 0.077.
+        """
 
         class Firm(superglm.Ridge):
             def __init__(self, lambda1=50.0, features=None):
