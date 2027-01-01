@@ -351,3 +351,21 @@ def test_a_blank_level_beside_its_own_slope_is_reported_where_the_others_are(lss
     np.testing.assert_allclose(found.log_relativity, effect[at], rtol=1e-9)
     np.testing.assert_allclose(found.se_log_relativity, error[at], rtol=1e-9)
     assert "below every value" not in said
+
+
+@pytest.mark.parametrize("lss", [True, False])
+def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
+    """NEON: One blank row is too few for a level. What it reads, without a slope, lies above both
+    levels' rates, and one row without a claim does not ask how it came to be blank."""
+    number = np.append(np.tile([4.0, 6.0], 2000), 5.0)
+    kind = np.append(np.repeat(["a", "b"], 2000).astype(object), None)
+    y = np.r_[np.ones(2000), np.tile([2.0, 0.0, 2.0, 1.0], 500), 0.0]
+    slopes = sg.interaction(sg.NumericCategorical("number", "kind"))
+    terms = [sg.cat("kind", base="a", missing="level"), sg.term("number", sg.Numeric()), slopes]
+    frame = pd.DataFrame({"kind": kind, "number": number})
+    if lss:
+        said = " ".join(sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(frame, y).summary()["note"])
+    else:
+        fitted = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0).fit(frame, y)
+        said = " ".join(str(fitted.summary()).replace("║", " ").split())
+    assert "1 blank row" in said and "How did these rows come to be blank" not in said

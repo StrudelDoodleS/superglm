@@ -2387,7 +2387,8 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                     level = replace(level, se_log_relativity=None)
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
-            read[name] = spec, level, _own_values(fitted, state.name, name, beta)
+            own = _own_values(fitted, state.name, name, beta) if spec._blank.fitted else None
+            read[name] = spec, level, beta[contrast.columns] if own is None else own
             rows[name] = row
             alone += [name] if contrast.alone else []
         said = blank_notes(read, reach, counted=counted, alone=alone)

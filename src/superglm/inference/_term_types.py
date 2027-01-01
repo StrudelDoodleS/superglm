@@ -236,7 +236,7 @@ def blank_note(
         but = f" (differing on {missed} blank, {more} non-blank)" if missed or more else ""
         return (
             f"{rows}: level is in {blank.held_by!r}, which marks the same rows{but}; "
-            "this term reads its average"
+            f"this term reads {average_text(spec).replace("the term's", 'its', 1)}"
         )
     if not blank.fitted:
         why = f"no level fitted, {TOO_FEW}; " if spec.missing == "level" else ""

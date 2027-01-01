@@ -85,6 +85,7 @@ from superglm.features.missing import (
     require_value,
     takes_blanks,
     unpaired,
+    where_read,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
@@ -483,6 +484,7 @@ class _Build:
     intercept: bool = True
     centre_held_as_scored: bool = False
     separation_offset: NDArray | None = None
+    offset_unread: bool = False
     parameter: str = "mean"
     claims: LevelClaims | None = None
     response_ends: tuple = ()
@@ -764,25 +766,40 @@ def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
     """NEON: The ``Blank`` fields of the average a term's blank rows read, less claimless stretches."""
     spec, x, weight, stretches = term.spec, term.x_col, term.weight, ()
     here = slice(None) if term.kept is None else term.kept
-    known, out = [at_end[here] for at_end in build.informative], np.zeros(len(x), dtype=bool)
-    if build.response_ends and spec._term_kind != "numeric" and not spec._blank.fitted:
-        if spec._term_kind == "ordered":  # NEON: special levels are NaN here, off the curve.
-            places, distinct = pd.factorize(x)
-            axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
-        else:
-            axis = numbers_of(spec, x)
-        cover = build.sample_weight[here]
+    known, on = [at_end[here] for at_end in build.informative], slice(None)
+    cover, left_out = build.sample_weight[here], 0
+    read = build.response_ends and not (build.offset_unread or spec._blank.fitted)
+    if read and spec._term_kind != "numeric":
+        axis, period = _axis(spec, x)
+        copies = None if build.physical_rows else cover
+        ends = list(known)
+        # NEON: A zero's probability is no better told by rows that are all positive.
+        if build.parameter in ("zero", "extra_zero"):
+            ends.append((cover > 0.0) & ~known[0])
         if build.separation_offset is not None:
             offset = build.separation_offset[here]
-            cover = cover * np.exp(offset - offset.max())
-        stretches = claimless_stretches(axis, cover, known)
-        out = ~off_stretches(axis, stretches)
-    on = ~out if stretches else slice(None)
+            top = np.max(offset, where=cover > 0.0, initial=-np.inf)
+            cover = cover * np.exp(np.minimum(offset - top, 0.0))
+        if stretches := claimless_stretches(axis, cover, ends, copies, period):
+            on = off_stretches(axis, stretches)
+            left_out = int(np.count_nonzero(~on & (build.sample_weight[here] > 0.0)))
     row = _average_row(
         spec, x[on], None if weight is None else weight[on], [at_end[on] for at_end in known]
     )
-    left_out = int(np.count_nonzero(out & (build.sample_weight[here] > 0.0)))
     return {"row": row, "claimless": stretches, "left_out": left_out}
+
+
+def _axis(spec: Any, x: NDArray) -> tuple[NDArray[np.float64], float | None]:
+    """NEON: Where each row lies on a curve (``where_read``), and the length of a closed one. An
+    ordered term's special levels lie nowhere (NaN)."""
+    from superglm.features._spline_runtime import period_of
+
+    if spec._term_kind == "ordered":
+        places, distinct = pd.factorize(x)
+        axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
+    else:
+        axis = numbers_of(spec, x)
+    return where_read(spec, axis), period_of(spec)
 
 
 def _average_row(
@@ -1670,6 +1687,7 @@ def compile_predictor_design(
     intercept: bool = True,
     centre_held_as_scored: bool = False,
     separation_offset: NDArray | None = None,
+    offset_unread: bool = False,
     parameter: str = "mean",
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
@@ -1713,7 +1731,10 @@ def compile_predictor_design(
     regardless of the separation policy (``separation_boundaries`` is empty under
     ``"ignore"``). Together with ``separation_response`` and ``least_blank_rows``,
     it determines whether blank rows carry enough evidence for a level
-    (``_level_holders``).
+    (``_level_holders``). NEON: ``offset_unread`` says that an offset moves a row's chance of an
+    informative response in a way that ``separation_offset`` does not tell (on another link than a
+    log, or on another parameter); no stretch of a curve is then left out of the average that
+    blank rows read (``_average``).
 
     ``first_tensor_id`` numbers this design's discrete tensors from that
     value; equal ids share marginals, so a caller pairing two compiled designs
@@ -1774,6 +1795,7 @@ def compile_predictor_design(
         intercept=intercept,
         centre_held_as_scored=centre_held_as_scored,
         separation_offset=separation_offset,
+        offset_unread=offset_unread,
         parameter=parameter,
         claims=claims,
         response_ends=response_ends,

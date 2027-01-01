@@ -183,43 +183,73 @@ def shares(
     return share / share.sum()
 
 
+def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
+    """NEON: Return the numbers ``axis`` where a built curve reads them: within one turn of a closed
+    one, and at the end for those beyond the end of a clipped one."""
+    from superglm.features._spline_runtime import circle, period_of, turned
+
+    curve = getattr(spec, "_spline", None) or spec
+    if period_of(spec) is not None:
+        return turned(axis, *circle(curve))
+    clipped = getattr(curve, "extrapolation", None) == "clip"
+    return np.clip(axis, curve._lo, curve._hi) if clipped else axis
+
+
 def claimless_stretches(
-    x: NDArray, cover: NDArray, informative: Iterable[NDArray[np.bool_]]
+    x: NDArray,
+    cover: NDArray,
+    informative: Iterable[NDArray[np.bool_]],
+    copies: NDArray | None = None,
+    period: float | None = None,
 ) -> tuple[tuple[float, float], ...]:
     """NEON: The stretches of the axis ``x`` without an informative row, each too long for chance.
 
     NEON: If a run had the rate beside it, all ``seen`` informative rows there would miss it with
     chance ``(near / (near + run)) ** seen`` (two Poisson rates compared given their total). The
     chance is the larger of the two sides', as the rate may change at the run, times the number of
-    runs. ``cover`` is weight times exposure; ``seen`` counts a row once whatever its weight, as
-    rows that a bootstrap repeats are no more evidence. ``()`` if every row would leave.
+    runs. ``cover`` is weight times exposure; ``seen`` counts a row once, or ``copies`` times under
+    frequency weights. ``period`` is the length of a closed curve. Rows at NaN lie off the curve,
+    and ``()`` comes back if no row would stay.
     """
     from superglm.features._spline_build import value_counts
 
-    on, found = np.isfinite(x) & (cover > 0.0), []
+    on, turns, found = np.isfinite(x) & (cover > 0.0), 1, []
+    if period is not None:  # NEON: three turns, so that each run of one has its neighbours.
+        turns, x = 3, np.concatenate([x - period, x, x + period])
+        on, cover = np.tile(on, 3), np.tile(cover, 3)
+        copies = None if copies is None else np.tile(copies, 3)
+        informative = [np.tile(says, 3) for says in informative]
     values, mass = value_counts(x[on], cover[on])
     mass, last = np.append(0.0, np.cumsum(mass)), len(values)
     for says in informative:
-        full, count = np.unique(x[on & says], return_counts=True)
+        full, count = value_counts(x[on & says], None if copies is None else copies[on & says])
         full, rows = np.searchsorted(values, full), np.zeros(last + 1)
         rows[full + 1] = count
         rows = np.cumsum(rows)
         low, high = np.append(0, full + 1), np.append(full, last)
-        low, high = low[high > low], high[high > low]
+        some = mass[high] > mass[low]
+        low, high = low[some], high[some]
+        # NEON: A hair less than twice the run, or rounding decides a tie.
         run, chance = mass[high] - mass[low], np.zeros(len(low))
-        left = np.searchsorted(mass, mass[low] - BESIDE * run, "right") - 1
-        right = np.searchsorted(mass, mass[high] + BESIDE * run)
+        reach = BESIDE * run * (1.0 - 1e-9)
+        left = np.searchsorted(mass, mass[low] - reach, "right") - 1
+        right = np.searchsorted(mass, mass[high] + reach)
         for start, end in (np.maximum(left, 0), low), (high, np.minimum(right, last)):
             near, seen = mass[end] - mass[start], rows[end] - rows[start]
             chance = np.maximum(chance, np.where(end > start, (near / (near + run)) ** seen, 0.0))
-        long = chance * len(low) < CHANCE
+        long = chance * (len(low) / turns) < CHANCE
         found += zip(values[low[long]].tolist(), values[high[long] - 1].tolist(), strict=True)
-    return tuple(found) if off_stretches(values, found).any() else ()
+    stays = off_stretches(values, found).any() or np.any((cover > 0.0) & ~on)
+    return tuple(found) if stays else ()
 
 
-def off_stretches(x: NDArray, stretches: Iterable[tuple[float, float]]) -> NDArray[np.bool_]:
-    """NEON: Mask of the values of ``x`` on none of ``stretches``."""
-    return ~np.any([np.zeros(len(x), bool), *((x >= a) & (x <= b) for a, b in stretches)], axis=0)
+def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArray[np.bool_]:
+    """NEON: Mask of the values of ``x`` on none of ``stretches``, both of whose ends count."""
+    if not stretches:
+        return np.ones(len(x), dtype=bool)
+    low, high = np.array(sorted(stretches)).T
+    at = np.searchsorted(low, x, "right") - 1
+    return (at < 0) | ~(x <= np.maximum.accumulate(high)[at])
 
 
 def average_text(spec: Any) -> str:

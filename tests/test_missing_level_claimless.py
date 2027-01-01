@@ -131,6 +131,8 @@ def test_a_term_whose_level_another_holds_reads_it_on_a_row_blank_there_alone():
     terms = sg.s("w", k=6, missing="level"), CURVES["smooth"](missing="level")
     fitted = warned(lambda: model(*terms).fit_reml(X, y))[0]
     assert fitted._specs["v"]._blank.held_by == "w"
+    note = " ".join(str(fitted.summary()).replace("║", " ").split())
+    assert f"without {fitted._specs['v']._blank.left_out} rows" in note
     assert fitted.predict(pd.DataFrame({"v": [np.nan], "w": [0.5]}))[0] == pytest.approx(
         1.0, abs=0.08
     )
@@ -221,10 +223,10 @@ def test_a_refit_on_claims_everywhere_reads_every_row():
     assert fitted._specs["v"]._blank.left_out == 0
 
 
-def stretches(x, cover, *informative):
+def stretches(x, cover, *informative, **how):
     from superglm.features.missing import claimless_stretches
 
-    return claimless_stretches(x, cover, informative)
+    return claimless_stretches(x, cover, informative, **how)
 
 
 @pytest.mark.parametrize("low", [18000, 9000], ids=["end", "middle"])
@@ -253,11 +255,120 @@ def test_short_cover_explains_a_run():
     assert stretches(x, np.where(year, 1.0, 1.0 / 12.0), claims) == ()
 
 
-def test_rows_repeated_by_weights_are_no_more_evidence():
+def test_a_weight_is_evidence_where_it_counts_rows():
+    """NEON: Fifty copies of each row say what a weight of fifty does, if the weight counts rows."""
+    x, weight = np.arange(400.0), np.full(400, 50.0)
+    claims, copy = (x % 60 == 0) & (x < 300), np.repeat(np.arange(400), 50)
+    assert stretches(x, weight, claims) == stretches(x, np.ones(400), claims) == ()
+    written_out = stretches(x[copy], np.ones(20000), claims[copy])
+    assert stretches(x, weight, claims, copies=weight) == written_out != ()
+
+
+def test_the_order_of_the_rows_decides_nothing():
+    """NEON: The cover beside the run is twice its own, in weights whose sums round."""
+    x, cover = np.repeat([0.0, 1.0, 2.0], [2000, 200, 100]), np.tile([0.1, 0.9], 1150)
+    claims = np.arange(2300) % np.where(x == 0, 500, 10) == 0
+    orders = [np.random.default_rng(seed).permutation(2300) for seed in range(20)]
+    found = {stretches(x[at], cover[at], claims[at] & (x[at] < 2)) for at in orders}
+    assert found == {((2.0, 2.0),)}
+
+
+def test_cover_that_is_lost_in_the_sum_says_nothing():
     x = np.arange(400.0)
-    claims = (x % 60 == 0) & (x < 300)
-    for weight in (1.0, 50.0):
-        assert stretches(x, np.full(400, weight), claims) == ()
+    with np.errstate(all="raise"):
+        assert stretches(x, np.where(x < 300, 1.0, 1e-17), (x % 2 == 0) & (x < 300)) == ()
+
+
+@pytest.mark.parametrize("cut", [0, 5, 11])
+@pytest.mark.parametrize("none, leaves", [([0], []), ([11, 0, 1], [11, 0, 1])])
+def test_a_closed_curve_has_no_ends(none, leaves, cut):
+    """NEON: January without a claim, after two months with one each, is short wherever the year is
+    cut; a winter without any leaves, also where the cut lies in it."""
+    month, claims = np.repeat(np.arange(12), 100), np.full(12, 20)
+    claims[[10, 11] if none == [0] else []], claims[none] = 1, 0
+    says = np.arange(1200) % 100 < claims[month]
+    x = (month - cut) % 12 + 1.0
+    found = stretches(x, np.ones(1200), says, period=12.0)
+    from superglm.features.missing import off_stretches
+
+    np.testing.assert_array_equal(off_stretches(x, found), ~np.isin(month, leaves))
+
+
+def test_rows_off_many_stretches_are_those_on_none():
+    from superglm.features.missing import off_stretches
+
+    rng = np.random.default_rng(0)
+    low = rng.random(60)
+    many, x = list(zip(low, low + 0.02 * rng.random(60))), np.append(rng.random(3000), np.nan)
+    on = np.any([(x >= a) & (x <= b) for a, b in many], axis=0)
+    np.testing.assert_array_equal(off_stretches(x, many), ~on)
+    assert off_stretches(x, ()).all()
+
+
+@pytest.mark.parametrize("kind", ["smooth", "line"])
+def test_values_beyond_a_clipped_end_are_read_at_it(kind):
+    """NEON: Nobody claims at 9 or 10, but the curve reads both at 8, where people do."""
+    x = np.r_[np.repeat(np.arange(11.0), 200), np.full(500, np.nan)]
+    y = np.where(x == 7, np.arange(len(x)) % 5 == 0, x <= 8).astype(float)
+    point = sg.change_point(within=(4.0, 7.0))
+
+    def fit(values):
+        term = sg.s("v", kind="ps", k=6, boundary=(0.0, 8.0), missing="average").jump(at=point)
+        if kind == "line":
+            term = sg.term("v", sg.Piecewise([point], base=0.0, upper=8.0, missing="average"))
+        return warned(lambda: model(term, tol=1e-10).fit(pd.DataFrame({"v": values}), y))[0]
+
+    raw, clipped = fit(x), fit(np.minimum(x, 8.0))
+    assert raw._specs["v"]._blank.left_out == 0
+    found, wanted = (m.change_point(point) for m in (raw, clipped))
+    np.testing.assert_allclose(found.deviance, wanted.deviance, rtol=1e-9)
+    at = pd.DataFrame({"v": [0.0, 7.0, 8.0, np.nan]})
+    np.testing.assert_allclose(raw.predict(at), clipped.predict(at), rtol=1e-6)
+
+
+def test_a_row_without_weight_says_nothing_of_exposure():
+    X, y = book(blanks=0.0)
+    weight, offset = np.ones(len(X)), np.zeros(len(X))
+    weight[0], offset[0] = 0.0, 600.0
+    rows = dict(sample_weight=weight, offset=offset)
+    fitted = warned(lambda: model(CURVES["smooth"](missing="average")).fit_reml(X, y, **rows))[0]
+    assert blank_row(fitted, X) == pytest.approx(1.0, abs=0.08)
+
+
+def test_an_offset_that_is_no_exposure_leaves_every_row_in():
+    """NEON: Known log odds of -15 explain why nobody at 4 says yes, and the curve rises there."""
+    v = np.repeat(np.arange(5.0), 3000)
+    offset, odds = np.where(v == 4, -15.0, 0.0), 2.0 ** (v - 2)
+    chance = odds / (1.0 + odds)
+    y = np.where(v == 4, 0.0, np.arange(15000) % 3000 < 3000 * chance).astype(float)
+    term = sg.term("v", sg.Polynomial(1, missing="average"))
+    fitted = sg.SuperGLM(family="binomial", terms=[term], selection_penalty=0.0)
+    fitted.fit(pd.DataFrame({"v": v}), y, offset=offset)
+    assert fitted._specs["v"]._blank.left_out == 0
+
+
+def test_a_zero_probability_has_two_ends():
+    """NEON: All rows at 0 are zeros and none at 4 is: both tell nothing of the odds between."""
+    v = np.repeat(np.arange(5.0), 500)
+    y = np.where(v == 0, 0.0, np.where(v == 4, 1.0, np.arange(2500) % 2)) * (
+        1.0 + np.arange(2500) % 3
+    )
+    family = sg.Hurdle(sg.PoissonLS(), parametrisation="base")
+    line = sg.Piecewise([1.0, 2.0, 3.0], missing="average")
+    terms = family.mean(), family.zero(sg.term("v", line))
+    fitted = warned(lambda: sg.SuperLSS(family, *terms).fit(pd.DataFrame({"v": v}), y))[0]
+    blank = fitted.predict_parameters(pd.DataFrame({"v": [np.nan]})).iloc[0, -1]
+    assert blank == pytest.approx(0.5, abs=1e-3)
+
+
+def test_a_special_level_may_be_all_that_stays():
+    """NEON: Nobody on the curve claims: a blank row reads the special level, as with a plain factor."""
+    label = np.random.default_rng(5).choice([*LEVELS, "other"], 3000)
+    y = np.random.default_rng(6).poisson(np.where(label == "other", 2.0, 0.0)).astype(float)
+    X = pd.DataFrame({"v": pd.Series(label, dtype=object)})
+    term = sg.OrderedCategorical(order=LEVELS, specials=["other"], missing="average")
+    fitted = warned(lambda: model(sg.term("v", term)).fit_reml(X, y))[0]
+    assert blank_row(fitted, X) == pytest.approx(y[label == "other"].mean(), rel=1e-3)
 
 
 def test_every_row_stays_if_every_row_would_leave():
