@@ -17,7 +17,7 @@ import pytest
 from scipy.linalg import cho_factor, cho_solve, null_space
 from scipy.optimize import minimize, minimize_scalar
 
-from superglm.all_pairs import direct, iterative, krylov, passes, reml
+from superglm.all_pairs import direct, iterative, krylov, named, passes, reml
 from superglm.all_pairs.columns import pair_columns
 from superglm.all_pairs.designs import DenseColumns
 from superglm.all_pairs.kernel import PairKernel
@@ -1057,6 +1057,39 @@ def test_the_scale_without_pairs_comes_from_the_rows(route):
     slope = x @ y / (x @ x + fit.lambdas[0])
     loss = np.sum((y - slope * x) ** 2) + fit.lambdas[0] * slope**2
     assert fit.scale == pytest.approx(loss / 1023, rel=1e-6)
+
+
+def test_a_very_strong_curve_leaves_the_pairs_as_they_are():
+    """Several thousand times the noise comes off with the named terms, in double precision."""
+    data = book(seed=3, n=600, named="spline")
+    x = np.random.default_rng(3).random(600)
+    basis, matrix, rank = smooth_block(x)
+    X, penalties = np.column_stack([np.ones(600), basis]), [Penalty(slice(1, 9), matrix, rank)]
+    y = 8e3 * np.cos(2.0 * np.pi * x) + data.kernel.Z @ np.random.default_rng(4).normal(
+        0.0, 0.5, data.kernel.cells
+    )
+    y = y + np.random.default_rng(5).normal(size=600)
+    exact, fit = (
+        fit_pairs(ExplicitNamed(X), penalties, data.kernel, y, route=route, probes=30)
+        for route in ("direct", "krylov")
+    )
+    assert exact.converged and fit.converged and np.isfinite(exact.shrinkage)
+    assert abs(np.log(fit.shrinkage / exact.shrinkage)) < 5.0 * fit.log_shrinkage_error
+    assert fit.scale == pytest.approx(exact.scale, rel=0.02)
+
+
+def test_rows_without_weight_do_not_raise_the_exact_routes_floor():
+    data = book(seed=6, n=200)
+    weights = np.repeat([1.0, 0.0], 100)
+    floors = []
+    for rows in (slice(0, 100), slice(None)):
+        columns = pair_columns(data.codes[rows], data.kernel.columns.levels, weights=weights[rows])
+        pairs = direct.DirectPairs(
+            columns, ExplicitNamed(data.X[rows]), weights[rows], data.y[rows]
+        )
+        smoothing = named.Smoothing(data.penalties, data.X[:100].T @ data.X[:100], 100)
+        floors.append(direct.DirectProfile(pairs, smoothing, np.ones(1), 99).least)
+    assert floors[0] == pytest.approx(floors[1], rel=1e-12, abs=0.0)
 
 
 def test_levels_that_never_meet_add_no_effective_coefficients():

@@ -72,7 +72,10 @@ class _Stored:
         if self._profile is None or moved or grown:
             self.taken.extend()
             small = self.taken.project(self._whiten)
-            least = SPACE_FLOOR * self.space.target_squares[0]  # of single-precision images
+            # NEON: the named terms come off in double precision, the pairs in single
+            least = max(
+                self.data.rows * _EPS * self.space.target_squares[0], SPACE_FLOOR * small.squares[0]
+            )
             self._profile = ProjectedProfile(small, self.taken.fixed, self.data.freedom, least)
         return self._profile
 

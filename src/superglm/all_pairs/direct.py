@@ -257,7 +257,7 @@ class DirectProfile:
         self.direct, self.freedom = direct, freedom
         self.fixed, self._matrix = smoothing.at(lambdas), smoothing.matrix(lambdas)
         # C = Z'WZ - Z'WX A^-1 X'WZ. When the named terms span the pairs, only rounding is left.
-        whole, rounding = float(direct.values.sum()), len(direct.contrasts.codes) * _EPS
+        whole, rounding = float(direct.values.sum()), np.count_nonzero(direct.weights) * _EPS
         left = whole - float(np.sum(self.fixed.half(direct.named) ** 2))
         flat = left <= rounding * whole
         self.least = rounding * direct.square
