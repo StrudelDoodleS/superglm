@@ -13,7 +13,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._row_arrays import row_array
-from superglm.distributional.observation import ResponseBounds
+from superglm.distributional.observation import (
+    ResponseBounds,
+    bounds_left_open,
+    resolve_response_bounds,
+)
 from superglm.distributional.weights import (
     ResolvedLikelihoodWeights,
     UnsupportedLikelihoodContractError,
@@ -72,6 +76,34 @@ def bounded_observation(bounds: ResponseBounds | None) -> ObservationContract:
     if bounds is None:
         return COMPLETE_OBSERVATION
     return ObservationContract(kind="censored_truncated", schema_version=1, bounds=bounds)
+
+
+def observed_rows(
+    family: object,
+    response: NDArray,
+    arrays: tuple[NDArray, NDArray, NDArray] | None,
+    positions: NDArray,
+) -> ObservationContract:
+    """NEON: Return how the rows at ``positions`` were observed, or refuse bounds ``family`` cannot fit.
+
+    NEON: ``arrays`` are ``unvalidated_bound_arrays`` of all rows; ``response`` holds only the
+    rows at ``positions``. Bounds that leave every one of them complete are no bounds.
+    """
+    kept = (
+        None
+        if arrays is None
+        else (arrays[0][positions], arrays[1][positions], arrays[2][positions])
+    )
+    if bounds_left_open(kept):
+        return COMPLETE_OBSERVATION
+    if not getattr(getattr(family, "capabilities", None), "censored_response", False):
+        raise UnsupportedLikelihoodContractError(
+            f"{family_label(family)} does not fit truncated or censored rows. "
+            "Every built-in scalar family except BetaLSS, GammaMixtureLSS, PoissonLS, ZIP, ZINB, "
+            "ZIT and Hurdle supports these observations; use a compatible family or drop "
+            "truncation= and censored= to read every row as complete"
+        )
+    return bounded_observation(resolve_response_bounds(response, kept, positions))
 
 
 def plan_observation(plan: object) -> ObservationContract:

@@ -31,8 +31,8 @@ from superglm.distributional.family import (
     ObservationContract,
     ResponseBoundaryFamily,
     _likelihood_reuse_contract,
-    bounded_observation,
     family_label,
+    observed_rows,
     plan_observation,
     point_masses,
 )
@@ -52,7 +52,6 @@ from superglm.distributional.likelihood_identity import legacy_identifier_proble
 from superglm.distributional.observation import (
     BoundPair,
     CensoredRows,
-    resolve_response_bounds,
     unvalidated_bound_arrays,
 )
 from superglm.distributional.offsets import (
@@ -1393,22 +1392,7 @@ def _fit_once(
         if declared_offsets is not None
         else _take_unvalidated_offsets(original_offsets, positions)
     )
-    observation = bounded_observation(
-        resolve_response_bounds(
-            retained_y,
-            None if original_bounds is None else tuple(a[positions] for a in original_bounds),
-            positions,
-        )
-    )
-    if not observation.is_complete and not getattr(
-        getattr(family, "capabilities", None), "censored_response", False
-    ):
-        raise UnsupportedLikelihoodContractError(
-            f"{family_label(family)} does not fit truncated or censored rows. "
-            "Every built-in scalar family except BetaLSS, GammaMixtureLSS, PoissonLS, ZIP, ZINB, "
-            "ZIT and Hurdle supports these observations; use a compatible family or drop "
-            "truncation= and censored= to read every row as complete"
-        )
+    observation = observed_rows(family, retained_y, original_bounds, positions)
     # Inherited capability must not bypass a custom family's ordinary binder.
     # Bounded rows are always bound eagerly.
     preparation_contract = _likelihood_reuse_contract(family)
