@@ -33,6 +33,7 @@ from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
 from superglm.features.missing import grouped
+from superglm.model.input_validation import shared_rows
 
 if TYPE_CHECKING:
     from superglm.distributional.observation import BoundPair, CensoredRows
@@ -263,6 +264,7 @@ def compare(
     """
     if X is not None and y is not None and np.ndim(y) == 0:
         y = np.full(len(as_eager_frame(X)), y)
+    y, sample_weight = shared_rows((a, b), y, sample_weight)
     bounded = _reads_bounds(truncation, censored, X, y, sample_weight, (a, b))
     if truncation is None and censored is None:
         _warn_bounded(a, b, "compare", remedy=_PASS_BOUNDS)

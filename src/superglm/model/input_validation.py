@@ -239,6 +239,19 @@ def rows_of(model, y, sample_weight, *, name: str = "sample_weight") -> tuple[ND
     return contract_rows(y, sample_weight, family=family, weight_semantics=semantics, name=name)
 
 
+def shared_rows(models, y, sample_weight) -> tuple[Any, Any]:
+    """NEON: Return the outcomes and weights that ``models`` are compared on, the same for each.
+
+    A binomial ``SuperGLM`` among them decides how typed shares and trials are read (``rows_of``);
+    without one both come back as given.
+    """
+    for model in models:
+        if y is not None and isinstance(getattr(model, "_distribution", None), Binomial):
+            y, trials = rows_of(model, y, sample_weight)
+            sample_weight = None if sample_weight is None else trials
+    return y, sample_weight
+
+
 def _check_frequency_counts(weights: NDArray, weight_semantics: str) -> None:
     """Warn when a declared replication count is not a whole number.
 

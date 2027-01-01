@@ -19,6 +19,7 @@ from superglm import _family_rows
 from superglm.distributions import Binomial
 from superglm.editor import EditorSession
 from superglm.editor.metrics import compute_dataset_metrics
+from superglm.editor.rule_cost import rule_cost_job
 from superglm.evaluation._law import row_law
 from superglm.links import LogitLink
 from superglm.solvers.irls_state import working_eta
@@ -362,3 +363,31 @@ def test_a_level_of_shares_holds_both_outcomes_and_a_level_of_no_yes_does_not():
         model.fit(X, yes / trials, sample_weight=trials)
     assert "1 categorical level" in str(said[0].message)
     assert model.predict(X)[2] == pytest.approx(0.3, rel=1e-8)
+
+
+def test_both_sides_of_a_comparison_read_typed_shares_alike(fitted):
+    """NEON: A model equals its own stored predictions, and meets another family, on shares of three
+    decimals and trials from arithmetic. Read by the binomial side alone they were taken for two
+    different sets of rows, and every such comparison was refused."""
+    X, yes, trials, model = fitted
+    share, count = np.round(yes / trials, 3), trials * 0.1 * 10.0
+    other = sg.SuperGLM(family="gaussian", terms=["x"]).fit(X, yes / trials, sample_weight=trials)
+    own = sg.compare(model, model.predict(X), X, share, sample_weight=count, which="squared_error")
+    assert own.overall["mean_diff"] == 0.0
+    for which in ("squared_error", "crps"):
+        given = sg.compare(model, other, X, share, sample_weight=count, which=which)
+        exact = sg.compare(model, other, X, yes / trials, sample_weight=trials, which=which)
+        assert given.overall["mean_diff"] == exact.overall["mean_diff"]
+    chart = sg.crps_by_threshold(model, X, share, b=other, sample_weight=count)
+    exact = sg.crps_by_threshold(model, X, yes / trials, b=other, sample_weight=trials)
+    assert chart.totals["b"]["crps"] == exact.totals["b"]["crps"]
+
+
+def test_the_editor_knows_the_rows_of_a_fit_whose_trials_came_from_arithmetic():
+    """NEON: The fit read 3.0000000000000004 trials as 3. Compared with the number typed, the editor took
+    the model's own rows for others and asked for a refit."""
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 60)})
+    term = sg.s("x", k=5, constraint=sg.Constraint.fit.increasing)
+    model = sg.SuperGLM(family="binomial", terms=[term], selection_penalty=0.0)
+    model.fit(X, np.repeat([0.667, 0.333], 30), sample_weight=np.full(60, 0.1 * 3 * 10))
+    assert rule_cost_job(EditorSession.from_model(model), "x", 0)()["available"]

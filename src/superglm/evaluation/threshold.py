@@ -983,6 +983,7 @@ def crps_by_threshold(
     from superglm.evaluation._law import law_offsets, same_rows
     from superglm.evaluation.murphy import sup_t_critical
     from superglm.evaluation.paired import _labels, _warn_bounded
+    from superglm.model.input_validation import shared_rows
 
     _warn_bounded(a, b, "crps_by_threshold")
     if clusters is not None and b is None:
@@ -991,6 +992,7 @@ def crps_by_threshold(
             "difference without a second model; pass b= or leave clusters out"
         )
     models = [a] if b is None else [a, b]
+    y, sample_weight = shared_rows(models, y, sample_weight)
     laws = [
         row_law(model, X, y, sample_weight=sample_weight, **own)
         for model, own in zip(
