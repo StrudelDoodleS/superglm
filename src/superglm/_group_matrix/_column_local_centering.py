@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import Enum, auto
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -78,40 +77,31 @@ def recentred_products(
         yield group.columns, summed @ group.values
 
 
-class _Reader(Enum):
-    """How to multiply a group's admitted columns without projecting a rounded sum."""
+# Groups whose rmatvec multiplies the column values themselves.
+_DIRECT_GROUPS = (
+    CategoricalGroupMatrix,
+    DenseGroupMatrix,
+    DiscretizedSCOPGroupMatrix,
+    SparseGroupMatrix,
+)
 
-    DIRECT = auto()  # rmatvec already multiplies the column values
-    BY_BIN = auto()  # aggregate weights, then multiply the projected support
-    BY_ROW = auto()  # one projected spline row per observation
 
-
-def _admitted_readers(group_matrices, supports) -> list[_Reader] | None:
-    """Choose a product for every group without allocating any projections."""
-    direct = (
-        CategoricalGroupMatrix,
-        DenseGroupMatrix,
-        DiscretizedSCOPGroupMatrix,
-        SparseGroupMatrix,
-    )
+def _reads_column_values(group_matrices, supports) -> bool:
+    """Whether every group can be multiplied without projecting a rounded sum."""
     binned = (DiscretizedSSPGroupMatrix, DiscretizedSplineCategoricalGroupMatrix)
     # Beside a wide interaction it pays to project a narrow sparse spline
     # to avoid expanding the whole interaction in every row chunk.
     mixed = any(type(gm) is FactorSmoothGroupMatrix for gm in group_matrices)
-    readers = []
     for gm in group_matrices:
-        if isinstance(gm, direct):
-            readers.append(_Reader.DIRECT)
-        elif isinstance(gm, binned):
+        if isinstance(gm, _DIRECT_GROUPS):
+            continue
+        if isinstance(gm, binned):
             carried = supports is not None and gm in supports
             if not carried and not (gm.B_unique.dtype == gm.R_inv.dtype == np.float64):
-                return None
-            readers.append(_Reader.BY_BIN)
-        elif factor_rows_fit(gm) or (mixed and sparse_rows_fit(gm)):
-            readers.append(_Reader.BY_ROW)
-        else:
-            return None
-    return readers
+                return False
+        elif not (factor_rows_fit(gm) or (mixed and sparse_rows_fit(gm))):
+            return False
+    return True
 
 
 def _project(gm) -> NDArray | FactorRows:
@@ -133,7 +123,6 @@ class ColumnRepair:
     """
 
     group_matrices: Sequence[GroupMatrix]
-    readers: list[_Reader]
     kept: NDArray
     recentred: tuple[RecentredColumns, ...]
     _retained: dict[GroupMatrix, NDArray | FactorRows] = field(default_factory=dict, init=False)
@@ -150,15 +139,15 @@ class ColumnRepair:
             self._retained[gm] = support
         return support
 
-    def _product(self, gm, reader: _Reader, weighted: NDArray, borrowed: Mapping) -> NDArray:
+    def _product(self, gm, weighted: NDArray, borrowed: Mapping) -> NDArray:
         """Multiply a chunk of weighted rows by one group in its solver coordinates."""
-        if reader is _Reader.DIRECT:
+        if isinstance(gm, _DIRECT_GROUPS):
             return np.stack([gm.rmatvec(row) for row in weighted])
 
         support = self._projection(gm, borrowed)
         if isinstance(support, FactorRows):
             return np.stack([support.rmatvec(row) for row in weighted])
-        if reader is _Reader.BY_ROW:
+        if type(gm) is SparseSSPGroupMatrix:
             return weighted @ support
 
         level = isinstance(gm, DiscretizedSplineCategoricalGroupMatrix)
@@ -176,10 +165,7 @@ class ColumnRepair:
     def products(self, weighted: NDArray, borrowed: Mapping) -> NDArray:
         """Return weighted @ X for the subsequent selection of admitted columns."""
         return np.concatenate(
-            [
-                self._product(gm, reader, weighted, borrowed)
-                for gm, reader in zip(self.group_matrices, self.readers, strict=True)
-            ],
+            [self._product(gm, weighted, borrowed) for gm in self.group_matrices],
             axis=1,
         )
 
@@ -270,7 +256,7 @@ def column_local_centering(
 
     - against an admitted column ``k``: ``W c_j`` against ``k``'s values ``x_k``
       themselves (an SSP support projected before any product,
-      ``_admitted_readers``), less ``k``'s raw mean times ``e_j = sum W c_j``;
+      ``ColumnRepair._product``), less ``k``'s raw mean times ``e_j = sum W c_j``;
     - against a failing column of its own group: ``sum_b mass_b c_j c_k`` over
       support rows; of another group: ``W c_j`` summed by that group's codes
       against its centred support.
@@ -332,13 +318,12 @@ def column_local_centering(
         or not np.all(np.isfinite(rhs[kept]))
     ):
         return None
-    selected = _recentre_columns(dm, admitted, W, weighted_z, sum_w, rejected.supports)
-    if selected is None:
+    centred = _recentre_columns(dm, admitted, W, weighted_z, sum_w, rejected.supports)
+    if centred is None:
         return None
-    centred, readers = selected
     recentred = tuple(RecentredColumns(cols, data.values, data.codes) for cols, data in centred)
     masses = [data.mass for _, data in centred]
-    repair = ColumnRepair(dm.group_matrices, readers, kept, recentred)
+    repair = ColumnRepair(dm.group_matrices, kept, recentred)
     recentred_gram_rows(repair, W, gram, mean_x, masses=masses, supports=rejected.supports)
     for columns, data in centred:
         anchor, shift = data.centre
@@ -351,21 +336,20 @@ def column_local_centering(
 
 def _recentre_columns(
     dm, admitted: NDArray, W: NDArray, weighted_z: NDArray, sum_w: float, supports
-) -> tuple[list[tuple[NDArray, _AnchoredColumns]], list[_Reader]] | None:
+) -> list[tuple[NDArray, _AnchoredColumns]] | None:
     """Preflight the whole repair before centring the rejected columns in each group."""
     widths = [gm.shape[1] for gm in dm.group_matrices]
     starts = np.concatenate([np.zeros(1, dtype=np.intp), np.cumsum(widths, dtype=np.intp)])
     failing = np.flatnonzero(~admitted)
     owners = np.searchsorted(starts, failing, side="right") - 1
     by_group = {int(g): failing[owners == g] for g in np.unique(owners)}
-    readers = _admitted_readers(dm.group_matrices, supports)
-    if readers is None:
+    if not _reads_column_values(dm.group_matrices, supports):
         return None
     held = 0
     for g, columns in by_group.items():
         rows = _compact_support_rows(dm.group_matrices[g])
         if rows is None:
-            if readers[g] is not _Reader.BY_ROW:
+            if isinstance(dm.group_matrices[g], _DIRECT_GROUPS):
                 return None
             rows = dm.n
         held += 8 * rows * len(columns)
@@ -379,7 +363,7 @@ def _recentre_columns(
         if anchored is None:
             return None
         centred.append((columns, anchored))
-    return centred, readers
+    return centred
 
 
 def recentred_gram_rows(
@@ -446,13 +430,12 @@ def recentred_about(
     rounded ``mu~_j`` instead would carry ``u |mu~_j|`` into every row.  ``None``
     where the repair declines.
     """
-    repair = _recentre_columns(dm, admitted, W, np.zeros_like(W), sum_w, None)
-    if repair is None:
+    centred = _recentre_columns(dm, admitted, W, np.zeros_like(W), sum_w, None)
+    if centred is None:
         return None
-    centred, readers = repair
     recentred = []
     for columns, data in centred:
         anchor, shift = data.centre
         values = data.values + ((anchor - centre[columns]) + shift)
         recentred.append(RecentredColumns(columns, values, data.codes))
-    return ColumnRepair(dm.group_matrices, readers, np.flatnonzero(admitted), tuple(recentred))
+    return ColumnRepair(dm.group_matrices, np.flatnonzero(admitted), tuple(recentred))
