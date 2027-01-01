@@ -229,9 +229,11 @@ def shared_noise_of(
     average = centre if its.average is None else its.average
     middle = np.append(1.0, average)
     carried = _carried(fit, its, share, middle)
-    # Without an intercept a curve's average and its shape move together: a predicted mean has the
-    # clusters of its own row.
-    slopes = _slopes(fit, its, carried, average) if its.constant else ()
+    if its.constant:
+        slopes = _slopes(fit, its, carried, average)
+    else:  # No column is centred: a predicted mean weighs all the coefficients that it reads.
+        width = len(carried) - 1
+        slopes = (Slope(slice(1, 1 + width), np.zeros((1, width)), freedom_of(carried[1:])),)
     own = range(its.slopes.start, its.slopes.stop)
     mine = {curve.name: j for j, curve in enumerate(fit.curves) if curve.at.start in own}
     owned: dict[str, tuple[str, ...]] = {}

@@ -118,8 +118,9 @@ NOT_RETAINED = (
 )
 _LABELS_LOST = (
     "NEON: this model was fitted with cluster={!r}, and a model restored from a file does not carry "
-    "the rows that hold its labels. Pass cluster= one label for each row of the fit."
+    "the rows that hold its labels. Pass cluster= one label for each row of the fit{}."
 )
+_ONE_A_RUN = ", the same one for every {} labels in a row, which horizon={} takes together"
 EDITED = (
     "Model was edited by hand or rescored on other rows, so its scores are not those of a fit; "
     "refit before calling curve_check()."
@@ -1391,6 +1392,7 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 def _lss_book(model: Any, cluster: Any) -> _Book:
     from superglm.distributional.smoothing.initialization import has_second_start
     from superglm.model.cluster_ops import read_clusters
+    from superglm.reml.cluster_noise import Clusters
 
     fitted = model._require_fitted()
     state = fitted.fit_state
@@ -1416,7 +1418,10 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
         clusters = retained_clusters(cluster, weights)
     elif model._cluster is not None:
         if model._training_frame is None:
-            raise RuntimeError(_LABELS_LOST.format(model._cluster))
+            horizon = model._horizon or 1
+            run = Clusters(np.empty(0, np.intp), state.shared_noise.labels, horizon).run
+            each = _ONE_A_RUN.format(run, horizon) if run > 1 else ""
+            raise RuntimeError(_LABELS_LOST.format(model._cluster, each))
         # As ``_glm_book`` reads them.
         frame = model._training_frame, weights.values
         own = read_clusters(*frame, model._cluster, model._horizon)

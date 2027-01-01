@@ -1474,8 +1474,9 @@ def _prepare_term_effect(
     if shared is not None:
         if isinstance(spec, Piecewise):
             each = _knot_freedom(shared, read, design)
-        else:
-            each = _point_freedom(shared, read, design, levels is not None)
+        else:  # A level's own count is taken where it is reported, its slopes' averages included.
+            own = read if levels is None else columns
+            each = _point_freedom(shared, own, design, levels is not None)
         critical = critical_value(resolved_alpha, each)
         if at_blank is not None:
             blank_freedom = shared.freedom(at_blank[1].read)
@@ -1962,13 +1963,11 @@ def _scanned_without_record(fitted: Any, parameter: str, spec: Any) -> bool:
 
 
 def _tested_columns(prepared: _PreparedTermTest) -> NDArray[np.intp]:
-    """NEON: Return the layout's coefficients that a term's test reads, those of its ``identified``
-    levels where some are not tested."""
-    own, read = prepared.identified, prepared.contrasts
-    if read is not None:
-        return np.flatnonzero(np.any((read if own is None else read[:, own]) != 0.0, axis=1))
+    """NEON: Return the coefficients of the term that its test reads: of its ``identified`` levels
+    where some are not tested. A level beside slopes of its own has its clusters counted where it is
+    reported, at their averages, so the slopes are not asked."""
     columns = np.arange(prepared.term_slice.start, prepared.term_slice.stop)
-    return columns if own is None else columns[own]
+    return columns if prepared.identified is None else columns[prepared.identified]
 
 
 def _term_test_from_covariance(
@@ -2604,7 +2603,7 @@ def summary_rows(
             )
             freedom = math.inf
             if single and prepared.shared is not None:
-                columns = _tested_columns(prepared) if at_blank is None else at_blank.columns
+                columns = _tested_columns(prepared) if at_blank is None else at_blank.read
                 freedom = prepared.shared.freedom(columns)
             rows.append(SummaryRow(cells, notes, fit, why, prepared, freedom))
         for row in rows[

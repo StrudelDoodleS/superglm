@@ -119,7 +119,8 @@ class Shares:
                 kept * total**2 / (self.alike * fourth),
             )
         found = np.max(counts if self.whole else counts[2:], axis=0)
-        return np.where(exact > 0.0, found, np.inf)
+        # Where every bin's shares cancel, nothing says how many clusters there are.
+        return np.where(exact > 0.0, np.where(np.isnan(found), 0.0, found), np.inf)
 
 
 @dataclass(frozen=True)

@@ -451,26 +451,13 @@ def nearest_semidefinite_curvature(curvature_packed: NDArray) -> NDArray[np.floa
     return projected
 
 
-def _semidefinite_rows(
-    curvature: NDArray[np.float64], size: NDArray[np.float64] | None = None
-) -> NDArray[np.float64]:
-    """NEON: ``nearest_semidefinite_curvature`` with every parameter measured in its ``size``, asked
-    only of the rows that a Cholesky factor does not show to be positive: a factor is a tenth of the
-    work of a row's eigenvalues."""
-    found, at = np.array(curvature), np.flatnonzero(~row_cholesky(curvature)[2])
-    unit = np.ones((len(at), found.shape[1]))
-    if size is not None:
-        left, right = np.array(packed_pairs(size.shape[1])).T
-        unit = size[at][:, left] * size[at][:, right]
-    found[at] = nearest_semidefinite_curvature(found[at] / unit) * unit
-    return found
-
-
 def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return each row's nearest non-negative matrix, moved so that the rows add up as before.
+    """NEON: Return each row's nearest non-negative matrix, moved so that the rows add up as before:
+    the repair alone would add information that no row has.
 
     Nearest where their sum is the identity, so that no linear change of the predictors decides
-    anything: another unit of the response mixes a Tweedie's dispersion and power.
+    anything: another unit of the response mixes a Tweedie's dispersion and power. Only rows that a
+    Cholesky factor, a tenth of the work of eigenvalues, does not show to be positive are asked.
     """
     width = int((np.sqrt(8 * curvature.shape[1] + 1) - 1) // 2)
     (left, right), total = np.array(packed_pairs(width)).T, np.zeros((width, width))
@@ -478,7 +465,9 @@ def _with_the_same_total(curvature: NDArray[np.float64]) -> NDArray[np.float64]:
     size = np.sqrt(np.diag(total), out=np.ones(len(total)), where=np.diag(total) > 0.0)
     values, axes = np.linalg.eigh(total / np.outer(size, size))
     values = np.sqrt(np.maximum(values, LEAST_PIVOT))
-    found = _semidefinite_rows(congruent(curvature, (axes / values).T / size))
+    found = np.array(congruent(curvature, (axes / values).T / size))
+    at = np.flatnonzero(~row_cholesky(found)[2])
+    found[at] = nearest_semidefinite_curvature(found[at])
     total[left, right] = total[right, left] = np.sum(found, axis=0)
     more, turn = np.linalg.eigh(total)
     back = (size[:, None] * axes * values) @ (turn / np.sqrt(more)) @ turn.T
@@ -518,12 +507,9 @@ def cluster_curvature(
     with the observed one, in ``evaluation``: the average information of Gilmour, Thompson and
     Cullis (*Biometrics* 51, 1995). Leaving a cluster out of a constant log spread changes it by
     ``-log(1 - x) / 2``; a step with expected curvature gives ``x / 2``, with observed
-    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. A row that
-    comes out negative takes its nearest non-negative matrix, every parameter measured in its own
-    expected curvature so that units decide nothing. Beside a shape or a tail the mean is no use: the
-    rows tell those barely apart from the spread, most rows come out negative, and making them
-    non-negative adds information that no row has. ``TweedieLSS`` takes the nearest matrix to its
-    observed rows, each parameter scaled to keep its total. Raises as ``require_cluster_curvature``.
+    ``(x + x^2) / 2 + ...``, with their mean ``(x + x^2 / 2) / 2 + ...``, right to second order. The mean
+    and the observed curvature of a ``TweedieLSS``, which has no expected one, may be negative on a
+    row (``_with_the_same_total``). Raises as ``require_cluster_curvature``.
     """
     from superglm.distributional.layout import is_spread, labelled
 
@@ -535,7 +521,4 @@ def cluster_curvature(
     expected = transform_natural_information(natural, eta, links)
     if labelled(family) or not all(is_spread(each) for each in family.parameters[1:]):
         return expected
-    left, right = np.array(packed_pairs(len(links))).T
-    size = np.sqrt(expected[:, left == right])
-    mixed = 0.5 * (expected + evaluation.curvature_packed)
-    return _semidefinite_rows(mixed, np.where(size > 0.0, size, 1.0))
+    return _with_the_same_total(0.5 * (expected + evaluation.curvature_packed))

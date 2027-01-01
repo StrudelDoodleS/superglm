@@ -37,7 +37,7 @@ from superglm.distributional.predictor import CompiledPredictor, Predictor
 from superglm.distributional.results.iteration import DistributionalEFSConfig
 from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig, DenseSolverResult
-from superglm.distributional.shared_noise import JointNoise
+from superglm.distributional.shared_noise import JointNoise, OwnNoise
 from superglm.distributional.smoothing.held import left_by
 from superglm.distributional.smoothing.initialization import _estimated
 from superglm.distributional.smoothing.loop import fit_distributional_efs
@@ -446,8 +446,15 @@ def publish_shared_noise(
     design, steps = _stacked(whole.mode), searched.steps
     tests, errors = whole.covariances
     turn = _to_public(layout, design)
+    parameters = tuple(
+        shared_noise_of(whole, its, column, horizon, steps) for its in rows.predictors(design)
+    )
+    places = tuple(
+        (state.coefficient_slice, state.intercept_index is not None) for state in layout.predictors
+    )
+    silent = np.concatenate([OwnNoise(*its).silent for its in zip(parameters, *zip(*places))])
     tests, errors, scatter = (
-        _turned(each[1:, 1:], turn) for each in (tests, errors, whole.left_out.covariance)
+        _turned(each[1:, 1:], turn, silent) for each in (tests, errors, whole.left_out.covariance)
     )
     return JointNoise(
         column=column,
@@ -456,13 +463,8 @@ def publish_shared_noise(
         errors=errors,
         tests=tests,
         scatter=scatter,
-        parameters=tuple(
-            shared_noise_of(whole, its, column, horizon, steps) for its in rows.predictors(design)
-        ),
-        places=tuple(
-            (state.coefficient_slice, state.intercept_index is not None)
-            for state in layout.predictors
-        ),
+        parameters=parameters,
+        places=places,
         steps=steps,
         settled=settled,
     )
@@ -479,16 +481,20 @@ def _to_public(layout: StackedLayout, design: StackedRows) -> NDArray[np.float64
     return turn
 
 
-def _turned(covariance: NDArray[np.float64], turn: NDArray[np.float64]) -> NDArray[np.float64]:
-    """NEON: Return ``turn @ covariance @ turn.T``.
+def _turned(
+    covariance: NDArray[np.float64], turn: NDArray[np.float64], silent: NDArray[np.bool_]
+) -> NDArray[np.float64]:
+    """NEON: Return ``turn @ covariance @ turn.T``, a variance that is none made exactly zero.
 
-    A variance no larger than the rounding of what it adds up is none: a coefficient that one
-    cluster settles, such as an intercept at a base level seen in that cluster only.
+    A coefficient that one cluster settles (``silent``) may have none, as an intercept at a base
+    level seen in that cluster only. Rounding leaves a trace of it, as often below zero as above,
+    and no draw takes a negative variance.
     """
     found = turn @ covariance @ turn.T
-    size = np.abs(turn) @ np.sqrt(np.maximum(np.diag(covariance), 0.0))
-    none = np.diag(found) <= len(turn) * np.finfo(np.float64).eps * size**2
-    found[none], found[:, none] = 0.0, 0.0
     found = 0.5 * (found + found.T)
+    size = np.abs(turn) @ np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    trace = len(turn) * np.finfo(np.float64).eps * size**2
+    none = (silent & (np.diag(found) <= trace)) | (np.diag(found) < 0.0)
+    found[none], found[:, none] = 0.0, 0.0
     found.setflags(write=False)
     return found

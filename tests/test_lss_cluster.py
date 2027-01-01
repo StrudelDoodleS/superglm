@@ -596,6 +596,41 @@ def test_a_level_beside_its_own_slopes_is_tested_on_the_labels_of_the_others():
     assert test.p_value == pytest.approx(rest.term_test("location", "kind").p_value, rel=0.2)
 
 
+def test_the_origin_of_a_slope_beside_each_level_decides_no_test():
+    """NEON: Levels are reported at the slopes' averages, and their labels counted there. One level's
+    slope rests on a single label: with the column counted from elsewhere, the level took that one."""
+    rng, label = np.random.default_rng(42), np.repeat(np.arange(30), 30)
+    kind = np.tile(np.repeat(["a", "b", "c"], 10), 30)
+    x = np.where((kind == "b") & (label > 0), 0.0, np.tile([1.0, -1.0], 450))
+    y = 0.5 * (kind == "b") + 0.2 * x + rng.normal(size=len(x))
+    slopes = sg.interaction(sg.NumericCategorical("x", "kind"))
+    terms, seen = [sg.cat("kind", base="a"), sg.term("x", sg.Numeric()), slopes], []
+    for origin in (0.0, 5.0):
+        frame = pd.DataFrame({"label": label, "kind": kind, "x": x + origin})
+        model = _fit(frame, y, location=terms, scale=[], method="fit")
+        its = model.term_inference("location", "kind")
+        lines = {each.name: each for each in model.summary()._report.parameters[0].lines[:5]}
+        seen.append((its.upper, model.term_test("location", "kind").p_value, lines["b"].figures))
+    np.testing.assert_allclose(seen[1][0], seen[0][0], rtol=1e-6)
+    assert seen[1][1] == pytest.approx(seen[0][1], rel=1e-6) and seen[1][2] == seen[0][2]
+    assert seen[0][1] < 1e-4 and len(seen[0][2]) == 6
+
+
+def test_a_mean_far_surer_than_its_neighbour_keeps_its_error():
+    """NEON: Its variance is the difference of two that are 1e15 times larger, and was taken for what
+    rounding leaves of none."""
+    label, other = np.repeat(np.arange(30), 20), np.arange(600) % 2
+    rng = np.random.default_rng(42)
+    y = np.where(other == 0, 10 + rng.normal(size=600), 6e7 * rng.normal(size=600))
+    frame = pd.DataFrame({"label": label, "other": other})
+    law = sg.GaussianLS(scale_floor=0)
+    model = sg.SuperLSS(law, location=["other"], scale=[], cluster="label").fit(frame, y)
+    sure = np.array([y[(other == 0) & (label != out)].mean() for out in range(30)])
+    wanted = np.sqrt(29 / 30 * np.sum((sure - y[other == 0].mean()) ** 2))
+    found = model.predict_link(frame.iloc[:1], se_fit=True)[1]["location"].iloc[0]
+    assert found == pytest.approx(wanted, rel=0.5)  # Its digits went with the difference.
+
+
 def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():
     frame, y, on = _seen_on(4)
     model = _fit(frame, y, location=[sg.s("day", k=6), sg.cat("kind")], scale=[sg.cat("kind")])
@@ -672,6 +707,24 @@ def test_a_parameter_through_the_origin_reaches_as_far_at_every_size():
     equal = (4 * 0.01 + 4) ** 2 / (4 * 0.01**2 + 4)  # The labels' information on the slope.
     reach = (its["mean_upper"] - its["mean"]) / error
     np.testing.assert_allclose(reach, stats.t.ppf(0.975, equal - 1), rtol=1e-6)
+
+
+def test_a_slope_through_the_origin_does_not_ask_which_way_its_rows_point():
+    """NEON: Turning the sign of ``x`` and ``y`` on some rows changes no fit. A mean's labels were
+    counted by how far it moves with all their responses, which cancels where ``x`` takes both signs."""
+    label, rng = np.repeat(np.arange(6), 12), np.random.default_rng(42)
+    y, law = 3 + rng.normal(size=6)[label], sg.GaussianLS(scale_floor=0)
+    reach = []
+    for turned in (0, 5, 6):
+        x = np.where((label < turned) & (np.arange(len(label)) % 2 == 0), -1.0, 1.0)
+        frame = pd.DataFrame({"label": label, "x": x})
+        model = sg.SuperLSS(law, law.location("x", intercept=False), scale=[], cluster="label")
+        its = model.fit(frame, x * y).mean_interval(pd.DataFrame({"x": [1.0]}))
+        error = model.predict_link(pd.DataFrame({"x": [1.0]}), se_fit=True)[1]["location"]
+        reach.append(float((its["mean_upper"] - its["mean"])[0] / error[0]))
+        own = stats.t.ppf(0.975, _noise(model).freedom([0]))
+        assert reach[-1] == pytest.approx(own, rel=1e-6)
+    np.testing.assert_allclose(reach, reach[0], rtol=1e-6)
 
 
 @pytest.mark.parametrize("term", ["re", "cat and slope"])

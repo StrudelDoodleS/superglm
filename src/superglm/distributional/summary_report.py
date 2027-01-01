@@ -319,7 +319,7 @@ class _Reader:
             case Categorical():
                 levels = spec._levels[: -1 if reads_average(spec) else None]
                 place = dict(zip(spec._non_base, at, strict=True))
-                rows = self._units([place.get(level, -1) for level in levels])
+                rows = own = self._units([place.get(level, -1) for level in levels])
                 for average, block in average_slopes(
                     self.fitted, self.predictor.name, group.feature_name
                 ):
@@ -329,7 +329,8 @@ class _Reader:
                         [[level == own for own in spec._non_base] for level in levels]
                     )
                     rows = rows.plus(slopes, added)
-                return _count(len(levels), "level"), self._values(row, levels, rows, _known(spec))
+                values = self._values(row, levels, rows, _known(spec), counted=own)
+                return _count(len(levels), "level"), values
             case OrderedCategorical():
                 # A blank-row level on an ordered factor is appended last and reported on its own row.
                 levels = spec._ordered_levels[: -1 if takes_blanks(spec) else None]
@@ -485,10 +486,13 @@ class _Reader:
         *,
         printed: int = 6,
         moved: NDArray | float = 0.0,
+        counted: DesignRows | None = None,
     ) -> list[Line]:
         """Build value lines for ``rows``, using ``known`` to override error labels at given indices.
 
-        ``moved`` adds any link-scale hand edit carried beside the coefficients.
+        ``moved`` adds any link-scale hand edit carried beside the coefficients. NEON: ``counted`` is
+        what the degrees of freedom are read at where that is not ``rows``: a level's own column
+        beside its slopes, as its clusters are counted at their averages.
         """
         errors = self._errors(rows)
         separated = rows.only(self.separated).nonzero()
@@ -497,7 +501,7 @@ class _Reader:
         freedom = np.full(len(fits), np.inf)
         if self.shared is not None:
             own = np.arange(self.own.start, self.own.stop)
-            freedom = _point_freedom(self.shared, own, rows, True)
+            freedom = _point_freedom(self.shared, own, rows if counted is None else counted, True)
         found = []
         for i, (name, value, se) in enumerate(zip(names, values, errors, strict=True)):
             why = _WITHHELD if row.why == "withheld" else _SEPARATED if separated[i] else ""

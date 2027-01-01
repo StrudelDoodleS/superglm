@@ -240,25 +240,29 @@ def test_a_family_with_a_size_or_a_tail_keeps_expected_curvature(name):
 
 
 @pytest.mark.parametrize(
-    ("name", "theta"),
+    ("name", "theta", "link"),
     [
-        ("GaussianLS", [0.0, 1.0]),
-        ("GammaLS", [3.0, 0.5]),
-        ("LogNormalLS", [3.0, 0.8]),
-        ("BetaLSS", [0.03, 8.0]),
-        ("LomaxLSS", [2.0, 5.0]),
-        ("TwoPieceNormalLSS", [0.0, 1.0, 0.3]),
-        ("SHASHLSS", [0.0, 1.0, 0.2, 0.9]),
-        ("BoxCoxTLSS", [3.0, 0.3, 0.3, 8.0]),
+        ("GaussianLS", [0.0, 1.0], None),
+        ("GaussianLS", [0.0, 0.0102], None),  # The spread's link is the log of what is over 0.01.
+        ("GaussianLS", [0.05, 1.0], "log"),
+        ("GammaLS", [1.0, 3.0], sg.PowerLink(-2.0)),
+        ("LogNormalLS", [3.0, 2.0], None),
+        ("BetaLSS", [0.03, 8.0], sg.CauchitLink()),
+        ("LomaxLSS", [2.0, 5.0], None),
+        ("TwoPieceNormalLSS", [0.0, 1.0, 0.3], None),
+        ("SHASHLSS", [0.0, 1.0, 0.2, 0.9], None),
+        ("BoxCoxTLSS", [3.0, 0.3, 0.3, 8.0], None),
     ],
 )
-def test_rows_add_up_to_the_information_their_family_has(name, theta):
-    """NEON: The spread's block averaged with the observed curvature and a tail's or a skew's not,
-    most rows of the last four came out negative, and their nearest matrices held up to six times
-    the information along directions those families barely tell apart: errors 40 times too small."""
+def test_rows_add_up_to_the_information_their_family_has(name, theta, link):
+    """NEON: A link's own bend, or a tail beside a spread, makes the mean of observed and expected
+    curvature negative on many rows. Taking their nearest matrices one by one added information
+    that no row has, up to a hundredfold, and errors came out as much as 40 times too small."""
     law, ranks = getattr(sg, name)(), (np.arange(2000) + 0.5) / 2000
     y = law.quantile(ranks, np.tile(theta, (len(ranks), 1)))
-    model = sg.SuperLSS(law, **{each.name: [] for each in law.parameters})
+    first, *others = (each.name for each in law.parameters)
+    lead = getattr(law, first)(link=link)
+    model = sg.SuperLSS(law, lead, **{each: [] for each in others})
     fit = StackedFit(model.fit(pd.DataFrame({"x": ranks}), y))
     a, b = np.array(packed_pairs(len(theta))).T
     found, wanted = np.empty((2, len(theta), len(theta)))

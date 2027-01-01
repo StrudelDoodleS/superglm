@@ -101,6 +101,31 @@ def test_blank_rows_of_one_label_are_not_blamed_on_other_terms():
     assert "rests on a single cluster" in said and "already determine" not in said
 
 
+@pytest.mark.parametrize("kind", ["levels", "line"])
+def test_the_printed_blank_level_has_the_tables_test_and_interval(kind):
+    """NEON: The printed line took the one degree of freedom of a neighbour that a single label
+    settles, the table and ``term_inference()`` the blank level's own."""
+    rng, label = np.random.default_rng(1), np.repeat(np.arange(LABELS), 12)
+    blank, far = np.arange(len(label)) % 5 == 0, (label == 0) & (np.arange(len(label)) % 3 == 1)
+    if kind == "levels":
+        value = np.where(far, 99.0, rng.integers(1, 6, len(label)))
+        basis = sg.Spline(n_knots=3)
+        order = {"order": [1.0, 2.0, 3.0, 4.0, 5.0], "specials": [99.0], "basis": basis}
+        term = sg.OrderedCategorical(**order, missing="level")
+    else:
+        value = np.where(far, 1.0, 0.7) * rng.random(len(label))
+        term = sg.Piecewise(breaks=[0.3, 0.7], missing="level")
+    frame = pd.DataFrame({"label": label, "value": np.where(blank, np.nan, value)})
+    y = blank + 0.5 * rng.standard_normal(LABELS)[label] + rng.standard_normal(len(label))
+    model = _fit(frame, y, location=[sg.term("value", term)], scale=[])
+    table, its = model.summary(), model.term_inference("location", "value").missing
+    (row,) = np.flatnonzero(table["term"] == "value[(missing)]")
+    line = {each.name: each for each in table._report.parameters[0].lines}["(missing)"]
+    assert line.figures[4:] == (f"{its.ci_lower:.3f}", f"{its.ci_upper:.3f}")
+    p = table["p_value"].iloc[row]
+    assert line.figures[3] == ("<0.001" if p < 0.001 else f"{p:.3f}")
+
+
 def test_a_broken_lines_points_take_the_labels_behind_their_own_knots():
     """NEON: Three labels reach past the last knot but one, and the whole line had their two degrees
     of freedom. ``SuperGLM`` reports the knots, on the same fit."""
@@ -142,8 +167,11 @@ def test_curve_check_reads_the_clusters_of_the_fit_as_superglm_does(horizon):
     columns = ["saves", "saves_se"]
     np.testing.assert_allclose(found[columns], wanted[columns], rtol=1e-3)
     assert np.isfinite(found["saves"][0]) and found["note"][0] == wanted["note"][0]
-    with pytest.raises(RuntimeError, match="Pass cluster="):
-        pickle.loads(pickle.dumps(model)).curve_check()
+    restored, runs = pickle.loads(pickle.dumps(model)), 1 if horizon is None else 2 * horizon
+    with pytest.raises(RuntimeError, match="Pass cluster=") as said:
+        restored.curve_check()
+    assert (f"every {runs} labels" in str(said.value)) == (horizon is not None)
+    np.testing.assert_allclose(restored.curve_check(cluster=label // runs)[columns], found[columns])
 
 
 def test_a_wider_interval_leaves_the_mean_and_the_draws_as_they_are():
