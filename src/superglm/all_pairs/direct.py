@@ -1,8 +1,8 @@
 """The exact route: the pairs' own Gram matrix, formed once and diagonalised once.
 
-``pair_gram`` counts the rows into ``Z'WZ``, ``Z'WX`` and ``Z'Wy``. ``DirectPairs`` holds the
-eigenvectors of ``Z'WZ``; every smoothing and shrinkage after that costs one factorisation of the
-named terms' size, because the pairs are then eliminated first. Nothing is random.
+``DirectPairs`` counts the rows into ``Z'WZ``, ``Z'WX`` and ``Z'Wy`` and holds the eigenvectors of
+``Z'WZ``; every smoothing and shrinkage after that costs one factorisation of the named terms'
+size, because the pairs are then eliminated first. Nothing is random. ``solve_direct`` is the route.
 ``direct_is_cheaper`` compares the work with the iterative route's.
 
 Method: a centred indicator of ``k`` levels lies in the ``k - 1`` directions orthogonal to the
@@ -46,19 +46,14 @@ _START = 0.08  # the iterative route's work that does not grow with the rows
 _MOST_COORDINATES = 4000
 
 
-def coordinates(columns) -> int:
-    """The pairs' coordinates on the exact route, the size of its matrices."""
-    contrasts = np.asarray(columns.levels) - 1
-    return int(np.sum(np.outer(contrasts, contrasts)[np.asarray(columns.scale) > 0.0]))
-
-
 def direct_is_cheaper(kernel, named: int, counted: NDArray) -> bool:
     """Whether the exact route is predicted to take less time beside ``named`` coefficients.
 
     NEON: only the rows that ``counted`` flags go into it: rows of no weight must not change the route,
     as the routes' answers differ by the random probes.
     """
-    size = coordinates(kernel.columns)
+    contrasts = np.asarray(kernel.columns.levels) - 1
+    size = int(np.sum(np.outer(contrasts, contrasts)[np.asarray(kernel.columns.scale) > 0.0]))
     if size > _MOST_COORDINATES:
         return False
     rows, (entries, visited) = int(np.count_nonzero(counted)), kernel.work(counted)

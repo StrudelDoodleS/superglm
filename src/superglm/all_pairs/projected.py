@@ -31,27 +31,28 @@ class Stored:
     ``right`` is ``(M B)' P`` times the targets.
     """
 
+    fixed: SmoothingPoint
+
     def __init__(self, data: Data, space: SmallSpace):
         self.data, self.space = data, space
-        self.fixed: SmoothingPoint | None = None
         self._whiten = np.zeros((0, 0))
+        self.forget()
 
-    def _eliminate(self, fixed: SmoothingPoint) -> None:
-        """Start again at other smoothing values, or after the space was compressed."""
-        half = fixed.half(self.space.named_targets)
-        self.fixed, self.plain = fixed, fixed.back(half)
-        self.squares = np.maximum(self.space.target_squares - np.sum(half**2, axis=0), 0.0)
-        self._solved, self._taken = np.zeros((len(half), 0)), np.zeros((0, 0))
+    def forget(self) -> None:
+        """Begin again at the next profile, as it must when the space was compressed."""
         self._profile: ProjectedProfile | None = None
 
     def profile(self, lambdas: NDArray) -> ProjectedProfile:
         space = self.space
-        if self.fixed is None or not np.array_equal(lambdas, self.fixed.lambdas):
-            self._eliminate(self.data.smoothing.at(lambdas))
-        held = len(self._taken)
-        if held == space.size and self._profile is not None:
+        if self._profile is None or not np.array_equal(lambdas, self.fixed.lambdas):
+            self.fixed = self.data.smoothing.at(lambdas)
+            half = self.fixed.half(space.named_targets)
+            self.plain = self.fixed.back(half)
+            self.squares = np.maximum(space.target_squares - np.sum(half**2, axis=0), 0.0)
+            self._solved, self._taken = np.zeros((len(half), 0)), np.zeros((0, 0))
+        elif len(self._taken) == space.size:
             return self._profile
-        fresh = self.fixed.solve(space.cross[:, held:])
+        fresh = self.fixed.solve(space.cross[:, len(self._taken) :])
         self._solved = np.hstack([self._solved, fresh])
         self._taken = bordered(self._taken, space.cross.T @ fresh)
         self.outer = space.outer - self._taken
@@ -59,17 +60,12 @@ class Stored:
         if len(self._whiten) != space.size:
             self._whiten = space.whiten()
         self._profile = ProjectedProfile(self, self._whiten, self._solved)
+        self._directions = self._profile.directions
         return self._profile
-
-    def compress(self, keep: NDArray) -> float:
-        """Compress the space to the directions ``keep`` of the last profile; returns their scale."""
-        scale = self.space.compress(self._profile.directions @ keep)
-        self._eliminate(self.fixed)
-        return scale
 
     def distance(self, one: Point, two: Point) -> float:
         """The weighted sum of squares between two fits of the last profile."""
-        pairs = self._profile.directions @ (one.pairs - two.pairs)
+        pairs = self._directions @ (one.pairs - two.pairs)
         return self.space.spread(one.named - two.named, pairs)
 
 

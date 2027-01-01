@@ -79,8 +79,11 @@ class RowSums:
     def __init__(self, rows, first: int, keys: RowKeys, levels: LevelTable, threads: Threads):
         self._keys, self._levels = keys, levels
         self._blocks, self._key_sums = _on_lines(rows, first), np.empty((keys.keys[-1], BLOCK))
-        sum_keys = partial(pair_tables.sum_rows, self._blocks, keys)
-        threads.each(lambda ends: sum_keys(*ends, self._key_sums), pairwise(keys.keys))
+
+        def sum_bundle(ends):
+            pair_tables.sum_rows(self._blocks, keys, ends[0], ends[1], self._key_sums)
+
+        threads.each(sum_bundle, pairwise(keys.keys))
         self._sums = np.empty((levels.first[-1], BLOCK))
         pair_tables.sum_levels(self._key_sums, keys, self._sums)
         self._total = np.ones((1, len(rows))) @ self._blocks
@@ -158,10 +161,14 @@ def _read_in_rounds(read, keys: RowKeys, bundles, out, blocks: list[slice], thre
     rounds = _runs(np.diff(starts), VALUE_BLOCKS)
     values = aligned_blocks(largest_run(starts, rounds))
     for start, stop in rounds:
-        ends = pieces[start][1], pieces[stop - 1][2]
+        first, last = pieces[start][1], pieces[stop - 1][2]
         threads.each(partial(read, values, starts[start]), pieces[start:stop])
-        add = partial(pair_tables.add_values, out, values, keys, *ends)
-        threads.each(lambda rows: add(rows.start, rows.stop), blocks)  # noqa: B023
+        add = partial(_add, out, values, keys, first, last)
+        threads.each(add, blocks)
+
+
+def _add(out, values, keys: RowKeys, first: int, last: int, rows: slice) -> None:
+    pair_tables.add_values(out, values, keys, first, last, rows.start, rows.stop)
 
 
 def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:

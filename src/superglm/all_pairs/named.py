@@ -149,11 +149,9 @@ class _Group:
             return
         blocks = np.zeros((len(penalties), width, width))
         for block, penalty in zip(blocks, penalties, strict=True):
-            at, matrix = (
-                slice(penalty.where.start - start, penalty.where.stop - start),
-                penalty.matrix,
-            )
-            block[at, at] = np.diag(matrix) if matrix.ndim == 1 else matrix
+            low, high, matrix = penalty.where.start, penalty.where.stop, penalty.matrix
+            own = block[low - start : high - start, low - start : high - start]
+            own[:] = np.diag(matrix) if matrix.ndim == 1 else matrix
         self._sizes = np.array([np.trace(block) or 1.0 for block in blocks])
         blocks /= self._sizes[:, None, None]
         values, vectors = np.linalg.eigh(blocks.sum(axis=0))

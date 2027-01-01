@@ -122,7 +122,8 @@ class LevelEffects(_Rows):
         edges = np.linspace(0, len(self._common), runs + 1).astype(int)
 
         def count(run):
-            level_lists.count_pairs(self._start, self._held, weights, self._first, *run, raw)
+            start, stop = run
+            level_lists.count_pairs(self._start, self._held, weights, self._first, start, stop, raw)
 
         with self.threads.pool():
             self.threads.each(count, pairwise(edges))

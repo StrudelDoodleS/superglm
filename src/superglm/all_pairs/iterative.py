@@ -221,7 +221,8 @@ class _Search:
         solutions = turn.profile.solutions(self.working)[1]
         joined = np.column_stack([solutions, np.eye(len(solutions))[:, ::-1]])
         basis = np.linalg.qr(joined)[0][:, : self.space.capacity // 2]
-        self.pairs = basis.T @ solutions / self.stored.compress(basis)
+        self.pairs = basis.T @ solutions / self.space.compress(turn.profile.directions @ basis)
+        self.stored.forget()
 
     def polish(self, turn: _Turn, true: TrueFit, allowed: float) -> TrueFit:
         """``true`` improved in double precision until its error is allowed or stops falling.

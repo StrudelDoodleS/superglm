@@ -75,12 +75,8 @@ class PairSpace(SmallSpace):
     """
 
     def __init__(self, data: Data, kernel, targets: NDArray, capacity: int):
-        self.kernel, self.named, self.root, self._threads = (
-            kernel,
-            data.named,
-            data.root,
-            data.threads,
-        )
+        self.kernel, self.named = kernel, data.named
+        self.root, self._threads = data.root, data.threads
         gathered = self.named.gather(self.root[:, None] * targets)
         super().__init__(data.smoothing.gram, gathered, np.einsum("ij,ij->j", targets, targets))
         self.targets = np.asarray(targets, dtype=np.float32, order="F")

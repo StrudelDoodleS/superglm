@@ -109,8 +109,7 @@ def row_keys(codes, table: LevelTable, counted) -> RowKeys:
     row_start, rows, partner_start, partner_count = _list_rows(joint, code_start, owner, keys[-1])
     kind = np.uint16 if table.first[-1] + joints[-1] <= 1 << 16 else np.int32
     partners = np.empty(partner_start[-1], kind)
-    widest = len(table.columns)
-    _list_partners(joint, code_start, owner, name, partner_start, widest, partners)
+    _list_partners(joint, code_start, owner, name, partner_start, partners)
     return RowKeys(
         keys=np.array(keys),
         level_start=_starts(sizes),
@@ -175,8 +174,7 @@ def _list_rows(joint, code_start, key_of, keys):
             left[i] += code_start[code + 1] - code_start[code]
             for p in range(code_start[code], code_start[code + 1]):
                 row_start[key_of[p] + 1] += 1
-    for j in range(keys):
-        row_start[j + 1] += row_start[j]
+    row_start = np.cumsum(row_start)
     place = row_start[:-1].copy()
     partner_start = np.zeros(keys + 1, np.int64)
     rows = np.empty(row_start[-1], np.int32)
@@ -191,17 +189,15 @@ def _list_rows(joint, code_start, key_of, keys):
                 partner_count[place[j]] = left[i]
                 partner_start[j + 1] += left[i]
                 place[j] += 1
-    for j in range(keys):
-        partner_start[j + 1] += partner_start[j]
-    return row_start, rows, partner_start, partner_count
+    return row_start, rows, np.cumsum(partner_start), partner_count
 
 
 @njit(cache=True, nogil=True)
-def _list_partners(joint, code_start, key_of, names, partner_start, widest, partners):
+def _list_partners(joint, code_start, key_of, names, partner_start, partners):
     """Write the names of each key's partners, row after row in the order of :func:`_list_rows`."""
     n, bundles = joint.shape
     place = partner_start[:-1].copy()
-    listed = np.empty(widest, np.int32)
+    listed = np.empty(len(names), np.int32)
     for i in range(n):
         count = 0
         for b in range(bundles):

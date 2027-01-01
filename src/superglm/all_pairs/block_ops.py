@@ -204,7 +204,7 @@ def fetch(blocks, i):
 def clear(blocks, first, last):
     """``blocks[first:last] = 0``."""
     for i in range(first, last):
-        _clear(blocks.ctypes.data + i * BLOCK_BYTES)
+        _clear(blocks.ctypes.data + i * BLOCK_BYTES)  # ty: ignore[missing-argument]
 
 
 @register_jitable

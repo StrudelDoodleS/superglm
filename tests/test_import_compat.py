@@ -1347,10 +1347,7 @@ _FIRST_USE: dict[str, str] = {
                 "superglm.all_pairs.level_lists." + name
                 for name in ("add_levels", "sum_levels", "count_pairs")
             ),
-            *(
-                "superglm.all_pairs.row_keys." + name
-                for name in ("_list_rows", "_list_partners")
-            ),
+            *("superglm.all_pairs.row_keys." + name for name in ("_list_rows", "_list_partners")),
         ),
         "the all-pairs term's kernels: private so far, and nothing in the package imports them",
     ),
