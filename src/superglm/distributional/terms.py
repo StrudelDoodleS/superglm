@@ -915,7 +915,7 @@ def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
     values = frame.column_array(name)
     empty = (
         f"column {name!r} has no non-missing values to take a training centre from; "
-        "pass rows that have values for it, or name its value in a surface's reference"
+        "pass rows that have values for it, or name its value in the reference"
     )
     if _held_as_number(fitted, frame, name):
         # Missing entries are dropped before conversion: ``pd.NA`` in an object or
