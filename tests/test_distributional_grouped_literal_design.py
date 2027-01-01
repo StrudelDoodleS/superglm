@@ -406,10 +406,11 @@ def test_pass_tables_filled_on_a_pool_keep_the_serial_bits(monkeypatch, chunks_p
     monkeypatch.setattr(parallel, "section_executor", recorded)
     runs = []
     for config in ({"workers": 1}, {"workers": 4, "min_cost": 0}):
+        problem = _mixed_problem(extended=extended)  # Its design may be built on a pool of its own.
         adds.clear()
         workers.clear()
         with block_queue_config(**config):
-            result, *_ = _assemble(monkeypatch, problem=_mixed_problem(extended=extended))
+            result, *_ = _assemble(monkeypatch, problem=problem)
         runs.append((result, list(adds), list(workers)))
     (serial, serial_adds, serial_workers), (pooled, pooled_adds, pooled_workers) = runs
     # Every block adds into each kept table: the mixed problem's four by-bin
