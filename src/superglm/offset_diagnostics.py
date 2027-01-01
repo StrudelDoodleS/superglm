@@ -896,6 +896,7 @@ def _lss_check(
             "expected total to compare; use calibration() across offset bands instead"
         )
     model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
+    model._warn_if_weights_left_out(y, sample_weight)
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)

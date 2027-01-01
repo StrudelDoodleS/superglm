@@ -24,7 +24,7 @@ from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._lambda_box import LAMBDA_CEILING, bound_warning_message
 from superglm._parallel import fit_pool
-from superglm._warn import warn_caller
+from superglm._warn import warn_caller, warn_left_out
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_nonconvergence_message,
@@ -2245,6 +2245,7 @@ class SuperLSS:
         """The residual payload for ``method``, which warns once if bounds go unread."""
         require_scalar_response(self.family, method)
         self._warn_bounds_unread(method, truncation, censored, stacklevel=4)
+        self._warn_if_weights_left_out(y, sample_weight)
         return compute_residuals(
             self._require_fitted(),
             X,
@@ -2279,6 +2280,14 @@ class SuperLSS:
             takes_bounds=takes_bounds,
             subject="this model",
         )
+
+    def _warn_if_weights_left_out(self, y: NDArray, sample_weight: NDArray | None) -> None:
+        """NEON: Warn if ``y`` is the fit's response but the fit's weights are not given."""
+        rows = self._require_fitted().fit_state.retained_rows
+        if sample_weight is None and rows is not None:
+            weighted = bool(np.any(rows.likelihood_weights.values != 1.0))
+            if weighted and np.array_equal(np.asarray(y), rows.response):
+                warn_left_out("sample_weight")
 
     def residuals(
         self,
@@ -2451,6 +2460,7 @@ class SuperLSS:
         """
         require_scalar_response(self.family, "actual_expected")
         self._warn_bounds_unread("actual_expected", None, None, takes_bounds=False)
+        self._warn_if_weights_left_out(y, sample_weight)
         values, label = self._covariate_values(X, covariate, name=name)
         return actual_expected_check(
             self._require_fitted(),
@@ -2594,6 +2604,7 @@ class SuperLSS:
         if table is calibration_payload:
             require_scalar_response(self.family, "calibration")
         self._warn_bounds_unread("calibration", None, None, takes_bounds=False)
+        self._warn_if_weights_left_out(y, sample_weight)
         return table(
             self._require_fitted(),
             X,
@@ -2634,6 +2645,7 @@ class SuperLSS:
         the Brier score sums squared probability errors over all classes on ``[0, 2]``.
         """
         self._warn_bounds_unread("scores", truncation, censored)
+        self._warn_if_weights_left_out(y, sample_weight)
         return score_table(
             self._require_fitted(),
             X,

@@ -82,7 +82,9 @@ def _get_mu(model: SuperGLM, X, y, offset=None, *, sample_weight=None, what: str
     would be NaN, or a number from the clipped one.
     """
     from superglm.model.base import predict_priced
+    from superglm.model.fit_state import warn_if_left_out
 
+    warn_if_left_out(model, X, y, sample_weight, offset)
     return np.asarray(predict_priced(model, X, offset, sample_weight, what), dtype=float)
 
 

@@ -75,7 +75,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
-from superglm.model.fit_state import vectors_of_the_fit
+from superglm.model.fit_state import vectors_of_the_fit, without_rows
 from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
@@ -1260,9 +1260,15 @@ def screen_interactions(
     frame = as_eager_frame(X)
     n_rows = len(frame)
     y = np.asarray(y, dtype=np.float64)
-    sample_weight, offset, why = vectors_of_the_fit(model, X, y, sample_weight, offset)
-    if why:
-        raise ValueError(why)
+    sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    if missing:
+        # NEON: wording of the message.
+        why = (
+            f"the model was fitted with {missing}, which {without_rows(model)[0]} released"
+            if getattr(model, "_fit_weights", None) is None
+            else f"{missing} can be inherited from the fit only on its own rows, in their order"
+        )
+        raise ValueError(f"{why}; pass {missing} explicitly")
     weights = (
         np.ones_like(y) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
     )

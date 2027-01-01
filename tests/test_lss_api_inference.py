@@ -11,6 +11,8 @@ from __future__ import annotations
 import inspect
 import json
 import pickle
+import warnings
+from functools import partial
 
 import matplotlib
 import numpy as np
@@ -292,6 +294,22 @@ def weighted_fits():
 # --------------------------------------------------------------------------- #
 # Residuals and checks
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("method", ["residuals", "scores", "calibration", "actual_expected"])
+def test_the_fits_own_rows_read_without_its_weights_say_so(weighted_fits, method):
+    """NEON: A prior weight is part of a row's law: read with weight 1, the 50% intervals of a right
+    model held 96% of its own rows, without a word."""
+    model, frame, y, weights = weighted_fits["gamma"]
+    read = partial(
+        getattr(model, method), **({"covariate": "x"} if method == "actual_expected" else {})
+    )
+    with pytest.warns(UserWarning, match="read without the sample_weight it was fitted with"):
+        read(frame, y)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*read without the")
+        read(frame, y, sample_weight=weights)
+        read(frame[:100], y[:100])  # Other rows may well have weight 1.
 
 
 def test_an_unfitted_model_refuses_every_inference_method():

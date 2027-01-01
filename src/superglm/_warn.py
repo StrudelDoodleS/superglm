@@ -25,6 +25,16 @@ def warn_caller(message: str | Warning, category: type[Warning] = UserWarning) -
     warnings.warn(message, category, skip_file_prefixes=(_PACKAGE_PREFIX,))
 
 
+def warn_left_out(names: str) -> None:
+    """NEON: Warn that the rows of the fit are read without ``names``, what it was fitted with (none if empty)."""
+    if names:
+        # NEON: wording of the message.
+        warn_caller(
+            f"these are the rows the model was fitted on, read without the {names} it was "
+            f"fitted with; pass {names} to read them as the fit did"
+        )
+
+
 class FeatureBuildError(ValueError):
     """One feature's own build refused it; ``feature`` names the feature.
 

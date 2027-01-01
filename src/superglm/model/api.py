@@ -2216,9 +2216,10 @@ class SuperGLM:
     ) -> pd.DataFrame:
         """Drop-one deviance analysis for each feature.
 
-        NEON: Left out, ``sample_weight`` and ``offset`` are the fit's own, if ``X`` and ``y`` are
-        the rows it was fitted on, in their order. On other rows, or if the model no longer holds
-        them, a model fitted with one asks for it (:class:`ValueError`).
+        NEON: Left out, ``sample_weight`` and ``offset`` are the fit's own if ``X`` and ``y`` are
+        its rows, in their order. On other rows, weights or offset than the fit's, the full model is
+        fitted on them too, at the fit's smoothing, so that every comparison is of two fits of the
+        same data.
 
         At zero fitted dispersion, a zero deviance change has statistic zero
         and p-value one; a non-zero deviance change is undefined and raises.
@@ -2276,7 +2277,7 @@ class SuperGLM:
         :class:`SeparationWarning`.
 
         NEON: The refit does not take the fit's ``sample_weight`` or ``offset`` by itself: without
-        them it is unweighted or without an offset, and warns if the fit had them.
+        them it is unweighted or without an offset, and warns if the rows are the fit's.
         """
         with self._parallel_scope():
             return explain_ops.refit_unpenalised(

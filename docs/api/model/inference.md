@@ -44,9 +44,11 @@ variance of its contribution to the linear predictor, and
 {py:meth}`~superglm.SuperGLM.term_drop_diagnostics` by what dropping it costs
 in AIC, BIC or holdout loss. In `"refit"` mode, positive `delta_aic` and
 `delta_bic` values favour keeping the term under that criterion, with the other
-terms' smoothing held fixed. Pass the `y`, `sample_weight` and `offset` used to
-fit the model, or both columns return `NaN` with a warning (only those three
-vectors are compared, so a wrong `X` is not noticed). Like `drop1`, it refuses
+terms' smoothing held fixed. NEON: On the rows the model was fitted on, its own
+`sample_weight` and `offset` are used unless you give others. On other data the tests
+compare with the full model fitted on that data, and both columns return `NaN`
+with a warning (only `y`, `sample_weight` and `offset` are compared, so a wrong
+`X` is not noticed). Like `drop1`, it refuses
 models with a random effect or a curve per level. On claim amounts
 that vary more than the family allows, `delta_aic` favours keeping terms that do
 nothing; use `p_value` or `cross_validate()` there.

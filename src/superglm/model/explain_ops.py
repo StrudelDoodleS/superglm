@@ -27,7 +27,7 @@ from superglm.inference._term_model_ops import (
 from superglm.inference._term_ops import (
     term_inference as _term_inference,
 )
-from superglm.model.fit_state import fitted_lambda2, given_weights
+from superglm.model.fit_state import fitted_lambda2, given_weights, warn_if_left_out
 from superglm.model.runtime_canonicalize import recentred_by_a_refit
 from superglm.solvers.dispersion import FREQUENCY_WEIGHTS, model_weight_semantics
 
@@ -195,6 +195,7 @@ def metrics(model, X, y, sample_weight=None, offset=None):
 
         check_offset_index(offset, as_eager_frame(X))
 
+    warn_if_left_out(model, X, y, sample_weight, offset)
     cache_signature = (id(model.result), id(getattr(model, "_reml_penalties", None)))
     same_fit_objects = (
         X is getattr(model, "_fit_X_ref", None)
@@ -566,4 +567,5 @@ def discretization_impact(model, X, y, sample_weight=None, **kwargs):
     block is sampled on."""
     from superglm.diagnostics.discretize import discretization_impact as _disc_impact
 
+    warn_if_left_out(model, X, y, sample_weight, kwargs.get("offset"))
     return _disc_impact(model, X, y, sample_weight, **kwargs)

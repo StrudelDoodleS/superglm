@@ -303,11 +303,11 @@ def test_dropping_a_term_is_compared_on_the_fitted_rows():
     )
 
 
-def test_a_fit_that_released_its_rows_refuses_to_drop_a_term():
+def test_a_fit_that_released_its_rows_is_fitted_again_to_drop_a_term():
+    """NEON: It no longer knows which rows it left out, so the full model is fitted on them again."""
     X, y, _ = poisson_book()
-    model = fitted(declared(retain_fit_state=False), X, y)
-    with pytest.raises(ValueError, match="refit with retain_fit_state=True"):
-        model.drop1(X, y)
+    lean, full = (fitted(declared(retain_fit_state=keep), X, y) for keep in (False, True))
+    pd.testing.assert_frame_equal(lean.drop1(X, y), full.drop1(X, y), rtol=1e-3)
 
 
 @pytest.mark.pins_behaviour

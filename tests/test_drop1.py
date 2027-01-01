@@ -715,11 +715,11 @@ class TestDrop1FractionalEdf:
         assert x2_row["delta_deviance"] >= 0
 
 
-def _claims(**fit):
+def _claims(n=600, seed=3, **fit):
     """NEON: A Poisson model of ``strong`` and ``noise`` and its rows, with what each is fitted with."""
-    rng = np.random.default_rng(3)
-    X = pd.DataFrame({"strong": rng.standard_normal(600), "noise": rng.standard_normal(600)})
-    years = rng.uniform(0.1, 1.0, 600)
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({"strong": rng.standard_normal(n), "noise": rng.standard_normal(n)})
+    years = rng.uniform(0.1, 1.0, n)
     claims = rng.poisson(np.exp(0.5 + 0.5 * X["strong"]) * years).astype(float)
     given = {"sample_weight": years, "offset": np.log(years)}
     rows = {name: given[name] for name in fit.pop("used")}
@@ -737,17 +737,25 @@ def test_weights_and_offset_left_out_are_those_of_the_fit(used):
     assert model.drop1(X, y).set_index("feature")["p_value"]["noise"] > 0.05
     for check in (model.drop1, model.term_drop_diagnostics):
         pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
-    with pytest.warns(UserWarning, match="not given the sample_weight or offset"):
-        model.refit_unpenalised(X, y)
 
 
-@pytest.mark.parametrize("case", ["another order", "released"])
-def test_weights_that_the_fit_cannot_lend_are_asked_for(case):
-    """NEON: Another order would pair them with the wrong rows; a lean fit no longer holds them."""
+@pytest.mark.parametrize("case", ["some rows", "another order", "other weights", "released"])
+def test_other_data_are_compared_with_the_full_model_fitted_on_them(case):
+    """NEON: Against the full model's deviance on the rows of the fit, a strong term had a p-value of
+    1 on some of the rows, and noise one of 0 under other weights."""
     model, X, y, rows = _claims(used=["sample_weight"], retain_fit_state=case != "released")
-    if case == "another order":
-        X, y, rows = X[::-1], y[::-1], {"sample_weight": rows["sample_weight"][::-1]}
-    for check in (model.drop1, model.term_drop_diagnostics):
-        with pytest.raises(ValueError, match="pass sample_weight explicitly"):
-            check(X, y)
-    assert model.drop1(X, y, **rows)["p_value"].notna().all()
+    order = {"some rows": slice(0, 300), "another order": slice(None, None, -1)}.get(case)
+    w = rows["sample_weight"]
+    if order is not None:
+        X, y, w = X[order], y[order], w[order]
+    if case == "other weights":
+        w = np.sort(w)
+    given = {} if case == "released" else {"sample_weight": w}
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        table = model.drop1(X, y, **given)
+    alone = SuperGLM(family="poisson", selection_penalty=0.0, features=dict(model._specs))
+    want = alone.fit(X, y, **given).drop1(X, y, **given)
+    pd.testing.assert_frame_equal(table, want, rtol=1e-6)
+    assert table.set_index("feature")["p_value"]["strong"] < 1e-6
+    assert ["fitted with sample_weight" in str(w.message) for w in said] == [True] * (not given)
