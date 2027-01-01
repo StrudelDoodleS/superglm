@@ -403,20 +403,20 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
     curvature, face = centered.penalty, record.face
     centre, centre_lo = centered.centre_pair()
 
-    def factor(exponent: int = 0) -> NDArray:
+    def factor() -> NDArray:
         return grouped_augmented_factor(
             design,
-            np.ldexp(W, -exponent),
-            np.ldexp(curvature, -exponent),
+            W,
+            curvature,
             center=centre,
             center_lo=centre_lo,
-            smooth_factor=centered_penalty_factor(centered, exponent),
+            smooth_factor=centered_penalty_factor(centered),
         )
 
-    def projected_rows(exponent: int = 0) -> NDArray:
-        return grouped_projected_factor(
-            design, np.ldexp(W, -exponent), face, center=centre, center_lo=centre_lo
-        )[0]
+    def data_rows() -> NDArray:
+        if face is None:
+            return grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo)
+        return grouped_projected_factor(design, W, face, center=centre, center_lo=centre_lo)[0]
 
     face_augmented = face_coefficient = None
     if face is not None:
@@ -433,9 +433,8 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
     feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
         centered,
         augmented if face is None else face_augmented,
-        factor if face is None else projected_rows,
+        data_rows,
         face,
-        data_rows=lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
         n=design.n,
         sharp=sharp,
     )

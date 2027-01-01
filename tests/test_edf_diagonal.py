@@ -162,8 +162,7 @@ def test_an_overflowing_inverse_beside_a_near_copy_keeps_its_edf(gap, share, exp
         inverse = solved.pseudo_inverse()
     assert not np.all(np.isfinite(inverse))
 
-    stacked = np.vstack((rows, root))
-    read = _feature_edf(centered, solved, lambda _: stacked, None, inverse, lambda: rows, n=2000)
+    read = _feature_edf(centered, solved, lambda: rows, None, inverse, n=2000)
     assert read.edf1 is not None
     assert abs(read.total - exact) <= read.rounding < 1e-5
 

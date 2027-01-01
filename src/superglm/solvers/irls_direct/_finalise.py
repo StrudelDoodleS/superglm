@@ -11,7 +11,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -22,7 +22,6 @@ from superglm._roundoff import gamma
 from superglm.solvers.centered_system import (
     CenteredSystem,
     centered_penalty_factor,
-    grouped_augmented_factor,
     grouped_projected_factor,
     grouped_structural_nulls,
     grouped_weighted_factor,
@@ -42,7 +41,6 @@ from superglm.solvers.rank import (
     decompose_gram_if_authoritative,
     face_pseudo_inverse,
     influence_diagonals,
-    influence_on_basis,
     weights_fingerprint,
 )
 
@@ -241,10 +239,9 @@ def _face_formation_unresolved(matrix: NDArray, face: NDArray, on_face: NDArray,
 def _feature_edf(
     centered: CenteredSystem,
     decomposition: RankDecomposition,
-    factor: Callable[[int], NDArray],
+    rows: Callable[[], NDArray],
     face: NDArray | None = None,
     inverse: NDArray | None = None,
-    data_rows: Callable[[], NDArray] | None = None,
     *,
     n: int,
     sharp: bool = False,
@@ -254,12 +251,9 @@ def _feature_edf(
     ``n`` is the number of data rows; ``sharp=True`` forces the row route on penalised fits.
     Non-finite entries of :func:`influence_diagonals` rescale by ``diag(2^k_j)`` off a face
     (van der Sluis 1969) or one power of two on a face.
-    ``factor(exponent)`` returns the augmented factor off a face or projected rows on one at
-    scale ``2^-exponent``.
     """
     root = partial(centered_penalty_factor, centered)
     parts = centered.data_gram, centered.penalty
-    rows = data_rows if face is None else partial(factor, 0)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         found = influence_diagonals(
             decomposition, *parts, n, rows, root, face=face, inverse=inverse, sharp=sharp
@@ -270,34 +264,19 @@ def _feature_edf(
     largest = float(np.max(np.abs(hessian), initial=0.0))
     if largest == 0.0 or not math.isfinite(largest):
         return found
-    if face is None:
-        diagonal = np.diag(hessian)
-        shift = np.where(diagonal > 0.0, -((np.frexp(diagonal)[1] + 1) // 2), 0)
-        pair = shift[:, None] + shift[None, :]
-        equilibrated = decompose_gram_if_authoritative(
-            np.ldexp(hessian, pair), psd_by_construction=True
-        )
-        if equilibrated is None:
-            equilibrated = decompose_factor(np.ldexp(factor(0), shift[None, :]))
-        scaled = tuple(np.ldexp(part, pair) for part in parts)
-        return influence_diagonals(
-            equilibrated,
-            *scaled,
-            n,
-            lambda: np.ldexp(rows(), shift),
-            lambda: np.ldexp(root(), shift),
-            sharp=sharp,
-        )
-    exponent = math.frexp(largest)[1]
+    size = np.diag(hessian) if face is None else largest
+    shift = np.where(size > 0.0, -((np.frexp(size)[1] + 1) // 2), 0)
+    pair = np.add.outer(shift, shift)
+    scaled_rows = cache(lambda: np.ldexp(rows(), shift))
+    scaled_root = cache(lambda: np.ldexp(root(), shift))
     scaled = decompose_gram_if_authoritative(
-        _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
+        _on_face(np.ldexp(hessian, pair), face), psd_by_construction=True
     )
     if scaled is None:
-        scale = np.sqrt(np.ldexp(np.maximum(np.diag(hessian), 0.0), -exponent))
-        return influence_on_basis(factor(exponent), root(exponent), face, scale, n)
-    parts = (np.ldexp(part, -exponent) for part in parts)
-    rows, root = partial(factor, exponent), partial(root, exponent)
-    return influence_diagonals(scaled, *parts, n, rows, root, face=face, sharp=sharp)
+        on_face = scaled_root() if face is None else scaled_root() @ face
+        scaled = decompose_factor(np.vstack((scaled_rows(), on_face)))
+    parts = (np.ldexp(part, pair) for part in parts)
+    return influence_diagonals(scaled, *parts, n, scaled_rows, scaled_root, face=face, sharp=sharp)
 
 
 def _retained_rank_info(
@@ -548,28 +527,14 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         )
         face = None if face_rows is None else _active_face_basis(face_rows)
 
-        def augmented_factor(exponent: int = 0) -> NDArray:
-            # unscaled, the certified factor the face decomposition reads
-            if not exponent:
-                return fit.certify_centered_factor(final_system, W).factor
-            return grouped_augmented_factor(
-                dm,
-                np.ldexp(W, -exponent),
-                np.ldexp(final_system.penalty, -exponent),
-                center=final_system.mean_x,
-                smooth_factor=centered_penalty_factor(final_system, exponent),
-            )
-
-        def projected_rows(exponent: int = 0) -> NDArray:
-            # the data rows on the face, the rows the face's EDF is read off
-            centre, centre_lo = final_system.centre_pair()
-            return grouped_projected_factor(
-                dm, np.ldexp(W, -exponent), face, center=centre, center_lo=centre_lo
-            )[0]
+        def augmented_factor() -> NDArray:
+            return fit.certify_centered_factor(final_system, W).factor
 
         def data_rows() -> NDArray:
             centre, centre_lo = final_system.centre_pair()
-            return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
+            if face is None:
+                return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
+            return grouped_projected_factor(dm, W, face, center=centre, center_lo=centre_lo)[0]
 
         projected = partial(_projected_rank, dm, fit.groups, W, centered_final)
         face_rank = (
@@ -583,11 +548,10 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
             centered_final,
             hessian_rank,
-            augmented_factor if face is None else projected_rows,
+            data_rows,
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
-            data_rows=data_rows,
             n=dm.n,
         )
         feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
