@@ -15,9 +15,11 @@ a first-order stop lies within ``TOL V / V''`` of the stationary point (``stop_r
 what two searches return may differ by that distance times its own slope in ``log lambda``.
 """
 
+import gc
 import importlib
 import pickle
 import warnings
+import weakref
 from dataclasses import dataclass, fields, replace
 from functools import cache
 from typing import get_args
@@ -339,6 +341,25 @@ def test_response_units_do_not_move_the_chosen_smoothing():
     reach = TOL * a.objective / curvature
     assert abs(log_lambdas(small, b)[0] - rho[0]) <= 4 * reach
     assert a.start_lambdas["t"] == pytest.approx(b.start_lambdas["t"], rel=1e-9)
+
+
+@pytest.mark.pins_behaviour
+def test_a_finished_search_holds_nothing_of_its_problem():
+    """Pin that a finished search releases its ``NCVProblem`` without waiting for cyclic GC.
+
+    A reference cycle between ``Descent`` and its criterion closure retains the design matrix
+    until a later garbage-collection pass.
+    """
+    c = line(0)
+    problem = replace(c.problem)
+    held = weakref.ref(problem)
+    gc.disable()
+    try:
+        outcome = search(problem, c.nb, configured=c.configured)
+        del problem
+        assert outcome.result.objective is not None and held() is None
+    finally:
+        gc.enable()
 
 
 def test_same_inputs_give_the_same_search():

@@ -1797,6 +1797,18 @@ class SuperGLM:
               pairs under ``"prior"``), counting a row scored in several
               neighbourhoods once per neighbourhood; ``None`` when
               ``criterion`` is ``None``.
+            - ``"left_out_rows"`` : list[int]. 0-based row positions left out of
+              the held-out criterion after landing outside the link's range at a
+              candidate start when no start yielded a finite criterion. Every fit
+              still includes them; ``criterion`` and the held-out tables exclude
+              them (their weight there is ``0.0``). Empty for ordinary fits.
+            - ``"largest_row"`` : dict or None. Dict with keys ``"row"`` (0-based
+              int) and ``"share"`` (float) for the row with the largest share of
+              the held-out loss at any feasible trial. When ``"share"`` exceeds
+              ``0.5`` and a smoothing was chosen, ``fit_ncv`` warns and
+              :meth:`summary` notes it. ``None`` when no positive loss was scored
+              or any neighbourhood used cached Gaussian cross-products without
+              per-row losses.
             - ``"neighbourhoods"`` : dict with keys ``"form"`` (``"rows"``,
               ``"groups"``, ``"cv"`` or ``"neighbours"``), ``"splitter"``
               (splitter class name for ``"cv"``, else ``None``), ``"count"``,

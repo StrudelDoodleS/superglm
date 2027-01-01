@@ -635,6 +635,48 @@ def test_every_pairs_gradient_matches_finite_differences(pair, form):
         assert alone.gradient == pytest.approx(base.gradient, rel=1e-8)
 
 
+@pytest.mark.parametrize("form", ["rows", "groups", "cv"])
+@pytest.mark.parametrize("pair", ["gaussian", "poisson", "gamma log"])
+def test_the_row_factors_coordinates_give_the_same_criterion(pair, form):
+    """Pin that evaluating in the row factor's coordinates reproduces the standard criterion.
+
+    A mismatch in the factor basis, retained values or projected cross-products shifts the
+    held-out predictors, criterion or gradient away from the design-column evaluation.
+    """
+    c = pair_case(pair) if pair in PAIRS else case(pair, 300)
+    nb, rho = neighbourhoods(form, c), np.full(len(c.problem.names), 0.5)
+    usual, by_rows = (evaluate(replace(c.problem, by_rows=on), nb, rho) for on in (False, True))
+    assert by_rows.value == pytest.approx(usual.value, rel=1e-10)
+    assert by_rows.gradient == pytest.approx(usual.gradient, rel=1e-8)
+    np.testing.assert_allclose(by_rows.heldout.predictor, usual.heldout.predictor, rtol=1e-8)
+
+
+@pytest.mark.parametrize("form", ["rows", "cv"])
+@pytest.mark.parametrize("pair", ["binomial logit", "gamma log"])
+def test_rows_left_out_of_the_criterion_stay_in_every_fit(pair, form):
+    """Pin that ``leave_out`` keeps rows in every fit and differentiates only the kept sum.
+
+    Removing excluded rows from the fit alters held-out predictors, and omitting their zero
+    scoring weight from the adjoint makes the analytical gradient disagree with finite differences.
+    """
+    from superglm.ncv.search import leave_out
+
+    c = pair_case(pair)
+    nb, rho, h = neighbourhoods(form, c), np.array([0.5]), 0.02
+    problem = leave_out(c.problem, [17, 140])
+    every, others = evaluate(c.problem, nb, rho), evaluate(problem, nb, rho)
+    np.testing.assert_array_equal(others.heldout.predictor, every.heldout.predictor)
+    kept = ~np.isin(every.heldout.row, [17, 140])
+    assert others.value == pytest.approx(every.heldout.deviance[kept].sum(), rel=1e-12)
+    assert others.value < every.value
+    values = {
+        s: evaluate(problem, nb, rho + s * h, gradient=False).value for s in (-4, -2, -1, 1, 2, 4)
+    }
+    difference, truncation = richardson(values, h)
+    assert truncation <= 5e-7 * abs(difference)
+    assert others.gradient[0] == pytest.approx(difference, rel=1e-6)
+
+
 @pytest.mark.parametrize(("link", "n", "trials"), [("probit", 200, 500), ("cloglog", 500, 1)])
 def test_rows_past_the_working_clip_are_solved_as_they_are_scored(link, n, trials):
     """Pin probit and cloglog gradients when fitted rows lie past the working clip.

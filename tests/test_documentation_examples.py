@@ -420,6 +420,8 @@ def _install_execution_doubles(monkeypatch) -> dict[str, object]:
             "method": "fit_ncv",
             "criterion": 1.0,
             "criterion_mean": 0.1,
+            "left_out_rows": [],
+            "largest_row": {"share": 0.2, "row": 3},
             "neighbourhoods": {
                 "form": "groups",
                 "splitter": None,

@@ -58,6 +58,7 @@ from superglm._lambda_box import LambdaBox, fitted_lambda_box
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import (
     initial_precision_advisory,
+    ncv_loss_message,
     warn_ncv_bounds,
     warn_ncv_nonconvergence,
 )
@@ -117,7 +118,7 @@ from superglm.ncv.engine import (
 from superglm.ncv.neighbourhoods import Neighbourhoods, build_neighbourhoods, unidentified_levels
 from superglm.ncv.result import NCVResult
 from superglm.ncv.rows import row_loss
-from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, search_smoothing
+from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, leave_out, search_smoothing
 from superglm.profiling.nb import warn_unsettled
 from superglm.reml.identified import SmoothingIdentificationWarning
 from superglm.reml.penalty_algebra import build_penalty_context
@@ -425,9 +426,11 @@ def _fit_ncv_in_workspace(
     lambdas, estimated = initialize_component_lambdas(penalties, declared)
     fixed = {name: value for name, value in lambdas.items() if name not in estimated}
 
+    claimless = bool(separated_terms(model))
+
     def problem_of(components):
         """The engine's problem on the model's current design: built anew, it holds no cache."""
-        return build_problem(
+        problem = build_problem(
             dm=model._dm,
             groups=model._groups,
             penalties=components,
@@ -443,13 +446,13 @@ def _fit_ncv_in_workspace(
             pirls_tol=pirls_tol,
             max_pirls_iter=max_pirls_iter,
         )
+        return replace(problem, separated=claimless)
 
     names = (group.name for group in model._groups)
     start = _start_map(
         lambda2_init, penalties, [*names, *declared_group_names(model._interaction_specs)]
     )
     named = {name: value for name, value in start.items() if name in estimated}
-    claimless = bool(separated_terms(model))
     if claimless and not set(estimated) <= set(start):
         reml = reml or _reml_fit(model, X_ref, y_ref, sample_weight_ref, offset_ref)
         start = _reml_start(model, reml, penalties, start)
@@ -668,8 +671,10 @@ def _evaluate_published(
     )
     if searched.objective is None:
         return result
+    if searched.left_out:
+        problem = leave_out(problem, searched.left_out)
     size = dispersion_likelihood_size(
-        problem.weights[nb.scored_rows()], weight_semantics=problem.weight_semantics
+        problem.scoring[nb.scored_rows()], weight_semantics=problem.weight_semantics
     )
     result.criterion_mean = float(searched.objective) / size
     try:
@@ -683,7 +688,7 @@ def _evaluate_published(
         return result
     result.objective = float(evaluation.value)
     result.criterion_mean = float(evaluation.value) / size
-    result.heldout = _heldout(model, nb, pairs, problem.weights[pairs.row], problem.y[pairs.row])
+    result.heldout = _heldout(model, nb, pairs, problem.scoring[pairs.row], problem.y[pairs.row])
     return result
 
 
@@ -880,6 +885,8 @@ def ncv_diagnostics(model) -> dict[str, Any]:
         "method": "fit_ncv",
         "criterion": None if result.objective is None else float(result.objective),
         "criterion_mean": result.criterion_mean,
+        "left_out_rows": list(result.left_out),
+        "largest_row": dict(zip(("share", "row"), result.largest)) if result.largest[0] else None,
         "neighbourhoods": dict(result.neighbourhoods),
         "n_iter": int(result.n_reml_iter),
         "n_evaluations": int(result.n_evaluations),
@@ -907,11 +914,12 @@ def ncv_diagnostics(model) -> dict[str, Any]:
 
 
 def warn_published_ncv(model) -> None:
-    """Disclose, once each, an unconverged ``fit_ncv`` fit, smoothing held on a bound and
-    smoothing the data may not determine (``SmoothingIdentificationWarning``).
+    """Emit published ``fit_ncv`` warnings once each unless convergence warnings are suppressed.
 
-    The last is for a fit the caller receives: a discarded fit (``_discarded_fit``) or a
-    cross-validation fold scored and dropped (``_scored_only``) has no reader for it.
+    Discloses non-convergence, smoothing parameters on a search box bound, any held-out loss
+    advisory (:func:`ncv_loss_message`), and weak smoothing identification
+    (``SmoothingIdentificationWarning``).  The last two are omitted on discarded fits
+    (``_discarded_fit``) and cross-validation folds that are only scored (``_scored_only``).
     """
     if getattr(model, "_suppress_convergence_warning", False):
         return
@@ -920,5 +928,7 @@ def warn_published_ncv(model) -> None:
     warn_ncv_bounds(result)
     record = result.smoothing_identification
     unread = getattr(model, "_discarded_fit", False) or getattr(model, "_scored_only", False)
+    if (note := ncv_loss_message(result)) is not None and not unread:
+        warn_caller(note)
     if record is not None and not unread:
         warn_caller(record["note"], SmoothingIdentificationWarning)

@@ -934,6 +934,7 @@ class ModelSummary:
         for note in (
             info.get("convergence_note"),
             info.get("smoothing_bound_note"),
+            info.get("heldout_loss_note"),
             info.get("standard_error_note"),
         ):
             if note:
