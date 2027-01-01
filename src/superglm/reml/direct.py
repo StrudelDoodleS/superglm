@@ -339,8 +339,8 @@ def optimize_direct_reml(
     the cold components start from ``discrete.plateau_start_lambdas``
     instead (#759), in fits that estimate every component.
 
-    ``lambda_box`` is the search box (``_lambda_box``); None reads it from
-    the data, as every fit does. NEON: ``stiffness`` lowers its floor.
+    ``lambda_box`` is the search box (``_lambda_box``); ``None`` builds it
+    from the data with its search box floor divided by ``stiffness``.
 
     ``discrete=False`` runs W(rho)-corrected direct REML; ``discrete=True``
     delegates to ``optimize_discrete_reml_cached_w``, the bam-style cached-W

@@ -146,7 +146,7 @@ class Rows:
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
         unit, specs = np.full(len(spread), spread[0] / rows), self.model._specs
-        # NEON: The search's floor is over the stiffness, here each curve's own.
+        # Match the search box floor, using each curve's own knot stiffness.
         for group in self.groups:
             own = specs.get(group.feature_name)
             stiffness = knot_stiffness(specs.values() if own is None else [own])

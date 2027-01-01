@@ -304,12 +304,12 @@ def mean_knot_interval(breaks: NDArray) -> float:
 
 
 def knot_stiffness(specs: Iterable[Any]) -> float:
-    """NEON: Estimate the largest derivative penalty multiplier, rounded to a power of two.
+    """Largest factor by which uneven knots inflate a derivative smoothing penalty, or 1.0.
 
-    A derivative of order ``m`` contributes ``(hbar / h) ** (2*m - 1)`` on rescaling a
-    span of width ``h`` to mean width ``hbar``. Difference penalties keep their own scale. Above
-    order two the multiplier is left out: so large a one costs the published criterion a penalty
-    direction.
+    An interval of width ``h`` scales an order-``m`` derivative penalty in mean intervals
+    ``hbar`` by ``(hbar / h) ** (2 * m - 1)``. The largest factor is rounded to a power of two.
+    Default uniform knots and difference penalties return 1.0. Penalties above order two return
+    1.0 too, because a lower search box floor can cost the published criterion a direction.
     """
     stiffest = 0.0
     for spec in specs:
