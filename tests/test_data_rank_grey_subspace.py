@@ -29,12 +29,18 @@ from superglm.features.spline import Spline
 
 
 def _assert_same_decisions(left, right):
-    """Rank, equilibrated null space and every estimability flag equal."""
+    """Rank and every estimability flag equal, and the equilibrated null space up to rounding.
+
+    Rounding turns a null space by about ``eps`` over the weakest kept singular value (Wedin
+    1972, *BIT* 12, 99-111), and ``NULL_LEAK_FLOOR`` lets ``eps / 1e-6`` through from the Gram.
+    """
     assert left.rank == right.rank
     np.testing.assert_array_equal(left.coefficient_estimable(), right.coefficient_estimable())
     one, other = (np.linalg.qr(d.null_basis() * d.column_scale[:, None])[0] for d in (left, right))
     sines = one - other @ (other.T @ one)
-    assert np.linalg.norm(sines) <= 0.01 * rank.SHARED_RANK_POLICY.factor_rcond
+    kept = right.retained_values
+    rounding = np.finfo(float).eps / min(1e-6, np.sqrt(kept.min() / kept.max()))
+    assert np.linalg.norm(sines) <= 10.0 * rounding
 
 
 def _assert_same_bits(left, right):
