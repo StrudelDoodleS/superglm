@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 from superglm._family_link import pair_of
 from superglm._frame import FrameLike, as_eager_frame
 from superglm._link_display import shown_on
+from superglm._warn import warn_caller
 from superglm.features._spline_runtime import circle, on_table, period_of, turned
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import SplineCategorical, SplineNumeric
@@ -386,8 +387,6 @@ def _positive_finite(name: str, value) -> float:
 
 def say_max_error_unread(model, band_max_error: float) -> None:
     """NEON: Warn that a ``band_max_error`` other than the default is not read where terms add up."""
-    from superglm._warn import warn_caller
-
     if shown_on(model).adds and band_max_error != 0.10:
         warn_caller(
             f"NEON: band_max_error={band_max_error:g} is not read on this link: terms add up, and a "
@@ -708,14 +707,12 @@ def _joint_exact_bands(
         errors.append(np.zeros((len(values), 1)))
     all_curves = np.hstack(curves)
     all_errors = np.hstack(errors)
+    # NEON: a relative error is one of a factor or odds ratio; an amount keeps its error limit alone.
+    adds = shown_on(model).adds
     # A band_se near the largest double overflows once SE passes 1; that inf is
     # above the finite relative cap, so the minimum is the cap either way.
     with np.errstate(over="ignore"):
-        tol = band_se * all_errors
-    # NEON: a relative error is one of a factor or odds ratio; an amount keeps its error limit alone.
-    adds = shown_on(model).adds
-    if not adds:
-        tol = np.minimum(tol, np.log1p(band_max_error))
+        tol = np.minimum(band_se * all_errors, np.inf if adds else np.log1p(band_max_error))
     # Only the weights' ratios set the bands, and exact_bands divides by the
     # largest itself, so this changes no band; it keeps the banding's squared
     # error, which no export reads, from refusing weights near the largest double.
@@ -1133,7 +1130,6 @@ def rating_edges(
     """
     edges = _edges_at_stretch_ends(_compute_edges(x, geometry_weight, n_bins, bin_strategy), ends)
     whole, limit = ends.whole, None
-    adds = shown_on(model).adds
     while True:
         lower, top = edges[:-1], np.nextafter(edges[1:], edges[:-1])
         if ends.circle is None:
@@ -1147,7 +1143,7 @@ def rating_edges(
             # NEON: amounts have a unit, so the share of the curve's own movement limits them. A
             # move in the second half of the curve's digits is rounding, which halving never ends.
             rounding = np.sqrt(np.finfo(np.float64).eps) * np.abs(curves).max()
-            least = rounding if adds else np.log1p(band_max_error)
+            least = rounding if shown_on(model).adds else np.log1p(band_max_error)
             limit = np.maximum(least, _STARVED * moves.sum(axis=0) / n_bins)
         cut = np.any(moves > limit, axis=1) & (middle > lower) & (middle <= top)
         if not np.any(cut):
@@ -1638,7 +1634,6 @@ def discretization_impact(
 
     beta = result.beta
     from superglm._utils import weighted_row_sum
-    from superglm._warn import warn_caller
     from superglm.links import is_multiplicative, stabilize_eta
     from superglm.model import base
 
@@ -1666,7 +1661,7 @@ def discretization_impact(
         if name not in grids:
             ispec = model._interaction_specs[name]
             # NEON: a surface is rebuilt with the exp of its amounts beside them, which nothing reads.
-            with np.errstate(over="ignore" if shown.adds else np.geterr()["over"]):
+            with np.errstate(over="ignore" if shown.adds else None):
                 grids[name] = _grid_reconstruction(
                     ispec, _interaction_beta(name), n_bins, grid_nodes(model, ispec, n_bins)
                 )

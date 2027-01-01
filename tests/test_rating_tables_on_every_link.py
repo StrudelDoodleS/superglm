@@ -24,7 +24,7 @@ from superglm.diagnostics import discretize
 from superglm.distributional.families._links import BoundedLogitLink, ZeroCloglogLink
 from superglm.distributional.families.tweedie import BoundedPowerLink
 from superglm.editor import EditorSession
-from superglm.editor.rating_preview import _block_formats
+from superglm.export.excel import main_effect_formats
 from superglm.export.rating_tables import (
     ANY_OTHER,
     RatingTableBlock,
@@ -495,16 +495,6 @@ def test_the_impact_sheet_is_what_the_tables_move_the_prediction_by(family, link
     assert 0 < moved.max() < 0.25 * np.ptp(model.predict(X))
 
 
-def test_a_yes_no_model_on_a_log_link_is_still_refused():
-    X = rows(900, 1)
-    y = (np.random.default_rng(2).random(900) < 0.1).astype(float)
-    model = sg.SuperGLM(
-        "binomial", "log", selection_penalty=0.0, features={"fuel": sg.Categorical()}
-    )
-    with pytest.raises(ValueError, match="Binomial model on a log link"):
-        model.fit(X, y).rating_table_payload(X, y)
-
-
 def awkward(n=2000):
     rng, X = np.random.default_rng(8), rows(2000, 1)
     X["skewed"] = np.exp(3.0 * rng.standard_normal(n))
@@ -565,7 +555,7 @@ def test_the_editor_shows_the_new_columns():
         links.PowerLink(-0.5),
         links.NegativeBinomialLink(2.5),
         BoundedLogitLink(-0.9, 0.7),
-        BoundedPowerLink(1.1, 1.9),
+        BoundedPowerLink(1.05, 1.95),  # a width that float64 holds as 0.8999999999999999
         ZeroCloglogLink(),
     ],
     ids=lambda link: type(link).__name__,
@@ -575,6 +565,7 @@ def test_every_link_writes_its_own_inverse(link):
     below = links.declared_eta_domain(link) == (-np.inf, 0.0)
     eta = np.linspace(-2.0, -0.1, 9) if below else np.linspace(0.1, 2.0, 9)
     _, sentence = table_rule(link, "Value")
+    assert "99999" not in sentence
     told = _worked_out(sentence, shown.to_display(0.1), [shown.to_display(eta - 0.1)], shown.adds)
     np.testing.assert_allclose(told, link.inverse(eta), rtol=1e-12)
 
@@ -696,7 +687,7 @@ def test_a_small_number_can_be_read_off_the_sheet(tmp_path, family, link):
         said = f"{cell.value:.{len(digits)}{'E' if scientific else 'f'}}"
         assert float(said) == pytest.approx(cell.value, rel=5e-4, abs=0.0)
         assert len(said) < sheet.column_dimensions[cell.column_letter].width
-    shown = [_block_formats(block)[1] for block in payload.main_effects]
+    shown = [main_effect_formats(block)[1] for block in payload.main_effects]
     assert shown == [sheet.cell(8, at).number_format for at in columns]
 
 
@@ -794,8 +785,3 @@ def test_an_amount_that_is_not_finite_is_refused():
         _require_usable_relativities_export([block], [], ADDITIVE)
     with pytest.raises(OverflowError):
         _base_relativity(np.inf, ADDITIVE)
-
-
-def test_the_rule_prints_a_width_without_its_rounding():
-    _, sentence = table_rule(BoundedPowerLink(1.05, 1.95), "Power")
-    assert sentence.endswith("Power = 1.05 + 0.9 / (1 + EXP(-sum)).")

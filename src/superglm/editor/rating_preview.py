@@ -111,6 +111,8 @@ def term_rating_table(preview: RatingPreview, term: str) -> dict[str, Any]:
     """``term``'s main-effect block as ``{term, available, reason, columns, rows, ...}``."""
     if preview.payload is None:
         return _unavailable(term, preview.reason or EXPORT_REFUSED, preview.model_revision)
+    from superglm.export.excel import main_effect_formats
+
     tables = preview.payload
     block = tables.blocks.get(term)
     if block is None:
@@ -122,7 +124,7 @@ def term_rating_table(preview: RatingPreview, term: str) -> dict[str, Any]:
         "reason": None,
         "columns": [str(column) for column in table.columns],
         "rows": [[_cell(value) for value in row] for row in table.itertuples(index=False)],
-        "formats": _block_formats(block),
+        "formats": main_effect_formats(block),
         "note": " ".join(filter(None, (tables.lines.get(term), _block_note(block)))) or None,
         "model_revision": preview.model_revision,
     }
@@ -139,16 +141,6 @@ def _unavailable(term: str, reason: str, model_revision: int) -> dict[str, Any]:
         "note": None,
         "model_revision": model_revision,
     }
-
-
-def _block_formats(block) -> list[str | None]:
-    """The number format the workbook gives each column, in the order it applies them."""
-    from superglm.export.excel import _main_effect_number_format
-
-    return [
-        _main_effect_number_format(block, str(column), offset)
-        for offset, column in enumerate(block.table.columns)
-    ]
 
 
 def _block_note(block) -> str | None:

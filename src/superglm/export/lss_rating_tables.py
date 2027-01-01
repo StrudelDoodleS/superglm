@@ -245,13 +245,11 @@ def _categorical_block(
 ) -> RatingTableBlock:
     from superglm.model.separated_levels import separated_labels
 
-    spec, shown = model._specs[name], shown_on(model)
+    spec = model._specs[name]
     levels, values = list(_level_domain(spec) or ()), frame.column_array(column)
     spell = as_cell if isinstance(spec, RandomEffect) else str
-    factors = shown.to_display(sign * prepared.effect)
-    table = level_table(
-        spec, name, values, levels, factors, sample_weight, spell=spell, shown=shown
-    )
+    factors = shown_on(model).to_display(sign * prepared.effect)
+    table = level_table(model, name, values, levels, factors, sample_weight, spell=spell)
     note = None
     if prepared.separated is not None:
         marked = [
@@ -288,6 +286,8 @@ def _parameter_table(
 
     beta = np.asarray(fitted.prediction_coefficients, dtype=np.float64)
     compiled = _compiled_predictor(fitted, parameter).compiled
+    if not (product or compiled.specs or compiled.interaction_specs or offset is not None):
+        raise ValueError("it has no terms, and one amount needs no table.")
     require_no_level_named_any_other(compiled.specs)
     read = SimpleNamespace(  # Model-like view expected by separation block-note helpers.
         _specs=compiled.specs,
@@ -377,8 +377,7 @@ def _parameter_table(
                 "back to the original levels; ungroup the parents to export."
             )
         raw = ispec.reconstruct(beta[fitted.layout.term_slices[f"{parameter}:{name}"]])
-        block = pair_block(name, raw, ispec.parent_names[0], shown, sign)
-        interactions.append(with_blank_cells(block, ispec, compiled.specs, str, shown))
+        interactions.append(with_blank_cells(pair_block(read, name, raw, sign), read, str))
 
     if offset is not None:
         block = _offset_multiplier_block(
@@ -399,16 +398,8 @@ def _parameter_table(
     if sign < 0:
         rule = "reciprocal"
         said = f"{said.removesuffix('.')}; the model's {parameter} is 1 / {quantity}."
-    note = (
-        said
-        if itself
-        else said
-        + _NOTES.get(
-            # Apply the group-CV note when GammaMixtureLSS sits inside a Hurdle as well.
-            key if key in _GROUP_CVS else (type(fitted.family).__name__, parameter),
-            "",
-        )
-    )
+    # Apply the group-CV note when GammaMixtureLSS sits inside a Hurdle as well.
+    noted = key if key in _GROUP_CVS else (type(fitted.family).__name__, parameter)
     label = next(spec.label for spec in fitted.family.parameters if spec.name == parameter)
     return ParameterRatingTable(
         parameter=parameter,
@@ -420,7 +411,7 @@ def _parameter_table(
         base_relativity=_base_relativity(sign * log_base, shown),
         main_effects=main_effects,
         interactions=interactions,
-        note=note,
+        note=said if itself else said + _NOTES.get(noted, ""),
     )
 
 
@@ -520,11 +511,6 @@ def build_lss_rating_table_payload(
     for parameter in model.parameter_names_:
         template = templates[parameter]
         has_offset = bool(sources_of(template)) or (offsets is not None and parameter in offsets)
-        constant = not (template.features or template.interactions or has_offset)
-        shown = transform_for_link(fitted.layout.predictor(parameter).link)
-        if constant and shown.column != RELATIVITY.column:
-            omitted[parameter] = _constant_sentence(fitted, parameter)
-            continue
         try:
             tables.append(
                 _parameter_table(
@@ -540,6 +526,7 @@ def build_lss_rating_table_payload(
                 )
             )
         except (ValueError, OverflowError) as error:
+            constant = not (template.features or template.interactions or has_offset)
             omitted[parameter] = (
                 _constant_sentence(fitted, parameter)
                 if constant
