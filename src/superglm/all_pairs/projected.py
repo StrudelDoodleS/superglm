@@ -183,7 +183,7 @@ class ProjectedProfile:
 
         What they take lies between its value in the stored space and the whole. The probes' mean
         counts by its precision against that range, so noise larger than the range leaves the
-        space's value.
+        space's value, and a term with no range left is not corrected.
         """
         least, turned = np.empty(len(edf) - 1), self.small.solved @ self.vectors
         for j, (at, part) in enumerate(self.fixed.parts):
@@ -191,8 +191,9 @@ class ProjectedProfile:
             least[j] = np.sum(held / (self._values + shrinkage))
         means, most = shares.mean(axis=0), edf[:-1]
         noise = np.var(shares[:, :-1], axis=0, ddof=1) / len(shares)
-        room = np.maximum(most - least, np.finfo(float).tiny) ** 2
-        taken = least + (-means[:-1] - least) * room / (room + noise)
+        room = np.maximum(most - least, 0.0) ** 2
+        trust = np.divide(room, room + noise, where=room > 0.0, out=np.zeros_like(room))
+        taken = least + (-means[:-1] - least) * trust
         return np.append(most - np.clip(taken, least, most), means[-1])
 
     def _coupling(self, pull: NDArray, pairs: NDArray, shrinkage: float) -> NDArray:

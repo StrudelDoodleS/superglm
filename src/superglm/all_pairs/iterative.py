@@ -96,8 +96,8 @@ def _shrinkage_error(point: Point) -> float:
     The probes disturb every score; the information carries that to all parameters together. Over
     1,100 fits of random books the error against the exact route had an rms of 1.1 of these.
     """
-    if not np.isfinite(point.shrinkage):
-        return np.nan
+    if not np.isfinite(point.shrinkage) or not point.energy[-1] > 0.0:
+        return np.nan  # the scores then say nothing of the shrinkage
     ratio = point.energy / point.scale
     on = ratio > 0.0
     root = np.sqrt(ratio[on])
@@ -225,6 +225,8 @@ class _Search:
         if check:
             scale = scale[:, 1:] - own @ (own.T @ squares @ scale[:, 1:])
         values, vectors = np.linalg.eigh(scale.T @ squares @ scale)
+        if not (check or values[-1] > 0.0):
+            return None  # nothing is left to add
         clear = int(np.sum(values > max(SPACE_FLOOR * values[-1], _MET)))
         clear = clear if check else max(clear, 1)
         needed = 2 * first + max(int(np.sum(values > _LEFT_OUT)), 1)

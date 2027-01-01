@@ -37,8 +37,9 @@ class PairsFit:
     when not estimable; ``named_edf`` one per penalty, effective coefficients of its penalised
     directions, so unpenalised directions are not counted; ``pairs_edf`` the same for the pairs;
     ``log_shrinkage_error`` standard error of log shrinkage from the random probes, 0 on the direct
-    route, nan when the iterative route chose no pairs; ``solve_error`` bound on the weighted root
-    mean square distance of ``fitted`` from the converged fit at these smoothing values;
+    route, nan when the iterative route chose no pairs or they explain nothing; ``solve_error``
+    bound on the weighted root mean square distance of ``fitted`` from the converged fit at these
+    smoothing values;
     ``rounds`` times the smoothing was re-estimated; ``products`` vectors passed to the kernel;
     ``route`` "named only" when no pair is left to fit; ``converged`` false when a limit stopped it.
     """
