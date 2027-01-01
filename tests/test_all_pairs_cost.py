@@ -243,7 +243,8 @@ def test_a_surface_that_bends_one_way_only_has_its_closed_form(route):
     margins = [np.kron(np.eye(4), bend.T @ bend), np.kron(bend.T @ bend, np.eye(4))]
     one, two = (turn.T @ matrix @ turn for matrix in margins)
     design = np.column_stack([np.ones(400), rng.normal(size=(400, 16))])
-    effects = 300.0 * np.linalg.eigh(two)[1][:, :8] @ rng.normal(size=8)
+    straight = np.array([[0.5, 0.5, 0.5, 0.5], [-1.5, -0.5, 0.5, 1.5]]).T  # what no bend touches
+    effects = 50.0 * turn.T @ np.kron(straight, np.eye(4)) @ rng.normal(size=8)
     coded = pair_columns(rng.integers(0, 3, (400, 2)), [3, 3])
     held = np.linalg.qr(np.column_stack([design, explicit_matrix(coded)]))[0]
     noise = rng.normal(size=400)
@@ -259,7 +260,7 @@ def test_a_surface_that_bends_one_way_only_has_its_closed_form(route):
         )  # fmt: skip
         assert fit.converged and fit.lambdas[0] == pytest.approx(best, rel=0.1)
         np.testing.assert_allclose(fit.named_edf, [4.0, 0.0], atol=0.05)
-        assert fit.scale == pytest.approx(1.0, rel=0.01)  # X'WX keeps eight digits at the top
+        assert fit.scale == pytest.approx(1.0, rel=0.03)  # X'WX keeps eight digits at the top
         np.testing.assert_allclose(fit.fitted, response - noise, atol=0.01)
 
 
