@@ -9,7 +9,7 @@
 | `NegativeBinomial(theta=1.0)` | V(μ) = μ + μ²/θ | log | Overdispersed counts and rates |
 | `Gamma()` | V(μ) = μ² | log | Positive continuous outcomes (e.g. durations, costs, claim severity) |
 | `Tweedie(p=1.5)` | V(μ) = μᵖ | log | Non-negative outcomes with zeros (e.g. rainfall, pure premium) |
-| `Binomial()` | V(μ) = μ(1 − μ) | logit | NEON: Yes/no outcomes, one trial a row or several |
+| `Binomial()` | V(μ) = μ(1 − μ) | logit | Binary outcomes (0/1) and multi-trial proportions |
 
 The native API examples below assume `features` is an explicit mapping from
 input columns to feature specs, such as `{"age": Numeric()}`. SuperGLM does
@@ -27,10 +27,11 @@ model.fit(df, y)
 probabilities = model.predict(df)  # returns P(Y=1)
 ```
 
-### NEON: Rows of several trials
+### Rows of several trials
 
-NEON: A row can stand for several yes/no trials, such as 30 yeses in 200 trials. Pass the share of
-yeses as `y` and the number of trials as `sample_weight`:
+A row can represent several independent yes/no trials, such as 30 successes in 200 trials. Pass
+the proportion of successes as `y` and the number of trials as `sample_weight` under the default
+`weight_semantics="prior"` (matching R's `glm(..., weights = trials)`):
 
 ```python
 import pandas as pd
@@ -43,45 +44,49 @@ model = SuperGLM(family="binomial", selection_penalty=0, features={"subject": Ca
 model.fit(letters, letters["opened"] / letters["sent"], sample_weight=letters["sent"])
 ```
 
-NEON: The same rows written out one a trial, 0 or 1 each, give the same curves, standard errors,
-degrees of freedom and p-values, as long as both fits have the same knots and the same value for
-blanks. R's `glm` takes the same two inputs (`weights = trials`). What differs from the rows
-written out:
+Pass the same `sample_weight` to every method that takes `y` (`metrics`, `drop1`,
+`cross_validate`, `compare`, `actual_expected_table`, `offset_check`, and the other row-scoring
+diagnostics).
 
-- **NEON: Log likelihood, AIC and BIC.** They count the ways to choose each row's yeses among its
-  trials, a constant that no comparison of models on the same rows sees.
-- **NEON: Deviance.** It is measured from the model that fits each row's share exactly, so
-  `explained_deviance` says how much of the spread between rows the model explains.
-- **NEON: Overdispersion can be seen.** `metrics().pearson_chi2` divided by `n - effective_df` is
-  near 1 when the trials of a row are independent with one chance, and above 1 when rows vary more
-  than that. Quantile residuals and the checks built on them see it too. On rows of one trial
-  neither can.
-- **NEON: What counts rows and not trials.** A row of 200 trials counts once in the average that
-  a blank reads (`missing="average"`), in knots placed by `knot_strategy="quantile_rows"` or
-  `"quantile_tempered"`, in the average a curve is centred on, and in BIC (as in R).
-- **NEON: Errors measured from the spread between rows.** `sandwich_covariance()` without
-  `cluster=`, `offset_check()`, `curve_check()`, `compare()` and `vuong_test()` take each row as
-  one observation, whatever its trials. Written out, each trial is one, so these errors differ.
+**What comes out.** Expanding the rows to one 0/1 row per trial gives the same curves, standard
+errors, degrees of freedom and p-values whenever both fits use the same knots and blank-row
+values. Three outputs reflect the grouped trial structure directly:
 
-NEON: To count trials in both, pass each row twice, as `y = 1` with its yeses and `y = 0` with its
-noes as `sample_weight`, and set `weight_semantics="frequency"`. That is the written-out fit.
+- **Log-likelihood, AIC and BIC** include the binomial coefficient counting the ways to choose
+  each row's successes among its trials—an additive constant that cancels when comparing models
+  on the same rows.
+- **Deviance** is measured against the saturated model that matches each row's proportion, so
+  `explained_deviance` shows how much of the between-row variation the model explains.
+- **Overdispersion is visible.** `metrics().pearson_chi2 / (n - effective_df)` sits near 1 when
+  trials within a row are independent with a common probability, and rises above 1 when rows
+  vary more than that; quantile residuals and the diagnostic checks built on them detect it too.
+  On single-trial 0/1 rows, neither can.
 
-NEON: Pass the same trials to every method that takes `y`: `metrics`, `drop1`, `cross_validate`,
-`compare`, `actual_expected_table`, `offset_check`. Rules:
+**Where rows are counted rather than trials.** Under `weight_semantics="prior"`, each grouped row
+counts once regardless of its trial count in model geometry (`missing="average"`, knots placed by
+`knot_strategy="quantile_rows"` or `"quantile_tempered"`, and curve centring), in BIC (as in R),
+and in diagnostics or standard errors estimated from between-row spread (`sandwich_covariance()`
+without `cluster=`, `offset_check()`, `curve_check()`, `compare()`, and `vuong_test()`). To count
+individual trials in all of these, pass each row twice—as `y = 1` with its successes and `y = 0`
+with its failures in `sample_weight`—and set `weight_semantics="frequency"`, which reproduces the
+expanded one-trial-per-row fit.
 
-- NEON: A share is read as the nearest whole number of yeses over its trials, by the fit and by
-  every score: 0.333 of 3 is one yes, so 1/3. It may lie less than 0.001 from that count. R's `glm`
-  warns once the count is 0.001 off, and fits the share as typed. A share further off is refused;
-  `np.rint(y * trials) / trials` repairs shares rounded to fewer decimals. Above 500 trials every
-  share lies that close to a whole count, so this check says nothing there.
-- NEON: The trials must be whole numbers. One that came through arithmetic, such as `0.07 * 100`,
-  is read as 7.
-- NEON: Leave a row of 0 trials out before dividing: its share is 0/0, which is no number, and the
-  fit refuses it.
-- NEON: Shares need `weight_semantics="prior"`, the default. Under `"frequency"` and `"case"` a
-  weight says how often a row of 0 or 1 occurred.
-- NEON: A share that is not a count out of a number, such as the part of a day spent asleep, needs
-  `SuperLSS` with `BetaLSS`.
+**Input rules.**
+
+- **Snapping proportions to whole counts:** Both fitting and scoring read each proportion as the
+  nearest whole number of successes over its trials (for example, `0.333` of 3 trials becomes
+  `1/3`). A proportion must lie strictly within `0.001` of that whole count, so three decimal
+  places are enough (R's `glm` warns once the count is `0.001` off and fits the typed proportion
+  as-is). Proportions further off are refused; `np.rint(y * trials) / trials` rounds coarser
+  inputs to whole counts. Above 500 trials every value lies within `0.001` of a whole count, so
+  precision lost at input cannot be detected there.
+- **Whole trial counts and zero-trial rows:** Trial counts must be whole numbers, with tiny
+  floating-point drift such as `0.07 * 100` snapped back to `7`. Filter out zero-trial rows
+  before dividing: `0 / 0` produces `NaN`, which the fit refuses.
+- **Weight contract and continuous proportions:** Grouped proportions require
+  `weight_semantics="prior"` (the default); under `"frequency"` and `"case"`, `sample_weight`
+  weights 0/1 rows rather than counting trials. For a proportion that is not a count out of a
+  number of trials (such as the fraction of a day spent asleep), use `SuperLSS` with `BetaLSS`.
 
 The default link is logit. Alternative links can be passed via `link=`:
 
@@ -751,6 +756,7 @@ There is no quasi-Poisson or quasi-binomial path: Poisson and Binomial pin
 `phi = 1` with no overdispersion escape hatch. For overdispersed counts use
 `NegativeBinomial("auto")` (theta absorbs the overdispersion) or a Tweedie
 in `1 < p < 2`; for overdispersed binary data no shipped family applies.
-NEON: A binomial row may hold several trials (see *Rows of several trials* above). Rows
-that vary more than the binomial allows show it in Pearson's statistic, and standard
-errors then read too small; `cluster=` widens them for rows that share a group.
+A binomial row may represent several trials (see *Rows of several trials* above). When rows
+vary more than the binomial model allows, Pearson's statistic reveals the overdispersion and
+model-based standard errors are too narrow; passing `cluster=` widens them for rows that share
+a group.

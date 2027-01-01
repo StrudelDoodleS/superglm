@@ -322,9 +322,10 @@ UNIT_INTERVAL = MeanDomain(positive=True, upper=1.0, clip=(1e-7, 1 - 1e-7), star
 class ResponseSupport:
     """The responses a family's density is defined on; ``check`` refuses any other.
 
-    NEON: Nonnegative, strictly positive when ``positive``, or between 0 and 1
-    when ``share``. ``family`` names the class in the refusal, so a subclass is
-    refused in its parent's words.
+    Accepts responses in ``[0, 1]`` when ``share`` is set, strictly positive
+    responses when ``positive`` is set, and non-negative responses otherwise.
+    ``family`` names the class in the refusal, so a subclass is refused under
+    its parent's name.
     """
 
     family: str
@@ -336,9 +337,10 @@ class ResponseSupport:
             bad = (y < 0.0) | (y > 1.0)
             if np.any(bad):
                 raise ValueError(
-                    f"NEON: {self.family} family requires y between 0 and 1, but found "
-                    f"{int(np.sum(bad))} values outside (e.g. {np.unique(y[bad])[:5]}). If y "
-                    "counts the yeses, pass y / trials as y and sample_weight=trials."
+                    f"{self.family} family requires y in [0, 1] (0/1 or a success proportion), "
+                    f"but found {int(np.sum(bad))} outside [0, 1] "
+                    f"(e.g. {np.unique(y[bad])[:5]}). If y holds success counts, "
+                    "pass y / trials as y and sample_weight=trials."
                 )
         elif self.positive:
             if np.any(y <= 0.0):
@@ -663,20 +665,20 @@ class NegativeBinomial:
 
 
 class Binomial:
-    """NEON: Binomial distribution of a share of yeses, with variance ``V(mu) = mu * (1 - mu)``.
+    """Binomial distribution for 0/1 outcomes or multi-trial proportions, ``V(mu) = mu * (1 - mu)``.
 
-    NEON: ``y`` is 0 or 1 for a row of one trial. For a row of several trials it is the share
-    of yeses, with the number of trials as ``sample_weight`` under the default
-    ``weight_semantics="prior"``: 30 yeses in 200 trials is ``y = 0.15`` at weight 200. The same
-    rows written out one a trial give the same model, given the same knots and the same value for
-    blanks: knots placed by ``"quantile_rows"`` or ``"quantile_tempered"``, the average of
-    ``missing="average"`` and BIC count rows, not trials. Errors measured from the spread between
-    rows (``sandwich_covariance()`` without ``cluster=``, ``offset_check()``, ``curve_check()``,
-    ``compare()``, ``vuong_test()``) take each row as one observation. Rows of 0 and 1 under
-    ``weight_semantics="frequency"``, where a weight says how often a row occurred, count trials.
-    A share is read as the nearest whole count of yeses over its trials and may lie less than
-    0.001 from it, so three decimals are enough. Fractional weights fit on rows of 0 and 1, with
-    a :class:`PriorWeightLatticeWarning`.
+    For single-trial rows, ``y`` is 0 or 1. For multi-trial rows under the default
+    ``weight_semantics="prior"``, ``y`` is the proportion of successes in ``[0, 1]`` and
+    ``sample_weight`` is the integer number of trials (for example, 30 successes in 200 trials
+    is ``y = 0.15`` with ``sample_weight = 200``). Expanding the rows to one trial per row gives
+    the same fitted model whenever both fits use the same knots and blank-row values. Under
+    ``"prior"``, knots placed by ``"quantile_rows"`` or ``"quantile_tempered"``, curve centring,
+    ``missing="average"``, BIC and row-dispersion diagnostics (``sandwich_covariance()`` without
+    ``cluster=``, ``offset_check()``, ``curve_check()``, ``compare()``, ``vuong_test()``) count
+    rows rather than trials; supply paired 0/1 rows under ``weight_semantics="frequency"`` to
+    count trials there. Proportions snap to the nearest integer count over their trials and must
+    lie within ``0.001`` of it (three decimal places suffice up to 500 trials). Fractional prior
+    weights are permitted only on 0/1 rows and emit :class:`PriorWeightLatticeWarning`.
     """
 
     mean_domain = UNIT_INTERVAL
@@ -703,13 +705,14 @@ class Binomial:
         return -2.0 * np.ones_like(mu)
 
     def deviance_unit(self, y: NDArray, mu: NDArray) -> NDArray:
-        """NEON: Binomial unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
+        """Binomial unit deviance: 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]."""
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
         if np.any((y > 0.0) & (y < 1.0)):
-            # NEON: D(y, μ) + D(1-y, 1-μ), D(a, m) = a log(a/m) - a + m: never below 0 near y = μ.
+            # Sum D(y, μ) + D(1-y, 1-μ) with D(a, m) = a log(a/m) - a + m >= 0 to avoid
+            # cancellation below 0 near y = μ.
             exact = _poisson_half_deviance(y, mu_safe) + _poisson_half_deviance(1 - y, 1 - mu_safe)
             return 2 * exact
-        # NEON: At y of 0 or 1 the model that fits each row exactly has log likelihood 0.
+        # On 0/1 rows the saturated log-likelihood is 0.
         return -2 * (y * np.log(mu_safe) + (1 - y) * np.log1p(-mu_safe))
 
     def log_likelihood(self, y: NDArray, mu: NDArray, weights: NDArray, phi: float = 1.0) -> float:
@@ -847,7 +850,7 @@ def validate_response(y: NDArray, family: Distribution) -> None:
     """Validate the response vector for the given family.
 
     Raises ValueError for a response outside the family's declared
-    ``response_support`` (NEON: outside 0 to 1 for binomial, negative for Poisson),
+    ``response_support`` (outside ``[0, 1]`` for binomial, negative for Poisson),
     then runs the family's own ``validate_response`` hook.
     """
     if not np.all(np.isfinite(y)):

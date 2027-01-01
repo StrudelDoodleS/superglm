@@ -106,7 +106,7 @@ def _are_its_rows(model, X, y) -> bool:
     fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
     at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
     if isinstance(model._distribution, Binomial) and np.shape(y) == np.shape(model._fit_weights):
-        # NEON: A share typed as 0.333 of 3 is the fit's 1 / 3.
+        # Snap typed proportions (e.g. 0.333 of 3 -> 1/3) to match the fit's stored response.
         y = whole_yeses(np.asarray(y, dtype=np.float64), model._fit_weights)
     if held is None:  # Released state, update(), or early save without _fit_data_guard.
         return fitted is None or fitted.matches_rows(X, y, **at)

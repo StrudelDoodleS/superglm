@@ -524,9 +524,9 @@ def _expected_refusals(family: Case) -> tuple[str | None, ...]:
         return tuple(
             None
             if 0.0 <= y <= 1.0
-            else "NEON: Binomial family requires y between 0 and 1, but found 1 values outside "
-            f"(e.g. {np.array([y])}). If y counts the yeses, pass y / trials as y and "
-            "sample_weight=trials."
+            else "Binomial family requires y in [0, 1] (0/1 or a success proportion), "
+            f"but found 1 outside [0, 1] (e.g. {np.array([y])}). If y holds success counts, "
+            "pass y / trials as y and sample_weight=trials."
             for y in (-1.0, 0.0, 0.5, 1000.0)
         )
     if family.label == "hooked family":

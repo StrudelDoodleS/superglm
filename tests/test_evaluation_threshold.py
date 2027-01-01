@@ -1661,7 +1661,8 @@ def test_an_outcome_between_a_count_laws_whole_numbers_has_its_step_where_it_fal
     not whole numbers. Mutation checks: holding each threshold's event across its cell gives
     the Poisson an area of 0.212 against a CRPS of 0.344 at 0.5 (as the review found).
 
-    NEON: A binomial share of one trial is refused, as the fit refuses it."""
+    For ``binomial``, interior proportions with unit trial weights are refused with the fit's
+    error rather than scored as single-trial outcomes."""
     if family == "binomial":
         X, y = pd.DataFrame(index=range(4)), np.array([0.3, 0.9, 0.0, 1.0])
         with pytest.raises(ValueError, match="sample_weight=trials"):
@@ -1776,8 +1777,8 @@ class _CountedCdf:
 def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeypatch):
     """Three hundred binomial shares of 90,000 to 110,000 trials each (prior weights), at
     chances near 1e-4, 0.3 and 0.97, with outcomes from the law, at 0 and 1 (runs of about
-    30,000 cells whose Brier term is 1), and (NEON) between whole counts inside and outside
-    the law, where each is read at the nearest whole one.
+    30,000 cells whose Brier term is 1), and proportions between whole counts inside and
+    outside the bulk of the law, which are snapped to their nearest whole count.
     The CRPS is ``sum_k (F(k) - 1{s <= k})^2`` over every cell of the support, written out
     here with ``math.fsum`` from the incomplete beta's ``F(k)`` below ``s`` and ``1 - F(k)`` from it
     (on a row at chance 1e-4 within 7e-16 of a 40-digit sum, where SciPy's ``bdtr`` is 2e-12
@@ -1959,8 +1960,8 @@ def test_a_count_laws_log_score_off_its_lattice_is_the_fits_quasi_likelihood_and
     Mutation checks: without the warning the fractional case is silent; testing ``y`` rather
     than ``w y`` warns on the rates.
 
-    NEON: A binomial share without its trials is refused instead, as the fit refuses it: with its
-    trials it is a whole count, and the score of one trial is not its law's."""
+    For ``binomial``, interior proportions without trial weights are refused with the fit's
+    error instead of warning, because a multi-trial proportion cannot be scored as one trial."""
     model = _count_glm(family)
     X = pd.DataFrame(index=range(4))
     if family == "binomial":
@@ -2066,8 +2067,8 @@ def test_an_outcome_below_a_laws_support_is_refused_in_words_on_every_law_route(
             rf"^1 of 4 rows have an outcome below 0, where a {name} law gives no probability "
             r"\(rows \[1\]\)"
         )
-        if name == "Binomial":  # NEON: refused in the words of the fit
-            refusal = r"^NEON: Binomial family requires y between 0 and 1, .*\[1\.5\]"
+        if name == "Binomial":  # Refused with the fit's response-support error.
+            refusal = r"^Binomial family requires y in \[0, 1\].*\[1\.5\]"
         y = outcomes[name]
         with pytest.raises(ValueError, match=refusal):
             sg.crps_by_threshold(model, X, y)

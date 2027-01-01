@@ -408,8 +408,9 @@ def reml_laml_objective(
         # A binomial state read on the likelihood's own rows where the working
         # clip holds one (``solvers.clip_rows``): its deviance is ``-2 log L``
         # at the unclipped predictor, which the clipped mean below is not.
-        # NEON: Less the log likelihood of each row's own share, which the sum
-        # below leaves out too: one constant for every state a search compares.
+        # For multi-trial proportions, deviance subtracts each row's saturated
+        # log-likelihood, which the unheld branch below omits; subtracting it here
+        # keeps the REML criterion continuous across the clip boundary.
         nll = 0.5 * result.deviance - float(np.sum(sample_weight * own_share_log_lik(y)))
     else:
         if mu is None:

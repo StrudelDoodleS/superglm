@@ -97,7 +97,8 @@ class TestValidateResponse:
         validate_response(np.array([0.0, 1.0, 0.0, 1.0]), Binomial())
 
     def test_a_share_is_a_response(self):
-        """NEON: A share needs its trials, which the weight check reads, not this one."""
+        """Pins that ``validate_response`` accepts proportions in ``[0, 1]`` for ``Binomial``,
+        as refusing them here would block multi-trial rows before trial counts are checked."""
         validate_response(np.array([0.0, 0.5, 1.0]), Binomial())
 
     def test_count_data_raises(self):

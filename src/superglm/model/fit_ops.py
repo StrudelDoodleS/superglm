@@ -2763,7 +2763,7 @@ def _prime_fit_caches(
     if model_reads_offset(model):
         X_ref = as_eager_frame(offset_frame(model, X_ref, offset_ref)).native
     model._fit_X_ref = X_ref
-    # NEON: Shares that were typed are kept as the fit read them.
+    # Keep the snapped proportions the fit used when typed shares were rounded to whole counts.
     model._fit_y_ref = y_ref if np.array_equal(y_ref, y_arr) else y_arr
     model._fit_sample_weight_ref = sample_weight_ref
     if sample_weight_ref is None:

@@ -1009,8 +1009,12 @@ def _binomial_law(
 
 
 def binomial_tails(p: NDArray, q: NDArray, yes: NDArray, trials: NDArray) -> tuple[NDArray, ...]:
-    """NEON: ``P(C < k)``, ``P(C <= k)``, ``P(C >= k)`` and ``P(C > k)`` of each row's count ``k = yes``,
-    each read on its own side, with ``P(C < k) <= P(C <= k)`` kept through rounding."""
+    """Return ``(P(C < k), P(C <= k), P(C >= k), P(C > k))`` for ``C ~ Binomial(trials, p)``.
+
+    Each tail is evaluated directly on its own side from ``p`` and its complement ``q`` at
+    ``k = yes``, clamping ``P(C <= k) >= P(C < k)`` and ``P(C > k) <= P(C >= k)`` against
+    floating-point rounding.
+    """
     law, at = _binomial_law(p, q, yes, trials)[0], np.arange(len(p))
     below, own = (yes - 1.0) / trials, yes / trials
     less, from_own = law.point(below, at), law.point(below, at, above=True)
@@ -1060,17 +1064,15 @@ _BINOMIAL_BLOCK = 1 << 20
 
 
 def _binomial_crps(p: NDArray, q: NDArray, s: NDArray, n: NDArray) -> NDArray[np.float64]:
-    """NEON: ``crps(C, s) = sum_k (F(k) - 1{s <= k})^2`` over cells ``k = 0, ..., n - 1``, ``C``
-    binomial of ``n`` trials, at a whole count ``s``.
+    """Return ``sum_k (F(k) - 1{s <= k})^2`` over ``k = 0, ..., n - 1`` for integer count ``s``.
 
-    The sum runs over the whole support (Jordan, Krueger and Lerch 2019, *J. Stat. Softw.*
-    90(12), Appendix A.5). Below a cell ``lo`` each term is within ``2 F(lo)`` of 0 or 1, and
-    above ``hi`` within ``2 S(hi)``, so a row sums ``F(k)^2`` below ``s`` and ``S(k)^2`` from it
-    (the side that keeps its digits) on ``[lo, hi]`` and counts the 1s outside. The window
-    holds once ``2 (lo F(lo) + (n - 1 - hi) S(hi))`` is at most ``u`` times the score, and
-    otherwise doubles; the first reaches ten standard deviations each side, so a row reads
-    about ``20 sqrt(n p q)`` cells, whatever its trials. ``q`` is the model's complement of
-    ``p``, which every probability, bound and spread here reads.
+    Evaluates the CRPS of ``C ~ Binomial(n, p)`` over its support (Jordan, Krueger and Lerch
+    2019, *J. Stat. Softw.* 90(12), Appendix A.5). Below ``lo`` each term is within ``2 F(lo)``
+    of 0 or 1, and above ``hi`` within ``2 S(hi)``, so each row sums ``F(k)^2`` below ``s`` and
+    ``S(k)^2`` from ``s`` on ``[lo, hi]`` and counts the 1s outside. The window stops once
+    ``2 (lo F(lo) + (n - 1 - hi) S(hi))`` is at most ``u`` times the score, otherwise doubling;
+    the first window spans ten standard deviations each side (about ``20 sqrt(n p q)`` cells).
+    ``q`` is the model's complement of ``p``, read by every probability, bound and spread here.
     """
     total = np.empty(len(p))
     half = np.ceil(_BINOMIAL_REACH * np.sqrt(n * p * q)) + _BINOMIAL_CELLS

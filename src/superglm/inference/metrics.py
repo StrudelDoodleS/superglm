@@ -667,7 +667,7 @@ class ModelMetrics:
 
         self._weight_semantics = model_weight_semantics(model)
         self._y, self._weights = np.asarray(y, dtype=np.float64), cast("NDArray", sample_weight)
-        if y is not _mu:  # NEON: ``training_leverage`` gives the mean in place of a response.
+        if y is not _mu:  # training_leverage passes fitted means in place of observed responses.
             self._y, self._weights = rows_of(model, self._y, sample_weight)
         n = len(self._y)
         self._offset = np.zeros(n) if offset is None else np.asarray(offset, dtype=np.float64)
@@ -1231,9 +1231,9 @@ class ModelMetrics:
         saturated = np.zeros(n, dtype=bool)
 
         if isinstance(self._family, Binomial):
-            # NEON: One trial splits [0, 1] at 1 - mu. Several trials read the binomial law of
-            # the count of yeses below. A fractional prior weight has no law and is read as one
-            # trial (warned at fit time by PriorWeightLatticeWarning).
+            # Single-trial rows split [0, 1] at 1 - mu; multi-trial rows invert their
+            # Binomial(trials, mu) law below. Fractional prior weights define no discrete
+            # binomial law and fall back to a single trial (warned via PriorWeightLatticeWarning).
             non_event = 1.0 - mu
             log_event, log_non_event = log(mu), log(non_event)
             if self._held is not None:

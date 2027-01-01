@@ -341,7 +341,7 @@ def _unit_deviance(family: Any, y: NDArray, mu: NDArray) -> tuple[NDArray, NDArr
     """``family.deviance_unit(y, mu)`` of one block, and the rows left to that method."""
     kind, none = type(family), _NO_ROWS
     if kind is NegativeBinomial or (kind is Binomial and np.any((y > 0.0) & (y < 1.0))):
-        # compiled, in chunks of its own; NEON: a share's has the term of the exact fit
+        # NegativeBinomial is compiled in its own chunks; binomial shares need the saturated term.
         return family.deviance_unit(y, mu), none
     if kind is Binomial:
         first, second, out, rest = np.empty((4, y.size))

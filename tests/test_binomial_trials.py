@@ -1,7 +1,7 @@
-"""NEON: Binomial rows of several trials: ``y`` the share of yeses, ``sample_weight`` the trials.
+"""Multi-trial binomial responses: ``y`` as success proportion, ``sample_weight`` as trial count.
 
-NEON: The reference is the same data written out one row a trial, R's ``glm`` on one small
-table, and the binomial law from ``scipy.stats``.
+Verified against expanded one-trial-per-row fits, R 4.5's ``glm``, and ``scipy.stats.binom``
+(plus ``scipy.stats.poisson`` in the rare-event limit).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ KNOTS = {"knots": [2.0, 4.0, 6.0, 8.0], "boundary": (0.0, 10.0)}
 
 
 def _table(seed: int = 1, n: int = 150, most: int = 60):
-    """NEON: Rows of 2 to ``most`` trials: the columns, the yeses and the trials."""
+    """Return synthetic features, success counts and integer trial counts (2 to ``most``)."""
     rng = np.random.default_rng(seed)
     X = pd.DataFrame({"x": rng.uniform(0.0, 10.0, n), "g": rng.choice(list("abc"), n)})
     trials = rng.integers(2, most + 1, n)
@@ -36,7 +36,7 @@ def _table(seed: int = 1, n: int = 150, most: int = 60):
 
 
 def _written_out(X, yes, trials):
-    """NEON: The same table with one row a trial, 0 or 1 each."""
+    """Expand grouped trial rows into one 0/1 row per trial."""
     each = trials.astype(int)
     rows = np.repeat(np.arange(len(X)), each)
     place = np.concatenate([np.arange(count) for count in each])
@@ -65,8 +65,9 @@ def shifted(fitted):
     [("logit", False), ("probit", False), ("cloglog", False), ("log", False), ("log", True)],
 )
 def test_shares_give_the_model_of_the_rows_written_out(link, discrete):
-    """NEON: Without trials in every sum the curves, errors, degrees of freedom or p-values differ.
-    The log likelihoods differ by the log of each row's "trials choose yes" alone."""
+    """Pins parity with one-trial-per-row fits across four links and ``discrete=True``, as
+    omitting trial counts from any sum shifts curves, standard errors, EDF, log-likelihood
+    (beyond the binomial coefficients) or ``drop1`` p-values."""
     X, yes, trials = _table()
     share, (long, each) = yes / trials, _written_out(X, yes, trials)
     model = _model(link=link, discrete=discrete).fit_reml(X, share, sample_weight=trials)
@@ -86,9 +87,9 @@ def test_shares_give_the_model_of_the_rows_written_out(link, discrete):
 
 
 def test_the_plain_fit_reads_as_r_glm():
-    """NEON: R 4.5's ``glm(yes / trials ~ x + g, binomial, weights = trials)``: coefficients,
-    deviance against the model that fits each share, log likelihood, AIC, BIC (over rows) and
-    deviance residuals. Without the exact-fit term the deviance is 462 instead of 1.68."""
+    """Pins coefficients, saturated-adjusted deviance, null deviance, log-likelihood, AIC,
+    BIC (over rows) and deviance residuals against R 4.5's ``glm(..., weights = trials)``;
+    omitting the saturated term inflates deviance from 1.68 to about 462."""
     X = pd.DataFrame({"x": np.linspace(-1.5, 2.0, 8), "g": list("abababab")})
     trials = np.array([12.0, 200.0, 3.0, 45.0, 80.0, 7.0, 150.0, 1.0])
     yes = np.array([2.0, 61.0, 1.0, 20.0, 38.0, 5.0, 110.0, 1.0])
@@ -113,8 +114,8 @@ def test_the_plain_fit_reads_as_r_glm():
 
 
 def test_quantile_residuals_and_law_scores_read_each_rows_trials(fitted):
-    """NEON: A residual is drawn in the jump of the row's own binomial law, and the log score and
-    CRPS are that law's. Read as one trial, a share would sit in the jump of a 0 or a 1."""
+    """Pins multi-trial binomial quantile residuals, log score and CRPS against
+    ``scipy.stats.binom``; reading a proportion as one trial places it in a 0/1 interval."""
     X, yes, trials, model = fitted
     share, p = yes / trials, model.predict(X)
     pit = stats.norm.cdf(
@@ -134,12 +135,12 @@ def test_quantile_residuals_and_law_scores_read_each_rows_trials(fitted):
 
 @pytest.mark.parametrize(("extra", "fits"), [(False, True), (True, False)])
 def test_checks_pass_the_binomial_law_and_see_twice_its_variance(extra, fits):
-    """NEON: Overdispersion shows on rows of several trials, in Pearson's statistic and in the
-    residual checks against simulated rows. Draws of one trial a row would flag the right law."""
+    """Pins that Pearson dispersion and simulated residual checks (QQ and PIT) pass true
+    binomial rows and flag twice-variance overdispersion, where single-trial draws fail."""
     rng = np.random.default_rng(80)
     X, _, trials = _table(seed=8, n=1200)
     p = 0.3 + 0.1 * np.sin(0.6 * X["x"].to_numpy())
-    if extra:  # NEON: a beta-binomial of variance 2 n p (1 - p)
+    if extra:  # Beta-binomial with dispersion 2 (variance 2 n p (1 - p)).
         size = np.maximum(trials - 2.0, 1e-3)
         p = rng.beta(p * size, (1.0 - p) * size)
     share = rng.binomial(trials.astype(int), p) / trials
@@ -161,12 +162,13 @@ def test_checks_pass_the_binomial_law_and_see_twice_its_variance(extra, fits):
         ([0.15, 0.4], [200.0, 5.0], "frequency", 'weight_semantics="prior"'),
         ([0.15, 0.4], [200.0, 5.0], "case", 'weight_semantics="prior"'),
         ([0.15, 0.37], [200.0, 5.0], "prior", r"np.rint\(y \* trials\) / trials"),
-        ([0.15, 0.4], [200.0, 2.5], "prior", r"2\.5\)\. Pass the whole number of trials behind"),
+        ([0.15, 0.4], [200.0, 2.5], "prior", r"2\.5\)\. Pass the integer number of trials"),
     ],
 )
 def test_a_share_without_its_trials_is_refused_with_what_to_type(y, trials, semantics, said):
-    """NEON: Counts for shares, no trials, weights that repeat rows, and shares of no whole count
-    would each fit a different model in silence."""
+    """Pins that raw counts, omitted trials, non-prior weight contracts, fractional trials
+    and off-lattice proportions are refused with remediation guidance instead of fitting
+    an unintended model silently."""
     X = pd.DataFrame({"x": [0.0, 1.0]})
     model = sg.SuperGLM(family="binomial", features={}, weight_semantics=semantics)
     with pytest.raises(ValueError, match=said):
@@ -174,7 +176,7 @@ def test_a_share_without_its_trials_is_refused_with_what_to_type(y, trials, sema
 
 
 def _readers(model, other, shifted, X, y, trials):
-    """NEON: Every reader that takes rows, as a call on ``y`` and ``trials``."""
+    """Return every public scoring and diagnostic reader bound to ``y`` and ``trials``."""
     given, ones = {"sample_weight": trials}, np.ones(len(X)) if trials is None else trials
     shift, last = np.full(len(X), 0.1), PredefinedSplit(np.where(np.arange(len(X)) < 100, -1, 0))
     held = {"X_val": X, "y_val": y, "sample_weight_val": trials}
@@ -214,12 +216,12 @@ def readers_of(fitted, shifted):
     [
         (lambda k, n: k / n, lambda n: None, "every row has one trial"),
         (lambda k, n: k, lambda n: n, "pass y / trials as y and sample_weight=trials"),
-        (lambda k, n: np.full(len(k), 0.1234), lambda n: n, "no whole number of yeses"),
+        (lambda k, n: np.full(len(k), 0.1234), lambda n: n, "not a whole count of successes"),
     ],
 )
 def test_every_reader_refuses_what_the_fit_refuses(fitted, readers_of, y, w, said):
-    """NEON: Without its trials a share of 0.3 would be scored as one trial, and a count of 8 in 10
-    as 80 yeses. Each reader refuses both in the words of the fit, and a share of no whole count."""
+    """Pins that every scoring and diagnostic reader enforces the fit's binomial contract,
+    preventing omitted trials, raw counts or off-lattice proportions from scoring silently."""
     _, yes, trials, _ = fitted
     for name, read in readers_of(y(yes, trials), w(trials)).items():
         with pytest.raises(ValueError, match=said):
@@ -228,8 +230,8 @@ def test_every_reader_refuses_what_the_fit_refuses(fitted, readers_of, y, w, sai
 
 
 def test_shares_and_trials_held_out_alone_are_checked_before_any_fold():
-    """NEON: A fold's fit reads its training rows only, so a mistake on held-out rows would reach
-    the scores: counts there gave a deviance of -190."""
+    """Pins that ``cross_validate`` validates binomial rows before splitting folds, as a
+    bad response only in held-out rows would otherwise bypass fold fits and corrupt scores."""
     X = pd.DataFrame({"x": np.arange(12.0)})
     y, trials = np.r_[np.full(8, 0.8), np.full(4, 8.0)], np.full(12, 10.0)
     model = sg.SuperGLM(family="binomial", features={})
@@ -238,8 +240,8 @@ def test_shares_and_trials_held_out_alone_are_checked_before_any_fold():
 
 
 def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
-    """NEON: A 1 at weight 5 is five yeses in five trials, a proper law: no warning, and its
-    residual reads that law."""
+    """Pins that integer prior weights on 0/1 rows are treated as multi-trial binomials
+    without warning, as warning or inverting a single-trial law would distort residuals."""
     rng = np.random.default_rng(3)
     X, y = pd.DataFrame({"x": rng.uniform(0.0, 1.0, 80)}), rng.integers(0, 2, 80).astype(float)
     trials = rng.integers(1, 6, 80).astype(float)
@@ -255,8 +257,8 @@ def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
 
 
 def test_typed_shares_and_trials_from_arithmetic_give_the_exact_rows_to_the_bit(fitted, readers_of):
-    """NEON: 0.667 of 3 is 2 yeses and ``0.1 * 30`` trials are 3, for the fit and for every reader.
-    Read as typed, 1,000 rows of 0.333 of 3 held 999 yeses, and some readers refused the trials."""
+    """Pins that three-decimal proportions and arithmetic-drifted trial counts snap to the
+    underlying whole counts for fitting and every reader, avoiding count drift and refusals."""
     X, yes, trials, model = fitted
     typed, drifted = np.round(yes / trials, 3), (trials * 0.1) * 10.0
     assert np.max(np.abs(typed * trials - yes)) > 0.01 and np.any(drifted != trials)
@@ -270,9 +272,8 @@ def test_typed_shares_and_trials_from_arithmetic_give_the_exact_rows_to_the_bit(
 
 
 def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted, shifted):
-    """NEON: The fit keeps 1 / 3 for 0.333 of 3. Compared as typed, its own rows would look new:
-    ``drop1`` could not take the trials from the fit, an offset left out would pass in silence,
-    and ``random_effects`` would refuse the rows."""
+    """Pins that training-row guards recognise typed rounded proportions as the fit's rows,
+    so ``drop1`` reuses trials, omitted offsets warn, and ``random_effects`` accepts them."""
     X, yes, trials, model = fitted
     typed = np.round(yes / trials, 3)
     pd.testing.assert_frame_equal(model.drop1(X, typed), model.drop1(X, yes / trials))
@@ -285,8 +286,8 @@ def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted, shifted):
 
 
 def test_the_editor_and_the_tools_around_a_fit_read_the_same_rows(fitted):
-    """NEON: The editor scored a split as typed and opened on shares without trials. The plot of
-    folds and a shape repair are given the same typed rows as the fit."""
+    """Pins that ``EditorSession``, fold plotting and post-fit shape repair apply the same
+    binomial row contract as fitting, refusing untrialed shares and snapping typed ones."""
     X, yes, trials, model = fitted
     exact, typed, drifted = yes / trials, np.round(yes / trials, 3), (trials * 0.1) * 10.0
     options = {"cv": KFold(2), "sample_weight": drifted, "return_estimators": True}
@@ -307,9 +308,8 @@ def test_the_editor_and_the_tools_around_a_fit_read_the_same_rows(fitted):
 
 @pytest.mark.parametrize("discrete", [False, True])
 def test_the_smoothing_search_keeps_one_constant_past_the_solvers_clip(discrete):
-    """NEON: A curve that ends in a run of zeros passes the clip at some smoothings and not at
-    others. With another constant on each side the search stopped at 6.8 degrees of freedom, where
-    the rows written out give 5.36."""
+    """Pins REML smoothing parity across the working clip for curves ending in zero runs,
+    as dropping the saturated term on one side of the clip shifts the chosen EDF."""
     x, trials = np.linspace(0.0, 1.0, 100), np.full(100, 50.0)
     chance = 1.0 / (1.0 + np.exp(14.0 * x - 1.0 - 1.6 * np.sin(10.0 * x)))
     yes = np.random.default_rng(0).binomial(50, chance).astype(float)
@@ -324,14 +324,13 @@ def test_the_smoothing_search_keeps_one_constant_past_the_solvers_clip(discrete)
 
 
 def test_a_share_past_the_solvers_clip_keeps_its_binomial_constant():
-    """NEON: Yeses in ten thousand million trials have a chance below the 1e-7 the solver clips at,
-    so the rows are read at their own predictor. Without "trials choose yes" the log likelihood is
-    off by 130."""
+    """Pins log-likelihood and deviance for rare-event shares past the 1e-7 working clip,
+    as omitting ``log C(n, k)`` on held rows shifts log-likelihood by about 130."""
     X, trials = pd.DataFrame({"x": np.arange(3.0)}), np.full(3, 1e10)
     yes = np.array([1.0, 3.0, 8.0])
     model = sg.SuperGLM(family="binomial", features={}).fit(X, yes / trials, sample_weight=trials)
     found = model.metrics(X.copy(), yes / trials, sample_weight=trials)
-    at = float(np.mean(yes))  # NEON: a binomial this rare is Poisson to ten digits
+    at = float(np.mean(yes))  # At p ~ 1e-9, Binomial(1e10, p) matches Poisson to ~10 digits.
     want = float(np.sum(stats.poisson.logpmf(yes, at)))
     assert found.log_likelihood == pytest.approx(want, rel=1e-6)
     exact = 2.0 * float(np.sum(yes * np.log(yes / at) - yes + at))
@@ -340,8 +339,8 @@ def test_a_share_past_the_solvers_clip_keeps_its_binomial_constant():
 
 
 def test_the_compiled_rows_hold_the_deviance_of_a_share():
-    """NEON: From 65,536 rows a fit reads its deviance in compiled blocks, whose 0/1 formula leaves
-    out the model that fits each share."""
+    """Pins the compiled-block deviance path at ``MIN_ROWS`` for multi-trial proportions,
+    as the 0/1 Bernoulli kernel omits the saturated-model term."""
     rng = np.random.default_rng(6)
     trials = rng.integers(1, 9, _family_rows.MIN_ROWS).astype(float)
     eta = rng.normal(-1.0, 1.0, trials.size)
@@ -354,8 +353,8 @@ def test_the_compiled_rows_hold_the_deviance_of_a_share():
 
 
 def test_a_level_of_shares_holds_both_outcomes_and_a_level_of_no_yes_does_not():
-    """NEON: One row of 3 yeses in 10 has a finite effect, so only the level with no yes at all is
-    named as separated."""
+    """Pins separation detection on proportions so a level with interior shares (3 of 10)
+    keeps a finite effect and only the all-zero level is flagged as separated."""
     X = pd.DataFrame({"g": ["a", "a", "b", "c", "c"]})
     trials, yes = np.array([20.0, 30.0, 10.0, 40.0, 5.0]), np.array([6.0, 12.0, 3.0, 0.0, 0.0])
     model = sg.SuperGLM(family="binomial", terms=[sg.cat("g", base="a")], selection_penalty=0.0)

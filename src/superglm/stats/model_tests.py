@@ -813,7 +813,7 @@ def vuong_test(
             f"comparison: model_a declares {contract_a!r} and model_b {contract_b!r}"
         )
 
-    # NEON: The rows are read for both families: a binomial's shares, a Tweedie's positive weights.
+    # Apply both models' row contracts (e.g. binomial proportions and Tweedie positive weights).
     evaluated_weights = sample_weight
     for compared in (model_a, model_b):
         y_arr, evaluated_weights = rows_of(compared, y_arr, evaluated_weights)

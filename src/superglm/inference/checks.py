@@ -400,7 +400,7 @@ def _simulate_response(
         return drawn
 
     if isinstance(family, Binomial):
-        # NEON: The share of yeses in the trials `_quantile_residuals` reads.
+        # Draw success proportions over the trial counts used by _quantile_residuals.
         trials = row_trials(weights, weight_semantics)
         return rng.binomial(n=trials.astype(np.int64), p=mu) / trials
 

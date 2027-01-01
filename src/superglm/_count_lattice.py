@@ -2,10 +2,9 @@
 
 Entry points: ``_not_a_whole_number`` flags non-integer counts, ``recorded_count`` maps a
 float64 rate to its underlying count, ``between_counts`` and ``refuse_broken_counts``
-place thresholds between counts and reject non-integer outcomes, and
-``negative_binomial_tail`` evaluates the NB2 distribution function and survival function.
-NEON: ``whole_yeses`` reads a binomial share as its whole count over its trials, and ``row_trials``
-gives the number of trials a row stands for.
+place thresholds between counts and reject non-integer outcomes, ``negative_binomial_tail``
+evaluates the NB2 distribution function and survival function, and ``row_trials`` and
+``whole_yeses`` resolve binomial trial counts and snap proportions to integer counts.
 """
 
 from __future__ import annotations
@@ -25,18 +24,21 @@ COUNT_OUTCOMES = (
 
 
 def row_trials(weights: NDArray, weight_semantics: str) -> NDArray[np.float64]:
-    """NEON: Return each binomial row's number of trials: its prior weight where that is whole, else 1.
+    """Return each binomial row's trial count: its positive whole prior weight, or 1 otherwise.
 
-    NEON: A frequency or case weight says how often a row occurred, so the row is one trial. A
-    fractional prior weight has no binomial law, and its row is read as one trial too.
+    Under frequency or case semantics, ``sample_weight`` weights 0/1 rows rather than counting
+    trials, and a fractional prior weight defines no discrete binomial law; both resolve to 1.
     """
     whole = (weight_semantics == "prior") & (weights == np.rint(weights))
     return np.where(whole, np.maximum(weights, 1.0), 1.0)
 
 
 def whole_yeses(y: NDArray, trials: NDArray) -> NDArray[np.float64]:
-    """NEON: Return each share between 0 and 1 as its nearest whole count over its trials, 0.333 of 3
-    as 1 / 3. Responses of 0 and 1, and rows of no trials, come back as they are."""
+    """Snap interior proportions in ``(0, 1)`` to the nearest whole count over ``trials``.
+
+    For example, ``0.333`` of 3 trials becomes ``1 / 3``. Boundary 0/1 values and zero-trial
+    rows are returned unchanged.
+    """
     split = (y > 0.0) & (y < 1.0) & (trials > 0.0)
     return np.divide(np.rint(trials * y), trials, out=np.array(y, np.float64), where=split)
 
