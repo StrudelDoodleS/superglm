@@ -1407,6 +1407,8 @@ theirs), and held-out rows with no predicted distribution show the refusal reaso
 
 Run CV is disabled, with the reason on hover, when it cannot use the rows:
 
+- NEON: The result was made from censored or truncated rows (`cross_validate(..., censored=...)`),
+  which the editor cannot fit yet. Run `cross_validate` in Python instead.
 - `cv_data` has a different row count from the data the folds were drawn on.
 - `train_data` stands in for `cv_data` and has a different row count.
 - The rows are not the ones the folds were drawn on: the columns the model reads, or `y`, the

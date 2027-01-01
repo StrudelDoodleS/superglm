@@ -773,6 +773,12 @@ NEON:
   that no term uses, and the callable finds its rows' own: `X["running"]`.
 - **Out-of-fold predictions** are the mean of the whole law, as `predict` gives it, not of the part
   that was seen.
+- NEON: **Bounds that cut nothing off** are read as none, and every score is available:
+  `truncation=(None, None)`, or `truncation=(0, None)` for a family of positive amounts. For counts
+  and a Tweedie, `(0, None)` leaves out the zeros, so it is a bound.
+- NEON: **Refused before the first fold is fitted:** a row its family gives no probability, such as an
+  amount censored from below at 0, named by its place in the table, and training rows whose bounds
+  the model's `fit` refuses.
 
 NEON: A `SuperGLM` and a `Splice` take no bounds here. For a `Splice`, score a held-out split with
 `splice.scores(X, y, which=("log",), censored=...)`.
