@@ -199,10 +199,10 @@ def carried_estimates(model) -> Mapping[str, Any]:
     """Return parameter estimates carried from a source fit onto ``model``.
 
     Keys are ``"smoothing"`` (per-parameter smoothing costs), ``"family"``
-    (estimated family parameter names) and ``"held"`` (degrees of freedom of
-    terms held in an offset); ``None`` marks an unrecoverable part, and an empty
-    mapping indicates a standalone fit. Written by
-    ``inference.information.carry_estimates``.
+    (estimated family parameter names), ``"held"`` (degrees of freedom of terms
+    held in an offset) and ``"rounding"`` (EDF rounding error of held terms);
+    ``None`` marks an unrecoverable part, and an empty mapping indicates a
+    standalone fit. Written by ``inference.information.carry_estimates``.
     """
     return (getattr(model, "_last_fit_meta", None) or {}).get("estimated", {})
 

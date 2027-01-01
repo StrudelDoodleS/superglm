@@ -455,7 +455,9 @@ def _compute_metrics(
     )
     if held is not None:
         log_likelihood += held.log_likelihood_sum(w)
-    criteria = information_criteria(log_likelihood, counted_parameters(model), likelihood_size)
+    criteria = information_criteria(
+        log_likelihood, counted_parameters(model, likelihood_size), likelihood_size
+    )
     null_deviance, null_mu = _null_deviance_and_mu(
         model, y_arr, w, offset_arg, likelihood_rows=held is not None
     )

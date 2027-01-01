@@ -114,6 +114,7 @@ from superglm.solvers.rank import (
     decompose_gram_if_authoritative,
     diagonal_of_square,
     face_pseudo_inverse,
+    influence_diagonals,
     selected_group_name_set,
     streamed_weighted_factor,
 )
@@ -278,6 +279,14 @@ def _certified_data_rank(
     )
 
 
+def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
+    """Return the compact QR factor ``R`` of ``W``-weighted rows centred on their means."""
+    center, center_lo = _centre_pair(design, W)
+    return streamed_weighted_factor(
+        iter_dense_chunks(design), W, center=center, center_lo=center_lo
+    )
+
+
 def _penalized_factor(
     design: MetricsDesign,
     W: NDArray,
@@ -290,12 +299,10 @@ def _penalized_factor(
 
     ``P`` is ``root`` when given, else ``penalty_factor(S)``.
     """
-    center, center_lo = _centre_pair(design, W) if centred else (None, None)
-    factor = streamed_weighted_factor(
-        iter_dense_chunks(design),
-        W,
-        center=center,
-        center_lo=center_lo,
+    factor = (
+        _centred_rows(design, W)
+        if centred
+        else streamed_weighted_factor(iter_dense_chunks(design), W)
     )
     smooth_factor = penalty_factor(penalty) if root is None else root
     if smooth_factor.shape[0]:
@@ -986,7 +993,7 @@ class ModelMetrics:
 
     @cached_property
     def _counted(self) -> CountedParameters:
-        return counted_parameters(self._model)
+        return counted_parameters(self._model, self._likelihood_size)
 
     @property
     def aic_df(self) -> float:
@@ -1030,7 +1037,7 @@ class ModelMetrics:
 
     @property
     def aicc(self) -> float:
-        """Small-sample corrected AIC (``inf`` when ``n <= aic_df + 1``)."""
+        """Small-sample corrected AIC (``inf`` unless ``n - aic_df - 1`` clears EDF rounding)."""
         return self._information_criteria["aicc"]
 
     def ebic(self, gamma: float = 0.5) -> float:
@@ -1783,6 +1790,17 @@ class ModelMetrics:
                 X_a, W, centered_data_gram, XtW1, S_active, data_rank, profile_rank, face, root
             ),
         )
+        rows = X_a if face is None else self.__dict__["_face_profile"][0]
+        self.__dict__["_reformed_influence"] = influence_diagonals(
+            profile_rank,
+            centered_data_gram,
+            S_active,
+            len(W),
+            partial(_centred_rows, rows, W),
+            root,
+            face=face,
+            inverse=augmented[1:, 1:] if face is None else None,
+        )
         return inverse, augmented
 
     def _covariance_profiled_inverse(
@@ -1924,23 +1942,20 @@ class ModelMetrics:
             inference = self._model._fit_inference_info
             return inference["edf"], inference["edf1"]
 
+        stored = self.__dict__.get("_reformed_influence")
+        if stored is not None and stored[1] is not None:
+            return stored[0], stored[1]
         projection = self._face_projection
-        if projection is not None:
-            # ``Z M Z'``, ``M = (Z'(D + S)Z)^+ Z'DZ``: the face fit's influence,
-            # without the coupling to the curvature off the face, whose
-            # diagonal sums to zero over each term
-            # (``irls_direct._face_factor_edf``)
+        if projection is None:
+            influence = self._active_info[3][1:, 1:] @ self._active_centered_data_gram
+        else:
+            # Form ``Z M Z'`` with ``M = (Z'(D + S)Z)^+ Z'DZ`` for ``edf1`` on the Gram
+            # route; omits off-face curvature coupling (``rank.influence_on_basis``).
             _, face, inverse, data_gram = projection
             influence = face @ (inverse @ data_gram) @ face.T
-            edf = np.diag(influence).copy()
-            return edf, 2.0 * edf - diagonal_of_square(influence)
-
-        data_gram = self._active_centered_data_gram
-        profile_inverse = self._active_info[3][1:, 1:]
-        F = profile_inverse @ data_gram
-        edf = np.diag(F)
-        edf1 = 2.0 * edf - diagonal_of_square(F)
-        return edf, edf1
+        # Fallback for saved metrics that omit ``_reformed_influence``.
+        edf = np.diag(influence).copy() if stored is None else stored[0]
+        return edf, 2.0 * edf - diagonal_of_square(influence)
 
     @property
     def _known_scale(self) -> bool:
@@ -2584,17 +2599,9 @@ class ModelMetrics:
     def _build_coef_rows(self, alpha: float = 0.05) -> list[_CoefRow]:
         """Build coefficient table rows for the summary, on the fit's own rows and weights."""
         X_a, W, _, fit_inverse, active_groups = self._active_info
-        R_a = None
-        edf = None
-        edf1 = None
         wood_inference = _requires_wood_inference(self._model, active_groups)
-        if wood_inference:
-            R_a = self._active_R_factor
-        # A retained fit covariance already pairs with the fit's EDF and may avoid
-        # materialising dense blocks (for example, a high-cardinality random effect);
-        # a re-formed face covariance reads its EDF on the projected rows.
-        if wood_inference or self._reads_retained_covariance or self._face_projection is not None:
-            edf, edf1 = self._influence_edf
+        R_a = self._active_R_factor if wood_inference else None
+        edf, edf1 = self._influence_edf
         uses_fitted_rank = self._working_weights_match_fit(W)
         selected_names = {group.name for group in active_groups}
         centered_data_gram = self.__dict__.get("_active_centered_data_gram")

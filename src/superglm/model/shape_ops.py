@@ -1756,13 +1756,14 @@ def _refresh_repaired_geometry(model, prior_working_weights, prior_selected_name
         updated.add(id(result))
 
     inference = state_ops.fit_inference_info(model)
-    effective_df = 1.0 + float(np.sum(inference["edf"]))
+    effective_df = 1.0 + float(inference.get("slope_edf", np.sum(inference["edf"])))
     updated.clear()
     for result_name in ("_result", "_solver_result"):
         result = getattr(model, result_name, None)
         if result is None or id(result) in updated:
             continue
         result.effective_df = effective_df
+        result.edf_rounding = float(inference.get("edf_rounding", result.edf_rounding))
         updated.add(id(result))
     model.__dict__["_fit_inference_info"] = inference
 

@@ -3194,9 +3194,9 @@ class TestDirectSolverBasic:
         real_edf = irls_direct_finalise._feature_edf
 
         def recorded(*args, **kwargs):
-            edf, edf1 = real_edf(*args, **kwargs)
-            traces.append(edf.copy())
-            return edf, edf1
+            read = real_edf(*args, **kwargs)
+            traces.append(read.edf.copy())
+            return read
 
         monkeypatch.setattr(irls_direct_finalise, "_feature_edf", recorded)
         rng = np.random.default_rng(3)
@@ -3506,6 +3506,7 @@ class TestDirectSolverBasic:
         inverse = float(decomposition.pseudo_inverse()[0, 0])
         assert abs(inverse * on_face - 1.0) <= 64 * np.finfo(float).eps
 
+    @pytest.mark.pins_behaviour
     def test_a_face_the_factor_decided_reads_its_edf_off_the_factor(self):
         """The EDF on a face whose Gram could not certify itself never reads the formed Gram.
 
@@ -3516,6 +3517,9 @@ class TestDirectSolverBasic:
         the data rows projected on the face: ``diag(Z M Z')``, ``M = (Z'HZ)^-1
         Z'DZ``.  Mutation: the factor's inverse times the data Gram handed in
         (2b67e8dd) is off by the perturbation's share, 0.25 on one coefficient.
+
+        Pins reading the EDF from the projected rows, not from the data Gram handed in,
+        on a face whose rank the row factor decided.
         """
         from types import SimpleNamespace
 
@@ -3530,13 +3534,14 @@ class TestDirectSolverBasic:
         centered = SimpleNamespace(data_gram=data.T @ data + 0.5, hessian=hessian, penalty=penalty)
         decomposition = _face_decomposition(hessian, face, lambda: factor, len(data))
         assert decomposition.method == "qr_svd"
-        edf, _ = _feature_edf(centered, decomposition, lambda exponent=0: data @ face, face)
+        edf, *_ = _feature_edf(centered, decomposition, lambda exponent=0: data @ face, face, n=3)
         on_face = (factor @ face).T @ (factor @ face)
         exact = np.diag(face @ np.linalg.solve(on_face, (data @ face).T @ (data @ face)) @ face.T)
         # an inverse's forward error, kappa eps, on entries of order max |exact|
         bound = 64 * np.finfo(float).eps * np.linalg.cond(on_face) * np.max(np.abs(exact))
         assert np.max(np.abs(edf - exact)) <= bound
 
+    @pytest.mark.pins_behaviour
     def test_a_rescaled_face_gram_that_cannot_certify_itself_reads_the_factor(self):
         """The overflow rescale treats a face Gram as the face decomposition does.
 
@@ -3549,6 +3554,9 @@ class TestDirectSolverBasic:
         projected on the face, which the scale leaves unchanged.  Mutation:
         without ``psd_by_construction`` there the scaled Gram raises
         "materially indefinite".
+
+        Pins reading the EDF from the projected rows when the face inverse overflows
+        and the rescaled Gram cannot certify itself.
         """
         from types import SimpleNamespace
 
@@ -3572,7 +3580,7 @@ class TestDirectSolverBasic:
 
         certified = _face_decomposition(scale * (factor.T @ factor), face, scaled_factor, len(data))
         assert certified.method != "qr_svd"
-        edf, _ = _feature_edf(centered, certified, projected_rows, face)
+        edf, *_ = _feature_edf(centered, certified, projected_rows, face, n=3)
         on_face = (factor @ face).T @ (factor @ face)
         exact = np.diag(face @ np.linalg.solve(on_face, (data @ face).T @ (data @ face)) @ face.T)
         # an inverse's forward error, kappa eps, on entries of order max |exact|

@@ -9,6 +9,7 @@ import time
 import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields, is_dataclass, replace
+from functools import partial
 from typing import Any, Literal, cast, get_args
 
 import numpy as np
@@ -43,6 +44,7 @@ from superglm.solvers.centered_system import (
     grouped_projected_factor,
     grouped_structural_nulls,
     grouped_weighted_factor,
+    penalty_factor,
     two_pass_centred_gram,
 )
 from superglm.solvers.clip_rows import (
@@ -89,6 +91,7 @@ from superglm.solvers.rank import (
     decide_data_rank,
     decompose_factor,
     decompose_gram_if_authoritative,
+    influence_diagonals,
 )
 from superglm.solvers.working_rows import (
     coefficient_initial_intercept,
@@ -412,6 +415,8 @@ class PIRLSResult:
     solver_phi: float | None = None
     # Ratio from ``dispersion.training_divisor`` used for ``phi``, or ``None`` for the classical divisor.
     pearson_divisor_ratio: float | None = None
+    # Rounding error carried by ``effective_df``.
+    edf_rounding: float = 0.0
     # ``phi`` is the scale standard errors, intervals and Wald tests read (Pearson's
     # estimate, or 1 for a known scale). ``phi_likelihood`` is the scale densities read and
     # variance components pair with lambda (the REML profile, or ML at the fitted mean);
@@ -2377,18 +2382,14 @@ def _fit_pirls_inner(
     penalty_rows = _selected_penalty_rows(
         gms, groups, selected_groups, lambda2, None, penalty, beta
     )
+    data_rows = partial(
+        grouped_weighted_factor, selected_dm, W_final, center=centre, center_lo=centre_lo
+    )
     # Unpenalized, the data rank is also the Hessian's, whose decomposition
     # the standard errors read: it keeps the full factor route.
     data_rank = decide_data_rank(
         centered.data_gram,
-        lambda: decompose_factor(
-            grouped_weighted_factor(
-                selected_dm,
-                W_final,
-                center=centre,
-                center_lo=centre_lo,
-            )
-        ),
+        lambda: decompose_factor(data_rows()),
         project=lambda basis: grouped_projected_factor(
             selected_dm, W_final, basis, center=centre, center_lo=centre_lo
         ),
@@ -2436,7 +2437,14 @@ def _fit_pirls_inner(
     group_edf = {group.name: 0.0 for group in groups}
 
     if has_inference_curvature:
-        selected_edf = np.diag(augmented_rank.pseudo_inverse() @ centered.data_gram).copy()
+        selected_edf, selected_edf1, slope_edf, edf_rounding = influence_diagonals(
+            augmented_rank,
+            centered.data_gram,
+            centered.penalty,
+            selected_dm.n,
+            data_rows,
+            penalty_rows or (lambda: penalty_factor(centered.penalty)),
+        )
         selected_edf[np.abs(selected_edf) < 100.0 * np.finfo(float).eps] = 0.0
         feature_edf[selected_columns] = selected_edf
         for selected_group, original_group in zip(
@@ -2446,6 +2454,7 @@ def _fit_pirls_inner(
         ):
             group_edf[original_group.name] = float(np.sum(selected_edf[selected_group.sl]))
     else:
+        selected_edf1, slope_edf, edf_rounding = augmented_rank.solved_shares(), None, 0.0
         # Breheny & Huang (2009) group-lasso EDF.  ``p_g`` reads
         # ``GroupSlice.penalty_size``, as the ``sqrt(p_g)`` weight does.  The
         # per-column share divides by the emitted width, so the columns sum
@@ -2464,6 +2473,11 @@ def _fit_pirls_inner(
             group_edf[group.name] = df_group
             feature_edf[group.sl] = df_group / group.size
 
+    feature_edf1 = None
+    if selected_edf1 is not None:
+        feature_edf1 = np.zeros(p)
+        feature_edf1[selected_columns] = selected_edf1
+        feature_edf1.setflags(write=False)
     mean_x = np.zeros(p)
     mean_x[selected_columns] = centered.mean_x
     selected_columns.setflags(write=False)
@@ -2481,6 +2495,9 @@ def _fit_pirls_inner(
         augmented=augmented_rank,
         coefficient=coefficient_rank,
         feature_edf=feature_edf,
+        feature_edf1=feature_edf1,
+        slope_edf=slope_edf,
+        edf_rounding=edf_rounding,
         group_edf=group_edf,
         objective_loss=None,
         covariance_policy="rule_free",
@@ -2515,6 +2532,7 @@ def _fit_pirls_inner(
         phi=phi,
         pearson_divisor_ratio=divisor_ratio,
         effective_df=p_eff,
+        edf_rounding=edf_rounding,
         iteration_log=iteration_log if record_diagnostics else None,
         rank_info=rank_info,
         state_id=retained.state_id,

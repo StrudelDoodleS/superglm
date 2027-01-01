@@ -8,6 +8,7 @@ from functools import partial
 from typing import cast
 
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._weight_units import (
@@ -287,7 +288,13 @@ def _legacy_rank_state(model, solver, W: NDArray):
 
 
 def _legacy_active_state(model, solver, W: NDArray):
-    """Rebuild old fit inference with grouped, centered coefficient algebra."""
+    """Rebuild inference geometry with grouped, centred coefficient algebra.
+
+    Returns the influence as a callable accepting optional ``sharp`` (or ``None`` when no column
+    is active) because most callers do not read it.
+    """
+    from superglm.solvers.irls_direct._finalise import _data_rows, _feature_edf
+
     design, active_groups, centered, coefficient_rank, profile_rank, data_rank = _legacy_rank_state(
         model, solver, W
     )
@@ -302,6 +309,7 @@ def _legacy_active_state(model, solver, W: NDArray):
             _public_augmented_covariance(model, augmented, active_groups),
             np.empty((0, 0)),
             np.empty((0, 0)),
+            None,
             data_rank,
         )
     _, xtw1, _, _ = centered.raw_weighted_moments()
@@ -322,25 +330,62 @@ def _legacy_active_state(model, solver, W: NDArray):
         augmented,
         centered.data_gram,
         profile_inverse,
+        partial(
+            _feature_edf,
+            centered,
+            profile_rank,
+            partial(_data_rows, design, W, centered),
+            inverse=profile_inverse,
+            n=design.n,
+        ),
         data_rank,
     )
 
 
-def face_record_at(model, W: NDArray):
-    """The fit's rank record formed again at the weights ``W``, on the face it recorded.
+# Widest block-solved (structured) fit expanded densely to re-read EDF from the training rows
+# (expanding takes about 1.5 s at 1,000 columns and 14 s at 2,000).
+_WIDEST_EXPANDED = 1_000
 
-    The face and its rows are the fit's: a revision that leaves every
-    constrained term's coefficients where its QP put them leaves the rows the
-    QP held binding. Each decomposition, on the face and off it, the EDF and
-    the centre are formed at ``W`` as the fit forms them; the data Gram is
-    left for the first inference at ``W`` to take.
+
+def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
+    """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
+
+    Both ``group_edf`` and ``slope_edf`` read only the free design, omitting any REML level-hold
+    counts. Returns ``None`` when the design matrix was released, the fit has no active slopes, a
+    block-solved fit exceeds ``_WIDEST_EXPANDED`` columns, or re-formed working weights leave
+    ``effective_df - slope_edf`` further than the two rounding errors from a whole number.
     """
-    from superglm.solvers.centered_system import (
-        centered_penalty_factor,
-        grouped_augmented_factor,
-        grouped_projected_factor,
-    )
-    from superglm.solvers.irls_direct import _face_decomposition, _feature_edf
+    solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
+    if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
+        return None
+    W, record = _solver_space_working_weights(model), solver.rank_info
+    if record is not None and record.face is not None:
+        record, groups = face_record_at(model, W, sharp=True), model._groups
+        edf, total, rounding = record.feature_edf, record.slope_edf, record.edf_rounding
+    else:
+        _, groups, *_, influence, _ = _legacy_active_state(model, solver, W)
+        if influence is None:
+            return None
+        edf, _, total, rounding = influence(sharp=True)
+    # Re-formed working weights can differ from the fit's near a zero mean (as in identity-link
+    # Poisson on zero counts). Beyond these slopes, the fit counts only whole numbers (intercept,
+    # held levels), so reject a remainder above the two rounding errors to keep the fit's count.
+    beyond = model.result.effective_df - total
+    if abs(beyond - np.rint(beyond)) > model.result.edf_rounding + rounding:
+        return None
+    return {group.name: float(np.sum(edf[group.sl])) for group in groups}, total, rounding
+
+
+def face_record_at(model, W: NDArray, *, sharp: bool = False):
+    """Return the fit's rank record re-formed at working weights ``W``, on its recorded face.
+
+    The active constraint face and its binding rows are the fit's: a revision leaving every
+    constrained term's coefficients unchanged keeps the same binding rows. ``sharp=True`` forces
+    the row route for EDF on penalised fits, and ``data_gram`` is stored for the first inference
+    pass at ``W`` to take.
+    """
+    from superglm.solvers.centered_system import centered_penalty_factor, grouped_augmented_factor
+    from superglm.solvers.irls_direct._finalise import _data_rows, _face_decomposition, _feature_edf
     from superglm.solvers.rank import weights_fingerprint
 
     solver = model._solver_pirls_result()
@@ -351,20 +396,15 @@ def face_record_at(model, W: NDArray):
     curvature, face = centered.penalty, record.face
     centre, centre_lo = centered.centre_pair()
 
-    def factor(exponent: int = 0) -> NDArray:
+    def factor() -> NDArray:
         return grouped_augmented_factor(
             design,
-            np.ldexp(W, -exponent),
-            np.ldexp(curvature, -exponent),
+            W,
+            curvature,
             center=centre,
             center_lo=centre_lo,
-            smooth_factor=centered_penalty_factor(centered, exponent),
+            smooth_factor=centered_penalty_factor(centered),
         )
-
-    def projected_rows(exponent: int = 0) -> NDArray:
-        return grouped_projected_factor(
-            design, np.ldexp(W, -exponent), face, center=centre, center_lo=centre_lo
-        )[0]
 
     face_augmented = face_coefficient = None
     if face is not None:
@@ -378,11 +418,13 @@ def face_record_at(model, W: NDArray):
             ),
             design.n,
         )
-    feature_edf, feature_edf1 = _feature_edf(
+    feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
         centered,
         augmented if face is None else face_augmented,
-        factor if face is None else projected_rows,
+        partial(_data_rows, design, W, centered, face),
         face,
+        n=design.n,
+        sharp=sharp,
     )
     feature_edf[np.abs(feature_edf) < 100.0 * np.finfo(float).eps] = 0.0
     feature_edf.setflags(write=False)
@@ -402,6 +444,8 @@ def face_record_at(model, W: NDArray):
         face_augmented=face_augmented,
         face_coefficient=face_coefficient,
         feature_edf1=feature_edf1,
+        slope_edf=slope_edf,
+        edf_rounding=edf_rounding,
     )
 
 
@@ -421,14 +465,15 @@ def _rank_centered_data_gram(X_active: DesignMatrix, W: NDArray) -> NDArray:
 
 
 def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
-    """Alternative EDF in the decomposition's retained coefficient space.
+    """Return Wood's alternative EDF ``diag(2F - F^2)`` in the retained coefficient space.
 
-    On a face the factor decided, the record holds it, read off the face's
-    projected rows with the EDF; the formed Gram is not read there.
+    Returns ``rank_info.feature_edf1`` when the solver recorded it. Otherwise forms it from
+    ``data_gram``: off a face with ``F = H^+ D``, and on an active constraint face ``Z`` with
+    ``F = Z (Z' H Z)^+ (Z' D Z) Z'`` so ``edf1`` agrees with ``feature_edf`` per coefficient.
     """
     import scipy.linalg
 
-    if rank_info.face is not None and rank_info.feature_edf1 is not None:
+    if rank_info.feature_edf1 is not None:
         return rank_info.feature_edf1[rank_info.selected_columns].copy()
     decomposition = rank_info.augmented
     if decomposition.rank == 0:
@@ -448,7 +493,12 @@ def _rank_edf1(rank_info, data_gram: NDArray, edf: NDArray) -> NDArray:
         edf1[active] -= diagonal_of_square(retained_F)
         return edf1
 
-    F = rank_info.augmented_inverse() @ data_gram
+    if rank_info.face is None or rank_info.face_augmented is None:
+        F = rank_info.augmented_inverse() @ data_gram
+    else:
+        basis = sp.csr_array(rank_info.face)
+        on_face = rank_info.face_augmented.pseudo_inverse() @ (basis.T @ data_gram @ basis)
+        F = basis @ on_face @ basis.T
     return 2.0 * edf - diagonal_of_square(F)
 
 
@@ -593,7 +643,7 @@ def coefficient_solve_inverse(model):
         _, active_groups = _rank_active_state(model, solver.rank_info)
         return solver.rank_info.covariance_inverse(), active_groups
     W = _solver_space_working_weights(model)
-    _, active_groups, _, _, _, profile_inverse, _ = _legacy_active_state(model, solver, W)
+    _, active_groups, _, _, _, profile_inverse, _, _ = _legacy_active_state(model, solver, W)
     return profile_inverse, active_groups
 
 
@@ -665,7 +715,7 @@ def fit_active_info(model):
         augmented = _rank_augmented_covariance(model, solver.rank_info, active_groups)
         return X_active, W, inverse, augmented, active_groups
 
-    X_active, active_groups, inverse, augmented, _, _, _ = _legacy_active_state(
+    X_active, active_groups, inverse, augmented, *_ = _legacy_active_state(
         model,
         solver,
         W,
@@ -1112,19 +1162,22 @@ def _structured_own_influence(state: StructuredLinearSystemState, columns: slice
 
 
 def fit_inference_info(model):
-    """All coefficient-space inference quantities for model.summary().
+    """Return coefficient-space inference quantities for ``model.summary()``.
 
     Forms the working weights W and per-group Gram blocks rather than the
-    n×p active design, so model.summary() is O(n + p³).
+    n×p active design, so ``model.summary()`` is O(n + p³).
 
     Returns a dict with:
         W : (n,) working weights
         XtWX_inv : (p_active, p_active) = (X'WX + S)^{-1}
         XtWX_inv_aug : (p_active+1, p_active+1) augmented inverse incl. intercept
         active_groups : list of GroupSlice re-indexed to active columns
-        R_a : rectangular factor whose Gram is the required centered X'WX block
+        R_a : rectangular factor whose Gram is the required centred X'WX block
         edf : per-coefficient EDF vector
         edf1 : Wood's alternative EDF vector
+        slope_edf : total slope EDF incl. held levels; absent on structured, SCOP and empty
+            fits (sum ``edf``)
+        edf_rounding : rounding error in ``slope_edf``; absent on structured, SCOP and empty fits
         group_edf_map : per-group summed EDF dict
     """
     info = _free_inference_info(model)
@@ -1147,6 +1200,8 @@ def count_held_levels(model, info) -> None:
     free[active] = info["edf"]
     share = held_level_edf(result, free)[active]
     info["edf"], info["edf1"] = info["edf"] + share, info["edf1"] + share
+    if "slope_edf" in info:
+        info["slope_edf"] += float(share.sum())
     for group in info["active_groups"]:
         info["group_edf_map"][group.name] += float(share[group.sl].sum())
 
@@ -1260,13 +1315,14 @@ def _free_inference_info(model):
             "R_a": R_a,
             "edf": edf,
             "edf1": edf1,
+            "slope_edf": np.sum(edf) if rank_info.slope_edf is None else rank_info.slope_edf,
+            "edf_rounding": rank_info.edf_rounding,
             "group_edf_map": dict(rank_info.group_edf),
             "coefficient_estimable": _record_coefficient_mask(model),
         }
 
-    X_active, active_groups, inverse, augmented, data_gram, profile_inverse, data_rank = (
-        _legacy_active_state(model, solver, W)
-    )
+    X_active, active_groups, inverse, augmented, *rest = _legacy_active_state(model, solver, W)
+    data_gram, profile_inverse, influence, data_rank = rest
     if X_active.p == 0:
         return {
             "W": W,
@@ -1280,9 +1336,9 @@ def _free_inference_info(model):
             "coefficient_estimable": np.zeros(len(solver.beta), dtype=bool),
         }
 
-    F = profile_inverse @ data_gram
-    edf = np.diag(F)
-    edf1 = 2.0 * edf - diagonal_of_square(F)
+    edf, edf1, slope_edf, edf_rounding = influence()
+    if edf1 is None:
+        edf1 = 2.0 * edf - diagonal_of_square(profile_inverse @ data_gram)
 
     R_a = factor_from_gram(data_gram)
 
@@ -1305,6 +1361,8 @@ def _free_inference_info(model):
         "R_a": R_a,
         "edf": edf,
         "edf1": edf1,
+        "slope_edf": slope_edf,
+        "edf_rounding": edf_rounding,
         "group_edf_map": group_edf_map,
         "coefficient_estimable": coefficient_estimable,
     }

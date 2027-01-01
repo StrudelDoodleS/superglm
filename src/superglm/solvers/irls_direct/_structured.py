@@ -60,6 +60,7 @@ from superglm.solvers.hessian_factor import HessianFactor
 from superglm.solvers.irls_direct._finalise import _IRLSDirectFinalGeometry
 from superglm.solvers.irls_direct._step import _IRLSDirectStep
 from superglm.solvers.mode_score import centre_offset_mean, centred_data_score
+from superglm.solvers.rank import solve_rounding
 
 if TYPE_CHECKING:
     from superglm.solvers._structured.selection import (
@@ -568,8 +569,15 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
             )
             with _structured_solver_errors():
                 p_eff = 1.0 + structured_factor.trace_inverse_operator(edf_operator)
+                spread = structured_factor.selected_inverse_diagonal(np.arange(p))
+            # The profiled factor works on centred columns, so raw column sizes (such as a
+            # timestamp) do not enter its rounding. Measure inflation with the centred data
+            # diagonal plus the smoothing penalty's.
+            centred = compact_operator_diagonal(centred_data_operator(structured_final))
+            inflation = float(spread @ (centred + fit.penalty_curvature()))
+            edf_rounding = solve_rounding(inflation, p, dm.n)
         else:
-            p_eff = 0.0
+            p_eff = edf_rounding = 0.0
         fit.recorder.finalize_time(_t0)
         # Inference reads the structured factor directly; a dense RankInfo
         # would break the backend's O(K q + q^2) memory bound.
@@ -581,6 +589,7 @@ class _IRLSDirectStructuredStep(_IRLSDirectStep):
             reml_geometry_summary=None,
             retained_reml_decomposition=None,
             p_eff=p_eff,
+            edf_rounding=edf_rounding,
             rank_info=None,
             structured_factor=structured_factor,
             centered_final=None,

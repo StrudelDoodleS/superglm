@@ -278,7 +278,7 @@ class TestMonotoneEdgeOfRange:
         ``test_irls_direct``'s face tests.  Mutation: keeping every face Gram
         that factors (no ``_face_formation_unresolved``) publishes EDF 0.05
         and 0.15 off that trace, reading the EDF off the face Gram (no
-        ``_face_factor_edf``) 0.05 and 0.31, against bounds near 2e-6.
+        ``influence_on_basis``) 0.05 and 0.31, against bounds near 2e-6.
         """
         import superglm.solvers.irls_direct._finalise as irls_finalise
         from superglm._roundoff import gamma
@@ -297,9 +297,9 @@ class TestMonotoneEdgeOfRange:
             handed.append((np.array(fit.W), np.array(centered.mean_x), np.array(centered.penalty)))
             return (centered, *rest)
 
-        def feature_edf(centered, decomposition, factor, face=None, inverse=None):
+        def feature_edf(centered, decomposition, factor, face=None, **rest):
             handed.append(face)
-            return real_feature_edf(centered, decomposition, factor, face, inverse)
+            return real_feature_edf(centered, decomposition, factor, face, **rest)
 
         monkeypatch.setattr(irls_finalise, "_final_centred_system", system)
         monkeypatch.setattr(irls_finalise, "_feature_edf", feature_edf)

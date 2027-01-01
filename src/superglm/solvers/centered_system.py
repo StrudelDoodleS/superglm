@@ -858,16 +858,11 @@ def null_column_error(dm: DesignMatrix, system: CenteredSystem, W: NDArray) -> N
     return error if np.any(error_scaled_floor(error) > scale) else None
 
 
-def centered_penalty_factor(system: CenteredSystem, exponent: int = 0) -> NDArray:
-    """Factor of the fixed penalty in units of 2**exponent, from term roots when available."""
+def centered_penalty_factor(system: CenteredSystem) -> NDArray:
+    """Factor of the fixed penalty, from term roots when available."""
     rows = getattr(system, "penalty_rows", None)
     root = None if rows is None else rows()
-    if root is None:
-        return penalty_factor(np.ldexp(system.penalty, -exponent) if exponent else system.penalty)
-    if not exponent:
-        return root
-    half, odd = divmod(exponent, 2)
-    return np.ldexp(root, -half) * (np.sqrt(0.5) if odd else 1.0)
+    return penalty_factor(system.penalty) if root is None else root
 
 
 def grouped_augmented_factor(

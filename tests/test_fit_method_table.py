@@ -285,7 +285,8 @@ def test_a_revision_carries_its_counts_in_a_record_of_its_own(fitted):
     for source in (fitted["fit_reml"], _saved_without_meta(fitted["fit_reml"])):
         revised = FittedStateRevision.start(source).model
         assert fit_method.method_of(revised) == fit_method.method_of(source)
-        assert set(fit_method.carried_estimates(revised)) == {"smoothing", "family", "held"}
+        carried = {"smoothing", "family", "held", "rounding"}
+        assert set(fit_method.carried_estimates(revised)) == carried
         assert fit_method.carried_estimates(source) == {}
 
 

@@ -480,7 +480,7 @@ def summary(
             weight_semantics=model_weight_semantics(model),
         )
 
-    counted = counted_parameters(model)
+    counted = counted_parameters(model, likelihood_size)
     criteria = information_criteria(ll, counted, likelihood_size)
     selected_names = selected_group_name_set(res, model._groups, penalty=fitted_penalty(model))
     n_active = len(selected_names)
