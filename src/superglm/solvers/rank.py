@@ -303,12 +303,12 @@ def influence_diagonals(
     """
     whole = shares = decomposition.solved_shares()
     reach = scale = decomposition.column_scale
-    copied = face is not None and decomposition.rank < np.count_nonzero(scale > 0.0)
-    lift = None
+    active, lift = scale > 0.0, None
+    copied = face is not None and decomposition.rank < np.count_nonzero(active)
     if face is not None:
         lift = sp.csr_array(face)  # nearly all unit vectors
         scale = np.sqrt(np.maximum(np.diag(data_gram) + np.diag(penalty), 0.0))
-        whole, reach = np.sum(face * face * shares, axis=1), np.abs(face).T @ scale
+        whole, reach = np.sum(face * face * active, axis=1), np.abs(face).T @ scale
         data_gram, penalty = (lift.T @ part @ lift for part in (data_gram, penalty))
     if not copied and not np.any(penalty):
         return Influence(whole, whole.copy(), float(decomposition.rank), 0.0)
@@ -335,7 +335,7 @@ def influence_diagonals(
     if face is not None:
         return influence_on_basis(rows(), root(), face, scale, n)
     if together:
-        basis, unit = decomposition.equilibrated_basis(), np.where(scale > 0.0, scale, 1.0)
+        basis, unit = decomposition.equilibrated_basis(), np.where(active, scale, 1.0)
         full = rows() / unit
         return influence_on_basis(full @ basis, root() / unit, basis, np.ones(len(unit)), n, full)
     free = solved & ~np.any(penalty, axis=0)
