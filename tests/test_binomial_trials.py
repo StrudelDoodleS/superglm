@@ -12,11 +12,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
-from sklearn.model_selection import PredefinedSplit
+from sklearn.model_selection import KFold, PredefinedSplit
 
 import superglm as sg
 from superglm import _family_rows
 from superglm.distributions import Binomial
+from superglm.editor import EditorSession
+from superglm.editor.metrics import compute_dataset_metrics
 from superglm.evaluation._law import row_law
 from superglm.links import LogitLink
 from superglm.solvers.irls_state import working_eta
@@ -281,6 +283,27 @@ def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted):
     groups.fit_reml(X, typed, sample_weight=trials)
     own = groups.random_effects("g", X=X, y=typed, sample_weight=trials)
     pd.testing.assert_frame_equal(own.table, groups.random_effects("g").table)
+
+
+def test_the_editor_and_the_tools_around_a_fit_read_the_same_rows(fitted):
+    """NEON: The editor scored a split as typed and opened on shares without trials. The plot of
+    folds and a shape repair are given the same typed rows as the fit."""
+    X, yes, trials, model = fitted
+    exact, typed, drifted = yes / trials, np.round(yes / trials, 3), (trials * 0.1) * 10.0
+    options = {"cv": KFold(2), "sample_weight": drifted, "return_estimators": True}
+    folds = sg.cross_validate(_model(), X, typed, **options)
+    given = {"train_data": (X, typed, drifted), "cv": folds}
+    session = EditorSession.from_model(model, validation_data=(X, typed, drifted), **given)
+    found = compute_dataset_metrics(model, session._evaluation_data["validation"])
+    assert found["deviance"] == model.metrics(X, exact, sample_weight=trials).deviance
+    assert session.cv_check.rows is not None
+    folds.plot_terms_by_fold(X, y=typed, sample_weight=drifted, terms=["x"])
+    with pytest.raises(ValueError, match="every row has one trial"):
+        EditorSession.from_model(model, validation_data=(X, exact))
+    rising = sg.s("x", k=8, constraint=sg.Constraint.postfit.increasing)
+    repaired = sg.SuperGLM(family="binomial", terms=[rising], selection_penalty=0.0)
+    repaired.fit_reml(X, typed, sample_weight=drifted).apply_shape_postfit(X, sample_weight=drifted)
+    assert np.all(np.diff(repaired.predict(pd.DataFrame({"x": np.arange(11.0)}))) >= -1e-12)
 
 
 @pytest.mark.parametrize("discrete", [False, True])

@@ -61,8 +61,7 @@ written out:
   `"quantile_tempered"`, in the average a curve is centred on, and in BIC (as in R).
 - **NEON: Errors measured from the spread between rows.** `sandwich_covariance()` without
   `cluster=`, `offset_check()`, `curve_check()`, `compare()` and `vuong_test()` take each row as
-  one observation, whatever its trials. Written out, each trial is one; a `cluster=` column that
-  names the row each trial came from gives the errors of the shares again.
+  one observation, whatever its trials. Written out, each trial is one, so these errors differ.
 
 NEON: To count trials in both, pass each row twice, as `y = 1` with its yeses and `y = 0` with its
 noes as `sample_weight`, and set `weight_semantics="frequency"`. That is the written-out fit.
