@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -22,7 +23,7 @@ from superglm.distributions import scale_is_known
 from superglm.model import fit_method
 from superglm.model.fit_state import fitted_lambda2
 from superglm.model.reml_setup import fitted_penalties
-from superglm.model.state_ops import slope_total_from_rows
+from superglm.model.state_ops import edf_from_rows
 from superglm.types import LambdaPolicy
 
 
@@ -114,7 +115,7 @@ def counted_parameters(model, size: float | None = None) -> CountedParameters:
 
     When ``size`` (the observation count AICc divides by) is given and the fit's own EDF
     rounding exceeds ``_AICC_PRECISION`` times ``|size - aic_df - 1|``, re-reads the slopes'
-    total from the training rows via :func:`slope_total_from_rows`, keeping the whole-number
+    total from the training rows via :func:`edf_from_rows`, keeping the whole-number
     non-slope part (intercept and held levels). If ``size`` is ``None`` or the rows cannot be
     read (released design, intercept-only fit, or block-solved fit wider than
     ``_WIDEST_EXPANDED``), keeps the fit's own count and rounding.
@@ -134,14 +135,22 @@ def counted_parameters(model, size: float | None = None) -> CountedParameters:
         carried.get("held", None if hasattr(model, "_editor_offset") else 0.0),
         own + held,
     )
-    unclear = size is not None and own > _AICC_PRECISION * abs(size - counted.aic_df - 1.0)
-    read = slope_total_from_rows(model) if unclear else None
+    read = edf_from_rows(model) if _unclear(own, counted, size) else None
     if read is None:
         return counted
-    total, rounding = read
+    _, total, rounding = read
     # Preserve the whole-number non-slope count (intercept and any held levels).
     fit = total + float(np.rint(counted.fit - total))
     return replace(counted, fit=fit, rounding=rounding + held)
+
+
+def _unclear(rounding: float, counted: CountedParameters, size: float | None) -> bool:
+    """Return whether ``rounding`` leaves AICc's spare room on ``size`` observations unsettled.
+
+    ``size`` is the observation count AICc divides by (``None`` returns ``False``); when
+    ``True``, the caller re-reads the EDF carrying ``rounding`` from the training rows.
+    """
+    return size is not None and rounding > _AICC_PRECISION * abs(size - counted.aic_df - 1.0)
 
 
 def _smoothing_shares(model, carried: Mapping) -> dict[str, float] | None:
@@ -215,8 +224,13 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
     or power, the ``effective_df`` of terms moved into ``offset``, and the EDF
     ``rounding`` of held terms: a revision keeps the rounding of terms held
     earlier, while moving terms into ``offset`` adds ``source``'s own
-    (``counted.rounding``). Records empty estimates when ``source`` is unfitted
-    or ``y`` does not begin with ``source``'s training responses.
+    (``counted.rounding``). When moving terms leaves ``target``'s AICc spare
+    room on its ``likelihood_size`` unsettled (``_unclear``), re-reads
+    ``source``'s EDF via :func:`edf_from_rows` when available, updating the
+    moved groups' EDF (keeping the whole-number difference for any REML level
+    hold) and ``source``'s own rounding. Records empty estimates when
+    ``source`` is unfitted or ``y`` does not begin with ``source``'s training
+    responses.
     """
     guard = getattr(source, "_fit_geometry_guard", None)
     others = y is not None and guard is not None and not guard.begins(y)
@@ -224,19 +238,34 @@ def carry_estimates(source, target, y=None, *, offset: Collection = ()) -> None:
         fit_method.carry(target, smoothing={}, family=(), held=0.0)
         return
     counted, held = counted_parameters(source), None
+    recorded = source._group_edf or {}
+    moved = {
+        group.name: recorded[group.name]
+        for group in source._groups
+        if group.feature_name in offset and group.name in recorded
+    }
     if counted.held is not None:
-        held = counted.held + sum(
-            (source._group_edf or {}).get(group.name, 0.0)
-            for group in source._groups
-            if group.feature_name in offset
-        )
+        held = counted.held + sum(moved.values())
     shares = _held_shares(source, target, counted.smoothing, offset)
     family = tuple(name for name in counted.family if name in _PROFILED)
     # A revision keeps the rounding of terms held earlier; moving terms into ``offset`` adds
     # ``source``'s own (``counted.rounding``).
-    rounding = fit_method.carried_estimates(source).get("rounding", 0.0)
-    rounding = counted.rounding if offset else rounding
-    fit_method.carry(target, smoothing=shares, family=family, held=held, rounding=rounding)
+    earlier = fit_method.carried_estimates(source).get("rounding", 0.0)
+    rounding = counted.rounding if offset else earlier
+    carry = partial(fit_method.carry, target, smoothing=shares, family=family)
+    carry(held=held, rounding=rounding)
+    size = getattr(getattr(target, "_fit_stats", None), "likelihood_size", None)
+    if moved and held is not None and _unclear(rounding, counted_parameters(target), size):
+        read = edf_from_rows(source)
+        if read is not None:
+            sharp, _, own = read
+            # Preserve whole-number REML level-hold counts not in read.
+            held += sum(
+                sharp[name] - edf + float(np.rint(edf - sharp[name]))
+                for name, edf in moved.items()
+                if name in sharp
+            )
+            carry(held=held, rounding=own + earlier)
 
 
 def _held_shares(source, target, shares: Mapping | None, offset) -> Mapping[str, float] | None:

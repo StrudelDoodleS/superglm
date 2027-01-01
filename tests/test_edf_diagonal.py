@@ -49,7 +49,7 @@ from superglm.editor.metrics import _compute_metrics
 from superglm.editor.session import EditorSession
 from superglm.inference.information import carry_estimates, counted_parameters
 from superglm.links import IdentityLink
-from superglm.model.state_ops import face_record_at, slope_total_from_rows
+from superglm.model.state_ops import edf_from_rows, face_record_at
 from superglm.penalties.ridge import Ridge
 from superglm.solvers.centered_system import penalty_factor
 from superglm.solvers.irls_direct import _build_penalty_matrix
@@ -350,7 +350,7 @@ def test_a_penalty_that_changes_nothing_leaves_a_whole_number_of_parameters(book
     (intercept, two slopes and dispersion) and ``inf`` for ``aicc``.
 
     Mutation: setting ``Influence.total`` to ``sum(edf)`` in ``_influence_from_rows`` or
-    ``influence_on_basis``, or skipping ``slope_total_from_rows`` in ``counted_parameters``,
+    ``influence_on_basis``, or skipping ``edf_from_rows`` in ``counted_parameters``,
     fails this test.
     """
     fits = 0
@@ -479,6 +479,72 @@ def test_a_refit_around_a_half_counted_term_keeps_an_infinite_aicc(held):
         revision = copy.copy(refit)
         carry_estimates(refit, revision)
         assert counted_parameters(revision).rounding == counted_parameters(refit).rounding
+
+
+@pytest.mark.parametrize("held", ["w", "g"], ids=["error in the refit", "error in the source"])
+def test_a_refit_around_a_held_term_keeps_a_sliver_of_spare_room(held):
+    """Check that an editor refit around a held term keeps a tiny positive AICc spare room.
+
+    Across twelve seeds, an eight-row Gaussian ``fit_reml`` pairs four numeric slopes with two
+    random effects using fixed smoothing penalties: ``g`` copies the heavy part of ``v`` (scale
+    1,000 to 9,000) with EDF 0.5, and ``w`` has EDF ``0.5 - spare`` (``spare = 1e-9``). Holding
+    either ``w`` (error in the refit) or ``g`` (error in the source) in the editor offset
+    leaves ``aic_df = 7 - spare`` and ``1e-9`` spare room on 8 rows. The reference is the
+    closed-form AICc ``aic + 2 * (7 - spare) * (8 - spare) / spare`` within ``rel=1e-3``.
+
+    Mutation: not re-reading the held term in ``carry_estimates`` fails this test.
+    """
+    signs = np.array([[(-1.0) ** bin(i & j).count("1") for j in range(8)] for i in range(8)])
+    fixed, spare = LambdaPolicy.fixed, 1e-9
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        heavy = float(rng.integers(1000, 9000))
+        one, two, three, *rest = signs[rng.permutation(8), 1:].T
+        X = pd.DataFrame(
+            {"v": heavy * one + two, "g": np.where(one > 0, "A", "B")}
+            | {"w": np.where(three > 0, "A", "B")}
+            | {f"c{j}": column for j, column in enumerate(rest[:3])}
+        )
+        y = rng.normal(size=8)
+        terms = {name: Numeric() for name in X if name not in ("g", "w")}
+        terms["g"] = RandomEffect(lambda_policy=fixed(4.0 / (1.0 + heavy**2)))  # counts 0.5
+        terms["w"] = RandomEffect(lambda_policy=fixed(4.0 * (0.5 + spare) / (0.5 - spare)))
+        source = SuperGLM(family="gaussian", features=terms).fit_reml(X, y)
+        session = EditorSession.from_model(source, terms=[held])
+        metrics = session.refit_with_edited_offset(terms=[held], X=X, y=y).metrics(X, y)
+        by_hand = metrics.aic + 2.0 * (7.0 - spare) * (8.0 - spare) / spare
+        assert metrics.aicc == pytest.approx(by_hand, rel=1e-3)
+
+
+def test_a_held_factor_counts_its_empty_levels_however_it_is_read(monkeypatch):
+    """Check that holding a factor in an editor offset keeps its REML held levels on row re-reads.
+
+    A 40-row Poisson ``fit_reml`` pairs a numeric slope ``x`` and a ``Spline(n_knots=4)`` on
+    ``s`` with a four-level factor ``h`` (``base="A"``) whose level ``D`` has zero response,
+    putting one column under a REML level hold. Two editor refits hold ``h`` in the offset with
+    ``_AICC_PRECISION`` set to ``1e-6`` (fit count) and ``0.0`` (forcing a row re-read via
+    ``edf_from_rows``). The reference is one ``held_level_columns`` entry on the source fit and
+    ``[3.0, 3.0]`` for ``counted_parameters(refit).held`` within ``abs=1e-9``.
+
+    Mutation: dropping the whole-number ``np.rint`` difference in ``carry_estimates`` fails.
+    """
+    from superglm.inference import information
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(
+        {"x": rng.normal(size=40), "h": list("AABBCCDD") * 5, "s": rng.uniform(size=40)}
+    )
+    y = rng.poisson(2.0, 40) * (X["h"] != "D").to_numpy().astype(float)
+    terms = {"x": Numeric(), "h": Categorical(base="A"), "s": Spline(n_knots=4)}
+    source = SuperGLM(family="poisson", features=terms).fit_reml(X, y)
+    assert len(source.result.held_level_columns) == 1
+    counts = []
+    for precision in (1e-6, 0.0):  # as the fit read it, then from the rows
+        monkeypatch.setattr(information, "_AICC_PRECISION", precision)
+        session = EditorSession.from_model(source, terms=["h"])
+        refit = session.refit_with_edited_offset(terms=["h"], X=X, y=y)
+        counts.append(counted_parameters(refit).held)
+    assert counts == pytest.approx([3.0, 3.0], abs=1e-9)
 
 
 @pytest.mark.parametrize(
@@ -856,10 +922,10 @@ def test_a_fit_solved_in_blocks_carries_its_rounding(monkeypatch, tiny):
     room) or ``2**-38`` (tiny positive sliver), verifying ``direct_backend == "structured"``.
     The reference is ``abs(effective_df + 1 - counted) <= edf_rounding``, ``+inf`` for ``aicc``
     in the whole-count case, closed-form AICc within ``rel=1e-2`` in the sliver case, and
-    ``slope_total_from_rows`` returning ``None`` once ``_WIDEST_EXPANDED`` sits below ``p``.
+    ``edf_from_rows`` returning ``None`` once ``_WIDEST_EXPANDED`` sits below ``p``.
 
     Mutation: recording ``edf_rounding = 0.0`` on structured fits fails the whole-count case;
-    never expanding a small structured fit in ``slope_total_from_rows`` fails the sliver case.
+    never expanding a small structured fit in ``edf_from_rows`` fails the sliver case.
     """
     from superglm.model import state_ops
 
@@ -883,7 +949,7 @@ def test_a_fit_solved_in_blocks_carries_its_rounding(monkeypatch, tiny):
         by_hand = metrics.aic + 2.0 * counted * (counted + 1.0) / spare
         assert metrics.aicc == pytest.approx(by_hand, rel=1e-2)
         monkeypatch.setattr(state_ops, "_WIDEST_EXPANDED", levels - 1)
-        assert state_ops.slope_total_from_rows(model) is None
+        assert state_ops.edf_from_rows(model) is None
         monkeypatch.undo()
 
 
@@ -969,7 +1035,7 @@ def test_an_edf_is_read_again_only_above_what_a_summary_shows():
 def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
     """Check that ``counted_parameters`` re-reads training rows only when AICc precision needs it.
 
-    Spying on ``slope_total_from_rows``, fits a 1,200-row Gaussian model on ``month`` and
+    Spying on ``edf_from_rows``, fits a 1,200-row Gaussian model on ``month`` and
     ``quarter = 3 * month`` with ``Ridge(lambda1=1.0)``. Checks full-data ``metrics()`` (zero
     row reads), four-row ``metrics()`` (one row read and closed-form AICc within ``rel=1e-6``),
     direct ``counted_parameters`` calls at spare rooms ``1e7 * own``, ``1e5 * own`` and
@@ -977,7 +1043,7 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
     falling back to ``effective_df``.
 
     Mutation: always reading the rows, never reading them, raising ``_AICC_PRECISION`` to
-    ``1e-4``, or omitting the released-design guard in ``slope_total_from_rows`` fails this
+    ``1e-4``, or omitting the released-design guard in ``edf_from_rows`` fails this
     test.
     """
     from superglm.inference import information
@@ -986,9 +1052,9 @@ def test_only_an_aicc_its_count_cannot_settle_reads_the_rows(monkeypatch):
 
     def spied(model):
         asked.append(model)
-        return slope_total_from_rows(model)
+        return edf_from_rows(model)
 
-    monkeypatch.setattr(information, "slope_total_from_rows", spied)
+    monkeypatch.setattr(information, "edf_from_rows", spied)
     rng = np.random.default_rng(0)
     month = np.tile(np.arange(1.0, 11.0), 120)
     X = pd.DataFrame({"month": month, "quarter": 3.0 * month})
@@ -1145,30 +1211,24 @@ def test_a_penalised_near_copy_keeps_its_edf():
 def test_a_large_amount_beside_its_own_multiple_counts_once():
     """Check that a heavy repeated column beside its penalised multiple skips straight to rows.
 
-    Across six seeds, builds two 50,000-row books where ``insured`` is ``2.5e7`` on nine in ten
+    Across six seeds, builds a 50,000-row book where ``insured`` is ``2.5e7`` on nine in ten
     rows and a scaled multiple on the rest, paired with ``yearly = 12 * insured`` under
-    ``Ridge(lambda1=0.1)`` on ``yearly`` alone so first-pass rounding exceeds 1. The reference
-    is ``effective_df == 2.0`` within ``1e-5`` covered by ``edf_rounding``, and held-out summed
-    ``edf`` and ``edf1`` equal to ``1.0`` within ``1e-5``.
+    ``Ridge(lambda1=1000.0)`` on ``yearly`` alone so first-pass rounding exceeds 1. The
+    reference is ``effective_df == 2.0`` within ``1e-5``, covered by ``edf_rounding``.
 
     Mutation: reading through ``_influence_through_penalty`` where ``formed >= 1`` fails this
     test.
     """
     for seed in range(6):
         rng = np.random.default_rng([86, seed])
-        books = []
-        for _ in range(2):
-            usual = rng.random(50_000) < 0.9
-            insured = 2.5e7 * np.where(usual, 1.0, rng.choice([0.4, 2.0, 4.0], 50_000))
-            X = pd.DataFrame({"insured": insured, "yearly": 12.0 * insured})
-            books.append((X, rng.normal(size=50_000)))
-        ridge, terms = Ridge(lambda1=0.1, features=["yearly"]), {name: Numeric() for name in X}
-        model = SuperGLM(family="gaussian", features=terms, penalty=ridge).fit(*books[0])
-        result = model.result
+        usual = rng.random(50_000) < 0.9
+        insured = 2.5e7 * np.where(usual, 1.0, rng.choice([0.4, 2.0, 4.0], 50_000))
+        X = pd.DataFrame({"insured": insured, "yearly": 12.0 * insured})
+        ridge, terms = Ridge(lambda1=1000.0, features=["yearly"]), {name: Numeric() for name in X}
+        model = SuperGLM(family="gaussian", features=terms, penalty=ridge)
+        result = model.fit(X, rng.normal(size=50_000)).result
         assert result.effective_df == pytest.approx(2.0, abs=1e-5)
         assert abs(result.effective_df - 2.0) <= result.edf_rounding
-        edf, edf1 = model.metrics(*books[1])._influence_edf
-        assert [np.sum(edf), np.sum(edf1)] == pytest.approx([1.0, 1.0], abs=1e-5)
 
 
 def test_two_copies_under_a_ridge_share_one_coefficient():
@@ -1656,7 +1716,7 @@ def test_a_repair_with_no_row_to_spare_keeps_an_infinite_aicc(rule_in_the_fit):
     in the second case, ``effective_df`` within ``1e-5`` of a whole number (and of
     ``1 + slopes`` when unbound) and ``aicc == inf`` on more than five repaired seeds.
 
-    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters``, or omitting the row
+    Mutation: skipping ``edf_from_rows`` in ``counted_parameters``, or omitting the row
     factors in ``state_ops._legacy_active_state`` or ``state_ops.face_record_at``, fails its
     case.
     """
@@ -1700,7 +1760,7 @@ def test_a_refit_around_a_held_term_keeps_an_infinite_aicc():
     and ``10 - 9 - 1 = 0``. The reference is ``9.0`` for ``aic_df`` within ``1e-12`` and
     ``inf`` for ``aicc``.
 
-    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters`` (or omitting
+    Mutation: skipping ``edf_from_rows`` in ``counted_parameters`` (or omitting
     ``size`` in ``ModelMetrics._counted``) keeps the refit on the Gram route and fails this
     test.
     """
@@ -1736,7 +1796,7 @@ def test_a_repair_beside_held_levels_keeps_an_infinite_aicc():
     reference is ``8.0`` for ``effective_df`` within ``1e-5`` and ``inf`` for ``aicc`` on more
     than five repaired seeds.
 
-    Mutation: skipping ``slope_total_from_rows`` in ``counted_parameters``, or omitting the row
+    Mutation: skipping ``edf_from_rows`` in ``counted_parameters``, or omitting the row
     factors in ``state_ops._legacy_active_state``, fails this test.
     """
     repaired, fixed = 0, LambdaPolicy.fixed

@@ -351,13 +351,14 @@ def _legacy_active_state(model, solver, W: NDArray):
 _WIDEST_EXPANDED = 1_000
 
 
-def slope_total_from_rows(model) -> tuple[float, float] | None:
-    """Return ``(slope_edf, edf_rounding)`` re-read from ``model``'s training rows, or ``None``.
+def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
+    """Return ``(group_edf, slope_edf, edf_rounding)`` re-read from the training rows, or ``None``.
 
-    Forces the row route (``sharp=True``) on the active constraint face when one is recorded,
-    else over the active slope columns, regardless of the fit's own rounding. Returns ``None``
-    when the design matrix was released, the fit has no active slopes, or a block-solved fit
-    exceeds ``_WIDEST_EXPANDED`` columns.
+    Forces the row route (``sharp=True``) on penalised fits — on the active constraint face when
+    one is recorded, else over the active slope columns — regardless of the fit's own rounding.
+    Both ``group_edf`` (keyed by active group name) and ``slope_edf`` read only the free design,
+    omitting any REML level-hold counts. Returns ``None`` when the design matrix was released,
+    the fit has no active slopes, or a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
     if design is None:
@@ -366,13 +367,14 @@ def slope_total_from_rows(model) -> tuple[float, float] | None:
         return None
     W, record = _solver_space_working_weights(model), solver.rank_info
     if record is not None and record.face is not None:
-        record = face_record_at(model, W, sharp=True)
-        return record.slope_edf, record.edf_rounding
-    influence = _legacy_active_state(model, solver, W)[6]
-    if influence is None:
-        return None
-    *_, total, rounding = influence(sharp=True)
-    return total, rounding
+        record, groups = face_record_at(model, W, sharp=True), model._groups
+        edf, total, rounding = record.feature_edf, record.slope_edf, record.edf_rounding
+    else:
+        _, groups, *_, influence, _ = _legacy_active_state(model, solver, W)
+        if influence is None:
+            return None
+        edf, _, total, rounding = influence(sharp=True)
+    return {group.name: float(np.sum(edf[group.sl])) for group in groups}, total, rounding
 
 
 def face_record_at(model, W: NDArray, *, sharp: bool = False):
