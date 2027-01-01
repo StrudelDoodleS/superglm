@@ -190,8 +190,9 @@ class LevelEffects(_Rows):
     def _by_level(self, table: NDArray) -> NDArray:
         """Sums by slot, and over all rows in the last block, turned into sums by level."""
         out = table[self._slot]
-        others = [table[slice(*ends)].sum(axis=0) for ends in pairwise(self._first)]
-        out[self._common] -= np.reshape(others, (-1, table.shape[1]))
+        others = np.add.reduceat(table, self._first, axis=0)[:-1]
+        others[np.diff(self._first) == 0] = 0.0  # a column of one level has no slot
+        out[self._common] -= others
         return out
 
 

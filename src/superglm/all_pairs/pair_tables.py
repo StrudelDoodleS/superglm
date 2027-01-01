@@ -39,8 +39,8 @@ from superglm.all_pairs.block_ops import (
 
 # Rows ahead of the current one to fetch: 16 took a tenth less time than 8, and 32 no less than 16.
 _AHEAD = 16
-# Arrays read in the innermost loops are taken out of their tuple first: Numba counts a reference
-# at each use of one in a tuple, and threads that share the count wait for each other.
+# Arrays read in the innermost loops are taken out of their tuples first, as Numba counts a
+# reference at each use of one in a tuple.
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX_1, _MIX_2 = np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)

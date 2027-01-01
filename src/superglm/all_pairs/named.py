@@ -105,8 +105,14 @@ class SmoothingPoint:
         the columns of ``L^-1``: a third of the work of solving against the identity.
         """
         inverse, _ = dtrtri(factor, lower=1)
-        blocks = ((inverse[at.start :, at].T, part) for at, part in self.parts)
-        return np.array([np.sum(block * times(part, block)) for block, part in blocks])
+        out = np.empty(len(self.parts))
+        for j, (at, part) in enumerate(self.parts):
+            block = inverse[at.start :, at].T
+            if part.ndim == 1:  # thousands of coefficients: no array of their square is made
+                out[j] = np.einsum("ij,ij->i", block, block) @ part
+            else:
+                out[j] = np.sum(block * (part @ block))
+        return out
 
     def apply(self, coefficients: NDArray) -> NDArray:
         """``lambda_j S_j b`` for each penalty, one column each, for one vector ``b``."""
