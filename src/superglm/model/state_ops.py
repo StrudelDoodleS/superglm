@@ -245,7 +245,7 @@ def _legacy_rank_state(model, solver, W: NDArray):
     # Working weights are non-negative, so an indefinite Gram is formation rounding
     # and the weighted factor decides the rank.
     coefficient_rank = decompose_gram_if_authoritative(
-        raw_gram + curvature, psd_by_construction=True, rows=design.n
+        raw_gram + curvature, psd_by_construction=True
     )
     # rows centred about the system's exact centre pair
     centre, centre_lo = centered.centre_pair()

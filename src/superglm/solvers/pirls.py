@@ -2423,7 +2423,7 @@ def _fit_pirls_inner(
         augmented_rank = certified
     raw_gram, _, _, _ = centered.raw_weighted_moments()
     coefficient_rank = decompose_gram_if_authoritative(
-        raw_gram + selected_penalty, psd_by_construction=True, rows=selected_dm.n
+        raw_gram + selected_penalty, psd_by_construction=True
     )
     if coefficient_rank is None:
         certified = decompose_factor(

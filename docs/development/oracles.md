@@ -289,9 +289,12 @@ Every density below, together with its derivatives, is checked on every pull req
 | p-value of a curve | mgcv | Two: a Poisson P-spline (1e-6) and a closed curve (0.1%) | `test_wood_pvalue.py`, `test_outside_pins.py`; `wood_pvalue_mgcv_reference.R` | PR |
 | | mgcv | `SuperGLM` Gaussian curves and tensor: 0.5%. `SuperLSS` Gaussian and gamma (curves in both parameters, varying spread along the tested column, `OrderedCategorical` spline, tensor, curves by group and `"sz"`): 0.1%; an idle curve, a random effect and a curve with p near 0.0001: 0.5%, and one varying-spread curve with p near 0.0001: 2% | `test_outside_answers.py`; `outside_answers_mgcv.R` | PR |
 | | mgcv 1.9-5 | `SuperLSS` curves in Gaussian, gamma and Tweedie at mgcv's smoothing (three datasets each): 0.000005; negative binomial with one size: 0.0073 (mgcv uses expected information and REML for the size, superglm uses observed information and maximum likelihood; matched on both, 0.000002) | | by hand, 28 December 2026 |
+| | own reference | An unpenalised curve beside a copy of its column 1.5e-8 apart, against the partial F test: 0.1% | `test_wood_pvalue.py` | PR |
 | | none | `SuperLSS` p-values for `"fs"` factor smooths | | |
 | p-value of a factor | mgcv, statsmodels | Joint tests and `drop1`: 1e-6 | `test_outside_pins.py`, `test_audit_cross_oracles.py` | PR |
 | Degrees of freedom | mgcv | 0.001 to 0.02 in most rows above | | PR |
+| | own reference | A column beside twelve times itself over 50,000 rows, against the exact rank | `test_edf_diagonal.py` | PR |
+| Leverage under a ridge or elastic net penalty | own reference | Closed form on the training rows, other rows and other weights: 1e-9 | `test_metrics.py` | PR |
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
 | | mgcv | What smoothing adds, six families: 0.02 | the same; `aic_count_reference.R` | PR |
 | | none | After `fit_ncv`, and for curves with a shape rule | | |

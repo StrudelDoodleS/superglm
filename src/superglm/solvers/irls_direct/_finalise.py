@@ -332,7 +332,7 @@ def _retained_rank_info(
     # so M_beta is PSD by construction and formation rounding defers to ``raw_factor``.
     spectrum: dict = {}
     coefficient_rank = decompose_gram_if_authoritative(
-        M_beta, psd_by_construction=not _return_working_system, spectrum=spectrum, rows=dm.n
+        M_beta, psd_by_construction=not _return_working_system, spectrum=spectrum
     )
     projected = partial(_projected_rank, dm, groups, W, centered_final, uncentred=True)
     if coefficient_rank is None:

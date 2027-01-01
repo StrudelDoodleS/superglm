@@ -317,9 +317,7 @@ def _certified_coefficient_rank(
     root: NDArray | None = None,
 ):
     """Certify ambiguous raw penalized geometry with observation rows."""
-    decomposition = decompose_gram_if_authoritative(
-        raw_gram + penalty, psd_by_construction=True, rows=len(W)
-    )
+    decomposition = decompose_gram_if_authoritative(raw_gram + penalty, psd_by_construction=True)
     if decomposition is not None:
         return decomposition
     return decompose_factor(_penalized_factor(design, W, penalty, root=root))
