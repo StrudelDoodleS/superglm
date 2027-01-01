@@ -40,6 +40,10 @@ _narrow_kernels = 0
 # policy, so the registration records the limit it was made at and is
 # re-made when the wanted limit changes.
 _pooled_sections = 0
+# The thread that opened each of them, and the dense kernels in progress that asked for more than
+# one thread (``dense_blas_threads``): the thread that asked, its own fits' scopes and the count.
+_section_threads: list[int] = []
+_dense_kernels: list[tuple[int, int, int]] = []
 _registration = None
 _registration_limit: int | None = None
 _tls = threading.local()
@@ -88,13 +92,22 @@ def _settle(limit: int, *, narrow: bool = False) -> None:
     narrow kernel runs.  The registration is made only on the transition into the
     cap, when the pools are at the process's own state, and undone on the transition
     out.  A narrow kernel or a pooled section wants one thread; otherwise a fit
-    wants ``limit``.  Under an explicit integer policy a pooled section can want a
+    wants ``limit``.  A dense kernel has the threads it asked for while nothing but its
+    own thread's pooled section and fits wants a cap.  Under an explicit integer policy a pooled section can want a
     different limit from the one registered; the registration is then undone and
     made again at the wanted limit.
     """
     global _registration, _registration_limit
-    if _pooled_sections > 0 or _narrow_kernels > 0:
-        wanted: int | None = 1
+    alone = [
+        count
+        for thread, scopes, count in _dense_kernels
+        if _section_threads == [thread] and _active_scopes == scopes and _narrow_kernels == 0
+    ]
+    if alone:
+        wanted: int | None = alone[-1]
+        narrow = True
+    elif _pooled_sections > 0 or _narrow_kernels > 0:
+        wanted = 1
     elif _active_scopes > 0 and _wide_scopes == 0:
         wanted = limit
     else:
@@ -233,19 +246,48 @@ def pooled_blas_threads():
     when the last overlapping section exits (``_settle``).
     """
     global _pooled_sections
+    opener = threading.get_ident()  # a generator's section can be closed by another thread
     with _scope_lock:
         _pooled_sections += 1
+        _section_threads.append(opener)
         try:
             _settle(1, narrow=True)
         except BaseException:
             _pooled_sections -= 1
+            _section_threads.remove(opener)
             raise
     try:
         yield
     finally:
         with _scope_lock:
             _pooled_sections -= 1
+            _section_threads.remove(opener)
             _settle(_resolve_limit() or 1)
+
+
+@contextmanager
+def dense_blas_threads(count: int):
+    """NEON: let BLAS use ``count`` threads around a large dense kernel inside the caller's pooled section.
+
+    The pools are the process's, so the kernel has them only while that section is the only one
+    open and no other thread's fit holds the cap.  Otherwise, and outside a pooled section, it
+    runs on as many threads as the others leave, and its result differs by rounding.
+    """
+    kernel = threading.get_ident(), len(_scope_stack()), count
+    limit = _resolve_limit() or 1
+    with _scope_lock:
+        _dense_kernels.append(kernel)
+        try:
+            _settle(limit, narrow=True)
+        except BaseException:
+            _dense_kernels.remove(kernel)
+            raise
+    try:
+        yield
+    finally:
+        with _scope_lock:
+            _dense_kernels.remove(kernel)
+            _settle(limit, narrow=True)
 
 
 _NARROW_CONTROLLER = None

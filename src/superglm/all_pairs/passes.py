@@ -59,13 +59,16 @@ class Threads:
 
     @contextmanager
     def dense(self, size: int) -> Iterator[None]:
-        """Let BLAS use the threads for matrices of ``size`` rows, where that is quicker."""
+        """Let BLAS use the threads for matrices of ``size`` rows, where that is quicker.
+
+        Only inside :meth:`pool`, and while no other fit in the process needs BLAS on one thread.
+        """
         if self.count == 1 or size < DENSE_SIZE:
             yield
             return
-        from superglm._blas_threads import _narrow_controller
+        from superglm._blas_threads import dense_blas_threads
 
-        with _narrow_controller().limit(limits=self.count, user_api="blas"):
+        with dense_blas_threads(self.count):
             yield
 
     def each(self, job: Callable, items) -> list:
