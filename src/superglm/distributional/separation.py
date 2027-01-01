@@ -14,7 +14,6 @@ import itertools
 import warnings
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-from functools import partial
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 
@@ -657,34 +656,6 @@ def disclose_predictor_separation(
         warn_caller(message, SeparationWarning)
 
 
-def warn_of_levels_of_ones(predictor: CompiledPredictor, y: NDArray, weights: NDArray) -> None:
-    """NEON: Name the levels and crossed cells of a count hurdle's ``mean`` with no count above 1.
-
-    NEON: Counts from 1 up have a finite mean estimate only where one exceeds 1 (Barndorff-Nielsen
-    1978, *Information and Exponential Families*, Theorem 9.13). Nothing is recorded on the
-    terms: the zero part still gives such a level's predictions their intervals. Call it before
-    ``scan_predictor_separation``, which uses up the level codes and names what is all zero.
-    """
-    lines, compiled = [], predictor.compiled
-    for kind, term, *columns in compiled.separation_records:
-        if kind != "curve":
-            one = kind == "cat"
-            read = partial(scan_categorical_term if one else scan_interaction_term, term, *columns)
-            codes = [compiled.scan_codes.get(term)] * one
-            none, least = (read(at, weights, ("zero",), *codes) for at in (y, y - 1.0))
-            told = {label for found in none for label in found.labels}
-            labels = [label for found in least for label in found.labels if label not in told]
-            lines += [f"'{predictor.name}:{term}' {_format_labels(labels)}"] * bool(labels)
-    if lines:
-        message = (
-            f"NEON: No count is above 1 in these levels, so {predictor.name} has no finite "
-            f"estimate there and runs towards 0: {'; '.join(lines)}. Their predictions stand: a "
-            "count above zero is then always 1. To get an estimate, group each with a similar "
-            "level or fit the term as a RandomEffect."
-        )
-        warn_caller(message, SeparationWarning)
-
-
 def warn_on_separated_prediction(
     compiled: Sequence[CompiledPredictor],
     X: FrameLike | EagerFrame,
@@ -1047,6 +1018,30 @@ def apply_separation_policy(
         levels = any(finding.kind in ("levels", "cells") for finding in findings)
         raise SeparationError(message, levels=levels)
     warnings.warn(message, SeparationWarning, stacklevel=stacklevel)
+
+
+def name_levels_of_ones(
+    predictor: CompiledPredictor, frame: EagerFrame, y: NDArray, weights: NDArray, policy: Any
+) -> None:
+    """NEON: Apply ``policy`` to the levels, cells and values of a count hurdle's mean with no count above 1.
+
+    NEON: Counts from 1 up have a finite mean estimate only where one exceeds 1 (Barndorff-Nielsen
+    1978, *Information and Exponential Families*, Theorem 9.13). Zeros tell this predictor nothing, so
+    a level of zeros alone is left to ``scan_predictor_separation``. Nothing is recorded on the
+    terms: the zero part still gives such a level's predictions their intervals.
+    """
+    design, above = predictor.compiled, np.where(y > 0.0, weights, 0.0)
+    found = _scan_design_cells(design, frame, y - 1.0, above, intercept=predictor.intercept)
+    named = "; ".join(f"'{predictor.name}:{f.term}' {_format_labels(f.labels)}" for f in found)
+    message = (
+        "NEON: No count is above 1 in these levels, cells or values, so the mean of the count law "
+        f"has no finite estimate there and runs towards 0: {named}. A count above zero is then "
+        "always 1, and the chance of a zero is estimated as usual. To get an estimate, group each "
+        "with a similar level or fit the term as a RandomEffect; where one is the reference level, "
+        "choose another reference, or the effects of the other levels have no estimate either. Set "
+        "separation='warn' to fit with a warning, or 'error' to refuse."
+    )
+    apply_separation_policy(found, policy, stacklevel=5, formatter=lambda _: message)
 
 
 __all__ = [

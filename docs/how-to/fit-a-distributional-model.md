@@ -2035,6 +2035,16 @@ curves, clamping and held draws. Without an intercept, a number is flagged only
 when its off-boundary responses sit at `0`. `GaussianLS` and `GammaLS`
 have no reachable boundary and are never scanned for it.
 
+NEON: A count hurdle has a second such case. In `Hurdle(PoissonLS())` and
+`Hurdle(NegativeBinomialLS())`, in their default form, the count law's own
+`mean` has no finite estimate where every count above zero is 1, and runs
+towards 0. `separation="warn"` names such levels, crossed cells, specials and
+0/1 columns once, `"error"` refuses them and `"ignore"` says nothing. Their
+predictions stand: a count above zero is then always 1, and the interval of the
+prediction comes from the chance of a zero. To get an estimate, group the level
+with a similar one or use `RandomEffect`. Where it is the reference level, choose
+another reference: otherwise no level of that term has an estimate.
+
 Censoring has the same failure. A level whose rows are all censored on the
 same side, such as a policy type whose every claim was paid at its limit, has
 only a bound on its response, so its effect walks to infinity along any

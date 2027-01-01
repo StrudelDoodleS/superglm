@@ -674,8 +674,9 @@ class _ZeroFamily(
         at_zero = p <= zero + kept * (none - own)
         value, above = np.zeros(p.shape), ~at_zero
         if np.any(above):
-            level = own[above] + (p[above] - zero[above]) / kept[above]
-            value[above] = read(np.minimum(level, 1.0), base[above])
+            # NEON: Where a count law's mean ran to 0 the level rounds to 1, and a count above zero is 1.
+            level = np.minimum(own[above] + (p[above] - zero[above]) / kept[above], 1.0 - 2.0**-53)
+            value[above] = np.maximum(read(level, base[above]), self._law.cut)
         if self.count_response:  # Step down by 1 if rounding pushed the count quantile past p.
             below = np.maximum(value - 1.0, 0.0)
             value = np.where(self.cdf(below, theta) >= p, below, value)
@@ -868,13 +869,8 @@ class Hurdle(ZeroPredictor, _ZeroFamily):
     )
 
     @property
-    def counts_from_one(self) -> bool:
-        """NEON: Whether ``mean`` is a count law's own mean, which runs to 0 where no count is above 1."""
-        return self._cut and not self._overall
-
-    @property
     def vanishes_at_walls(self) -> tuple[int, ...]:  # ty: ignore[invalid-attribute-override] -- by base law
-        return (0, -1) if self.counts_from_one else (-1,)
+        return (0, -1) if 0 in self.run_to else (-1,)
 
     @property
     def start_law(self) -> _ZeroFamily | None:

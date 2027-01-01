@@ -484,6 +484,66 @@ def test_a_crossed_cell_whose_counts_above_zero_are_all_one_is_named():
     assert not any("dropped" in text for text in model.result_.warnings)
 
 
+@pytest.mark.parametrize(
+    "ones, column", [(True, "x"), pytest.param(False, "far", marks=pytest.mark.pins_behaviour)]
+)
+def test_a_reference_level_of_ones_gets_no_advice_on_collinear_columns(ones, column):
+    """NEON: A reference level with no count above 1 is named as such and not as a dropped direction,
+    and without an intercept, where its mean is fixed, it is not named at all.
+
+    NEON: The ``pins_behaviour`` control pins the advice on a column that the intercept nearly equals,
+    beside healthy levels.
+    """
+    frame, y = _book(COUNT["poisson"])
+    y = np.where(ones & (frame["group"] == "c"), np.minimum(y, 1.0), y)
+    frame["far"] = 1e9 + frame["x"]
+    law, terms = sg.Hurdle(sg.PoissonLS()), [cat("group", base="c"), column]
+    model, told = said_by(lambda: SuperLSS(law, mean=terms).fit_reml(frame, y))
+    assert any("'mean:group' 'c'" in str(each) for each in told) == ones
+    assert any("dropped" in text for text in model.result_.warnings) != ones
+    fixed = SuperLSS(law, law.mean(*terms, intercept=False))
+    _, told = said_by(lambda: fixed.fit_reml(frame, y))
+    assert not any(isinstance(each, sg.SeparationWarning) for each in told)
+
+
+@pytest.mark.parametrize("term", ["group", "flag", "rank"])
+def test_separation_says_what_a_level_of_ones_does(term):
+    """NEON: ``separation=`` refuses, names or passes over a level, a 0/1 column's value and a special
+    with no count above 1, as it does those with no count at all.
+    """
+    frame, y = _book(COUNT["poisson"])
+    level = frame["group"] == "c"
+    frame["flag"] = level.astype(float)
+    order = ["low", "fair", "good", "high"]
+    frame["rank"] = pd.cut(frame["x"], 4, labels=order).astype(str).where(~level, "none")
+    ranks = sg.OrderedCategorical(order=order, specials=["none"])
+    on = {"group": cat("group"), "flag": "flag", "rank": sg.term("rank", ranks)}[term]
+
+    def fitted(policy):
+        model = SuperLSS(sg.Hurdle(sg.PoissonLS()), mean=[on], separation=policy)
+        return model.fit_reml(frame, np.where(level, np.minimum(y, 1.0), y))
+
+    with pytest.raises(sg.SeparationError, match=f"'mean:{term}'"):
+        fitted("error")
+    with pytest.warns(sg.SeparationWarning, match=f"'mean:{term}'"):
+        assert fitted("warn").result_.converged
+    assert not said_by(lambda: fitted("ignore"))[1]
+
+
+@pytest.mark.parametrize(
+    "base, size", [(sg.PoissonLS(), ()), (sg.NegativeBinomialLS(), (2.0,))], ids=["poisson", "nb"]
+)
+def test_a_count_above_zero_is_one_where_the_mean_ran_to_zero(base, size):
+    """NEON: Beside a level of ones the mean runs to 0 and the probability left to the count law rounds
+    to 1: its quantile and draw raised ``ValueError`` in place of 1.
+    """
+    law, chances = sg.Hurdle(base), np.array([0.2, 0.3001, 0.999, 1.0 - 1e-12])
+    for mean in (1e-8, 2.5e-14, 1e-17, 1e-300):
+        theta = np.tile([mean, *size, 0.3], (4, 1))
+        np.testing.assert_array_equal(law.quantile(chances, theta), [0.0, 1.0, 1.0, 1.0])
+        np.testing.assert_array_equal(law.draw(chances, theta), [0.0, 1.0, 1.0, 1.0])
+
+
 @pytest.mark.parametrize("discrete", [False, True])
 @pytest.mark.parametrize(
     "family, said",

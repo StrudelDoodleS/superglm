@@ -1413,7 +1413,7 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 
 
 def _lss_book(model: Any, cluster: Any) -> _Book:
-    from superglm.distributional.smoothing.initialization import has_second_start
+    from superglm.distributional.smoothing.initialization import has_second_start, unscaled_start
     from superglm.model.cluster_ops import read_clusters
     from superglm.reml.cluster_noise import Clusters
 
@@ -1429,7 +1429,7 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
     # names, ``initial_lambda`` for the rest); truncated or censored fits without either search from
     # both starts and end in the lowest minimum.
     scaled = rows.expected is not None and getattr(fitted.family, "information_scaled_start", True)
-    start, second = math.inf if scaled else getattr(fitted.family, "starting_lambda", 0.1), False
+    start, second = math.inf if scaled else unscaled_start(fitted.family, rows.plan), False
     supplied = (model._fit_settings or {}).get("lambdas") or {}
     if state.smoothing is not None:
         config = state.smoothing.config

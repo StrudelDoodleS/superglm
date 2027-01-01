@@ -137,6 +137,17 @@ def has_second_start(
     )
 
 
+def unscaled_start(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> float:
+    """NEON: Return the smoothing start of a fit that has no expected information to scale one from.
+
+    NEON: That is ``family.starting_lambda``, else ``0.1``; ``family.truncated_start``, where declared,
+    replaces it as soon as one row of ``plan`` is truncated.
+    """
+    start, bounds = getattr(family, "starting_lambda", 0.1), plan_observation(plan).bounds
+    cut = bounds is not None and bounds.truncated_rows().size
+    return getattr(family, "truncated_start", start) if cut else start
+
+
 def prepare_distributional_initialization(
     family: DistributionalFamily,
     layout: StackedLayout,
@@ -156,8 +167,8 @@ def prepare_distributional_initialization(
 
     Families without expected information, families that set
     ``information_scaled_start = False``, and blocks with unresolved numerical
-    rank retain the fallback start (``family.starting_lambda`` if declared,
-    otherwise ``0.1``), clipped to the requested box bounds. A positive numeric
+    rank retain the fallback start (``unscaled_start``), clipped to the requested
+    box bounds. A positive numeric
     ``information_scaled_start`` multiplies each calibrated start (for example,
     ``0.1`` starts each smooth ten times less strongly penalised). Truncated or
     censored plans also have no expected information, so they keep the fallback
@@ -176,7 +187,7 @@ def prepare_distributional_initialization(
     if config.initial_lambda is not None:
         resolved = initialize_distributional_lambdas(layout, supplied, config)
     else:
-        start = getattr(family, "starting_lambda", 0.1)
+        start = unscaled_start(family, likelihood_plan)
         fallback = float(np.clip(start, config.minimum_lambda, config.maximum_lambda))
         resolved = initialize_distributional_lambdas(
             layout, supplied, replace(config, initial_lambda=fallback)

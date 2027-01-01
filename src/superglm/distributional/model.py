@@ -102,13 +102,13 @@ from superglm.distributional.separation import (
     disclose_predictor_separation,
     format_censored_separation_message,
     level_claims,
+    name_levels_of_ones,
     predictor_response_boundaries,
     record_factor_smooth_levels,
     scan_censored_separation,
     scan_predictor_separation,
     scanned_response,
     validate_separation_policy,
-    warn_of_levels_of_ones,
     warn_on_separated_prediction,
 )
 from superglm.distributional.smoothing.held import left_by, slopes_left
@@ -1498,8 +1498,6 @@ def _fit_once(
         placements = _awaited_change_points(compiled, retained_frame, learned.geometry_values)
     separation_findings = []
     if separation_boundaries is not None:
-        if getattr(family, "counts_from_one", False):
-            warn_of_levels_of_ones(compiled[0], retained_y, resolved_weights.values)
         separation_findings = scan_predictor_separation(
             compiled,
             retained_frame,
@@ -1510,6 +1508,10 @@ def _fit_once(
         )
         if separation_policy == "error":
             apply_separation_policy(separation_findings, separation_policy, stacklevel=4)
+        if 0 in getattr(family, "run_to", ()):  # NEON: A count hurdle's own mean.
+            name_levels_of_ones(
+                compiled[0], retained_frame, retained_y, resolved_weights.values, separation_policy
+            )
     if bound_rows is not None and separation_policy != "ignore":
         apply_separation_policy(
             scan_censored_separation(

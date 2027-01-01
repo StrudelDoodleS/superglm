@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from superglm import SuperLSS, cat, s
+from superglm.curve_diagnostics import _lss_book
 from superglm.distributional.family import (
     COMPLETE_OBSERVATION,
     DefaultPredictionFamily,
@@ -61,16 +62,28 @@ def test_log_logistic_reuses_adapter_without_false_optional_capabilities(family)
     assert actual.valid.all() and actual.reported_log_likelihood[0] == 0.0
 
 
-def test_log_logistic_starts_its_smoothing_search_at_ten(family):
+@pytest.mark.parametrize(
+    "truncated, start", [(False, 10.0), pytest.param(True, 0.1, marks=pytest.mark.pins_behaviour)]
+)
+def test_log_logistic_starts_its_smoothing_search_at_ten_without_truncation(
+    family, truncated, start
+):
     """NEON: From 0.1, the start of other families without expected information, the shape runs off on
     the rows that a thin level fits by itself and coefficient fits fail.
+
+    NEON: The ``pins_behaviour`` control pins 0.1 on truncated rows, where 10 lost fits that converge.
+    ``curve_check`` reads the same start.
     """
     rng = np.random.default_rng(7)
     frame = pd.DataFrame({"x": rng.uniform(-1.0, 1.0, 150), "g": np.arange(150) % 30})
     y = np.exp(np.sin(3.0 * frame["x"]) + 0.3 * rng.logistic(size=150)).to_numpy()
+    low = np.quantile(y, 0.1) if truncated else 0.0
+    frame, y = frame[y > low], y[y > low]
     model = SuperLSS(family, scale=[s("x", k=6), cat("g")], shape=[s("x", k=5)])
-    search = model.fit_reml(frame, y)._require_fitted().smoothing
-    assert search.converged and set(search.initial_lambdas.values()) == {10.0}
+    search = model.fit_reml(frame, y, truncation=(low, None))._require_fitted().smoothing
+    assert (truncated or search.converged) and set(search.initial_lambdas.values()) == {start}
+    read = _lss_book(model, None).predictors[0]
+    assert read.start(read.groups[0], "") == start
 
 
 def test_log_logistic_bounded_carriers_and_all_derivatives(family):

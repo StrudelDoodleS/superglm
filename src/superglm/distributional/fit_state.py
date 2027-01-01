@@ -67,6 +67,7 @@ from superglm.distributional.smoothing.history import release_rows
 from superglm.distributional.solver.chunks import ChunkSize
 from superglm.distributional.solver.derivatives import transform_natural_derivatives
 from superglm.distributional.solver.packing import packed_pairs
+from superglm.distributional.solver.solver import _UNSEEN
 from superglm.distributional.telemetry import CurvatureTelemetry
 from superglm.distributional.walls import (
     PRESSED_STEP,
@@ -1286,10 +1287,6 @@ def _disclosures(
     excluded = None if layout is None else np.zeros(layout.n_coefficients, dtype=bool)
     if excluded is not None and separated is not None:
         excluded |= separated
-    if layout is not None and excluded is not None and getattr(family, "counts_from_one", False):
-        # NEON: A count mean that runs to 0 is named by ``warn_of_levels_of_ones``.
-        mean = layout.predictors[0].coefficient_slice
-        excluded[mean] |= solver_result.terminal_data_curvature.diagonal()[mean] == 0.0
     if (
         isinstance(family, LimitRowDisclosingFamily)
         and solver_result.theta is not None
@@ -1346,6 +1343,12 @@ def _disclosures(
                 excluded[tie[1]] = True
     disclose = getattr(family, "limit_disclosure", None)
     if layout is not None and excluded is not None and theta is not None:
+        if 0 in getattr(family, "run_to", ()):
+            # NEON: A level of ones takes a count hurdle's mean to 0, and the fit names it. At the
+            # reference level every other coefficient of the predictor loses its estimate too.
+            mean = layout.predictors[0].coefficient_slice
+            gone = solver_result.terminal_data_curvature.diagonal()[mean] == 0.0
+            excluded[mean] |= gone | (theta[:, 0].min() < _UNSEEN)
         for state, names, columns, _ in ended[1:]:
             message = None
             its = family.parameters[state.parameter_index]
