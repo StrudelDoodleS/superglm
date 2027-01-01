@@ -508,6 +508,16 @@ UPPER_BOUNDARIES = {"one": 1.0, "right-censored": np.inf}
 RISE_ON_ZEROS = ("dispersion", "zero", "extra_zero", "zero_level")
 
 
+def rises_on_zeros(name: str, link: str, ends: Collection[str]) -> bool:
+    """NEON: Return whether zeros push predictor ``name`` up on link ``link``.
+
+    The cloglog link of a chance of zero falls as zeros become more likely. A multinomial class
+    (log link, both ends) never counts, whatever its label.
+    """
+    a_class = link == "log" and "one" in ends
+    return name in RISE_ON_ZEROS and link != "zero_cloglog" and not a_class
+
+
 def _separated_flags(
     codes: NDArray,
     n_cells: int,
@@ -869,7 +879,7 @@ def format_separation_message(findings: list[SeparatedTerm]) -> str:
         "collapse to the boundary instead of converging."
     ]
     for f in findings:
-        response = "every response 0" if f.boundary == "zero" else "every response 1"
+        response = BOUNDARY_WORDS[f.boundary]
         lines.append(
             f"  {f.term!r}: {len(f.labels)} of {f.n_occupied} {UNITS[f.kind]} have rows with "
             f"{response}: {_format_labels(f.labels)}"
@@ -1049,13 +1059,12 @@ def _line_text(line: SeparatedLine, *, parameter_effects: bool = False) -> str:
         base = "" if line.base is None else f"value {line.base:.12g}"
     else:
         name, base = f"{line.term!r} level {line.label!r}", f"base level {line.base!r}"
-    every = "0" if line.boundary == "zero" else "1"
     counted = _counted(line.rows, "row")
     if line.weight is not None:
         counted += f", weight {_total(line.weight, '.4g')}"
     if line.exposure is not None:
         counted += f", exposure {_total(line.exposure, '.4g')}"
-    text = f"  {name}: {counted}, every response {every}"
+    text = f"  {name}: {counted}, {BOUNDARY_WORDS[line.boundary]}"
     if line.is_base:
         effects = "effects" if parameter_effects else "relativities"
         choose, others = (
@@ -1107,9 +1116,8 @@ def format_separated_levels(
     what = " and ".join(_counted(count[kind], NOUNS[kind]) for kind in kinds)
     one = len(lines) == 1
     boundaries = {line.boundary for line in lines}
-    every = (
-        "all 0, or all 1" if len(boundaries) > 1 else ("all 0" if "zero" in boundaries else "all 1")
-    )
+    words = {"zero": "all 0", "one": "all 1", "above": "never 0"}  # NEON: words of the warning.
+    every = ", or ".join(words[end] for end in words if end in boundaries)
     opening = (
         f"{what} {'has' if one else 'have'} rows whose responses are {every}, so the data give "
         f"{'its' if one else 'their'} effect no finite estimate."
@@ -2649,6 +2657,7 @@ def continuation_basis(
 BOUNDARY_WORDS = {
     "zero": "every response 0",
     "one": "every response 1",
+    "above": "no response 0",  # NEON: a zero part's level without a zero.
     "mixed": "every response 0 or 1",
     "right-censored": "every response right-censored",
     "mixed censored": "every response 0 or right-censored",

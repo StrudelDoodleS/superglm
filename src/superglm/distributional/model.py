@@ -1506,6 +1506,11 @@ def _fit_once(
             boundaries=separation_boundaries,
             classes=class_predictors(family),
         )
+        if family.parameters[-1].role == "zero":  # NEON: its "one" says no response is 0.
+            words = {"zero": "zero", "one": "above"}
+            separation_findings = [
+                replace(f, boundary=words[f.boundary]) for f in separation_findings
+            ]
         if separation_policy == "error":
             apply_separation_policy(separation_findings, separation_policy)
         if 0 in getattr(family, "run_to", ()):  # Base-form count hurdle's mean predictor.

@@ -1070,6 +1070,36 @@ def test_a_level_without_a_positive_costs_a_hurdle_s_zero_part_alone(base):
     assert (edf["mean:g"], edf["zero:g"]) == pytest.approx((1.0, 2.0), abs=1e-6)
 
 
+@pytest.mark.parametrize("base", ["a", "full"])
+@pytest.mark.parametrize("law", [Hurdle(PoissonLS()), Hurdle(GammaLS(), "base")], ids=["n", "y"])
+def test_a_level_without_a_zero_has_no_estimate_in_a_zero_part_of_its_own(law, base):
+    """NEON: A level whose responses are all above 0 is named as one without a zero, has no error in
+    the zero part under either reference, keeps its error in the mean, and changes no other level:
+    those match the fit without it. ``separation="error"`` refuses it.
+    """
+    rng = np.random.default_rng(7)
+    g = np.repeat(["a", "b", "full"], [500, 400, 90])
+    y = np.where((g != "full") & (rng.random(len(g)) < 0.4), 0.0, 1.0 + rng.poisson(1.5, len(g)))
+    y = y if law.base == PoissonLS() else y * rng.uniform(0.5, 1.5, len(y))
+    frame, kept = pd.DataFrame({"g": g}), g != "full"
+
+    def fitted(rows, base, **given):
+        terms = {parameter.name: [cat("g", base=base)] for parameter in law.parameters}
+        return SuperLSS(law, **terms, **given).fit(frame[rows], y[rows])
+
+    with pytest.warns(SeparationWarning, match="'zero:g' level 'full': 90 rows, no response 0"):
+        model = fitted(slice(None), base)
+    new = pd.DataFrame({"g": ["a", "b", "full"]})
+    with pytest.warns(NonEstimablePredictionWarning, match="1 row"):
+        eta, error = model.predict_link(new, se_fit=True)
+    assert np.isnan(error["zero"]).tolist() == [False, False, True]
+    assert error["mean"].max() < 0.1
+    for got, own in zip((eta, error), fitted(kept, "a").predict_link(new[:2], se_fit=True)):
+        np.testing.assert_allclose(got[:2], own, rtol=1e-5)
+    with pytest.raises(SeparationError, match="no response 0: 'full'"):
+        fitted(slice(None), base, separation="error")
+
+
 @pytest.mark.parametrize("by_size", [False, True])
 def test_a_zero_only_level_of_an_unshrunk_effect_is_held_in_draws(by_size):
     """An all-zero level of an unshrunk ``RandomEffect`` in ``SuperLSS`` would produce exploding mean intervals (around 1e159) and make ``portfolio()`` fail instead of being held like ``cat()``.

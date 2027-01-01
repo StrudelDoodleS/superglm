@@ -1842,7 +1842,7 @@ def _prepare_term_test(
     elif at_blank is not None and at_blank.runs_off:
         separation_note = (
             "SEP: standard error omitted because the reference value is separated "
-            "(responses there are all 0, all 1, or all right-censored)."
+            "(responses there are all 0, all 1, never 0, or all right-censored)."
         )
     elif at_blank is None and isinstance(spec, Numeric) and (held := separated_labels(spec)):
         labels = ", ".join(map(str, held))

@@ -78,7 +78,7 @@ GROUP_POLICIES = ("error",)
 FILE_ROWS = 100
 # Reason attached when a term with ``missing="level"`` cannot fit a level.
 TOO_FEW = (
-    "responses on blank rows are all 0, all 1, or all right-censored "
+    "responses on blank rows are all 0, all 1, never 0, or all right-censored "
     "(or fewer than ten off a boundary in a later SuperLSS parameter)"
 )
 

@@ -947,6 +947,27 @@ def test_a_rule_stops_an_end_without_claims_on_the_side_its_parameter_runs_to(
     np.testing.assert_array_equal(np.isnan(error[parameter]), gone & runs)
 
 
+@pytest.mark.parametrize("link, falls", [("logit", "no zero"), ("cloglog", "zeros")])
+def test_a_rule_stops_either_end_of_a_zero_part_on_the_side_its_link_runs_to(link, falls):
+    """NEON: A hurdle's own zero part names a curve's end where every response is 0, or none is, only
+    when the rule lets its predictor go there: on the cloglog link zeros push it down, on the
+    logit link up, and an end without a zero the other way.
+    """
+    from superglm import SuperLSS
+    from superglm.distributional import Hurdle, PoissonLS
+
+    rng, family = np.random.default_rng(1), Hurdle(PoissonLS())
+    age = rng.uniform(18, 90, 500)
+    X, gone, mixed = pd.DataFrame({"age": age}), age > 78, rng.poisson(2.0, 500)
+    for end, y in (("zeros", np.where(gone, 0, mixed)), ("no zero", np.where(gone, 1, mixed))):
+        for rule in ("decreasing", "increasing"):
+            own = Piecewise([30.0, 60.0, 78.0], base=60.0, constraint=getattr(Constraint.fit, rule))
+            model = SuperLSS(family, family.mean(), family.zero({"age": own}, link=link))
+            told = [str(one) for one in said_by(lambda: model.fit(X, y.astype(float)))[1]]
+            runs = (end == falls) == (rule == "decreasing")
+            assert any("'zero:age'" in one for one in told) == runs
+
+
 def test_the_intercept_s_note_names_the_term_whose_base_has_no_claims():
     X, y, _, _, _ = _runs_off("pieces")
     own = OrderedCategorical(order=list("abcde"), base="e", basis=Piecewise(breaks=list("bcd")))

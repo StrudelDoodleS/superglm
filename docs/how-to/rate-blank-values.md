@@ -74,7 +74,7 @@ For a curve or polynomial, the level is measured against the average of the term
 
 Besides having no blank row at the fit (section 6), a term with `missing="level"` gets no level of its own — and `summary()` says why — in three cases:
 
-- **Too few informative blank rows:** responses on blank rows are all 0, all 1, or all right-censored; a later `SuperLSS` parameter needs at least ten non-boundary blank rows.
+- **Too few informative blank rows:** responses on blank rows are all 0, all 1, never 0 (the zero part of a count `Hurdle`), or all right-censored; a later `SuperLSS` parameter needs at least ten non-boundary blank rows.
 - **Another term already marks the same blank rows:** an uncapped factor or two-value numeric column without blanks holds the level, and `summary()` names it.
 - **Several opted-in columns are blank on the same rows:** one holds the level (`level.held_by` names it) and the rest read their average.
 

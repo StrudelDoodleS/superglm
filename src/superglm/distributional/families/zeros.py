@@ -253,15 +253,29 @@ class _ZeroFamily(
         )
 
     def response_boundaries(self, links: Sequence[Link]) -> tuple[tuple[str, ...], ...]:
-        """Declare zero-boundary separation rules per predictor.
+        """NEON: Declare each predictor's separation ends.
 
         An all-zero level drives the zero-part probability to 1; for hurdles it also leaves every
         base-law predictor without positive observations, while inflated laws keep the base rules.
+        A zero part that stands by itself (``predictor_responses``) also has the end ``"one"``: a
+        level without a zero drives its probability to 0.
         """
-        own = links[: self._law.k]
+        own, ends = links[: self._law.k], ("zero", "one")
+        ends = ends if hasattr(self, "predictor_responses") else ends[:1]
         if not self._law.inflated:
-            return (("zero",),) * (len(own) + 1)
-        return (*self.base.response_boundaries(own), ("zero",), *(() for _ in self._TIE))
+            return (*[("zero",)] * len(own), ends)
+        return (*self.base.response_boundaries(own), ends, *(() for _ in self._TIE))
+
+    @property
+    def predictor_responses(self) -> Callable[[NDArray], NDArray[np.float64]]:
+        """NEON: Return the reader of one scan column per predictor: ``y``, and for the zero part ``y > 0``.
+
+        Absent (``AttributeError``) where the mean counts the zeros or is tied to them: there the
+        amounts can settle a level without a zero.
+        """
+        if self._overall or self._TIE:
+            raise AttributeError("predictor_responses")
+        return lambda y: np.column_stack((*[y] * self._law.k, y > 0.0))
 
     def _theta(self, theta, n_observations=None) -> NDArray[np.float64]:
         """Validate natural parameters and nudge boundary zero-part probabilities inside ``(0, 1)``.

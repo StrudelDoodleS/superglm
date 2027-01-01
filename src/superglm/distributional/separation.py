@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
+from superglm._link_display import link_name
 from superglm._predictor_compiler import CompiledPredictorDesign
 from superglm._warn import warn_caller
 from superglm.diagnostics.separation import (
@@ -44,6 +45,7 @@ from superglm.diagnostics.separation import (
     format_separation_message,
     is_free_curve,
     level_lines,
+    rises_on_zeros,
     rule_rows,
     scan_categorical_term,
     scan_interaction_term,
@@ -133,18 +135,21 @@ def class_predictors(family: DistributionalFamily) -> slice | None:
     return getattr(family, "class_predictors", None)
 
 
-def _way_on_zeros(names: Collection[str], name: str, boundaries: Collection[str]) -> float:
-    """Return how zero responses drive parameter ``name``: ``1.0`` up, ``-1.0`` down, or ``0.0``.
+def _way_on_zeros(
+    names: Collection[str], name: str, boundaries: Collection[str], link: Link
+) -> float:
+    """NEON: Return how zero responses drive ``name``'s linear predictor: ``1.0`` up, ``-1.0`` down, or ``0.0``.
 
     Zeros push dispersion and zero-probability parameters upwards and mean or size parameters
     downwards. Amount parameters in families with a separate zero-mass predictor do not read
-    zero responses (``0.0``), so no fit-time rule bounds a claimless end. Parameters with
-    ``"one"`` in ``boundaries`` read their own 0/1 outcomes, where 0 drives downwards.
+    zero responses (``0.0``), so no fit-time rule bounds a claimless end. Other parameters with
+    ``"one"`` in ``boundaries`` read their own 0/1 outcomes, where 0 drives downwards, as does a
+    chance of zero on the cloglog link.
     """
-    if "one" in boundaries:
-        return -1.0
-    if name in RISE_ON_ZEROS:
+    if rises_on_zeros(name, link_name(link), boundaries):
         return 1.0
+    if name in RISE_ON_ZEROS or "one" in boundaries:
+        return -1.0
     return -1.0 if {"zero", "zero_odds", "one_odds"}.isdisjoint(names) else 0.0
 
 
@@ -187,7 +192,8 @@ def level_claims(
         getattr(family, "mean_parameter", None) or names[0],
         plan_observation(plan).bounds,
     )
-    if (read := getattr(family, "predictor_responses", None)) is not None:
+    zero_parts = [parameter.name for parameter in family.parameters if parameter.role == "zero"]
+    if (read := getattr(family, "predictor_responses", None)) is not None and not zero_parts:
         # Scan each predictor on its own rows: odds predictors are binary logits, others read amounts.
         found = {}
         for name, own, ends in zip(names, read(y).T, response_ends, strict=True):
@@ -219,7 +225,7 @@ def level_claims(
 
     found = {name: LevelClaims(held, edges, lambda: TEN_CLAIMS, on_mean=False) for name in names}
     found[mean] = LevelClaims(held, edges, on_the_mean)
-    for name in [parameter.name for parameter in family.parameters if parameter.role == "zero"]:
+    for name in zero_parts:
         found[name] = pair(weights * (y > 0.0), weights * (y == 0.0), on_mean=name == "zero")
     return found
 
@@ -509,7 +515,7 @@ def scan_predictor_separation(
                 or is_free_curve(spec)
             )
         free.append(~blocked)
-        way = _way_on_zeros(names, predictor.name, predictor_boundaries)
+        way = _way_on_zeros(names, predictor.name, predictor_boundaries, predictor.link)
         # Rows a parameter does not read carry no more information than zeros it is not driven by.
         # For class families, test this class against all others, then the reference against all others.
         reads = [response if way else np.nan_to_num(response)]
@@ -618,7 +624,8 @@ def disclose_driven_curves(
             continue
         beta = coefficients[state.coefficient_slice][int(predictor.intercept) :]
         own = () if read is None else read[-1][at]
-        rises = _way_on_zeros([p.name for p in compiled], predictor.name, own) > 0.0
+        names = [p.name for p in compiled]
+        rises = _way_on_zeros(names, predictor.name, own, predictor.link) > 0.0
         curves = interaction.driven_curves(built.interaction_specs, built.groups, beta, rises=rises)
         if read is not None:
             frame, y, weights, boundaries = read

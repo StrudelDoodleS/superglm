@@ -509,11 +509,13 @@ class _Build:
         ``direction`` is ``"zero"`` when lacking those rows lets the predictor diverge downward
         and ``"one"`` when it diverges upward.
         """
-        from superglm.diagnostics.separation import RISE_ON_ZEROS, UPPER_BOUNDARIES
+        from superglm.diagnostics.separation import UPPER_BOUNDARIES, rises_on_zeros
 
-        # A zero probability's cloglog link, log(-log(P(0))), falls as zeros become more likely.
-        up = self.parameter in RISE_ON_ZEROS and self.rule_link != "zero_cloglog"
-        ways = ["one" if up or end in UPPER_BOUNDARIES else "zero" for end in self.response_ends]
+        up = rises_on_zeros(self.parameter, self.rule_link, self.response_ends)
+        ways = [
+            "one" if (end != "one" if up else end in UPPER_BOUNDARIES) else "zero"
+            for end in self.response_ends
+        ]
         return list(zip(ways or ["zero"], self.informative, strict=True))
 
     @cached_property
@@ -528,8 +530,9 @@ class _Build:
         cover, y = self.sample_weight, np.asarray(self.separation_response)
         each = np.ones(1) if self.physical_rows else cover
         seen = [each * at_end for at_end in self.informative]
-        # An all-positive stretch is also uninformative for a zero-probability predictor.
-        if self.parameter in ("zero", "extra_zero"):
+        # NEON: An all-positive stretch is also uninformative for a zero-probability predictor; one
+        # that stands by itself declares that end.
+        if self.parameter in ("zero", "extra_zero") and len(seen) == 1:
             seen.append(each * ((cover > 0.0) & ~self.informative[0]))
         if (offset := self.separation_offset) is not None:
             cover = cover * np.exp(offset - np.max(offset))

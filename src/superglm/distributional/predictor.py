@@ -741,7 +741,8 @@ def compile_predictors(
     mean, exposed = parameter_tuple[0], predictor_tuple[0]
     log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
     # A multinomial class-odds offset shifts one class against the reference rather than exposure.
-    by_class = getattr(separation_response, "ndim", 1) == 2
+    # NEON: A zero part that stands by itself also brings one response per predictor.
+    by_class = getattr(separation_response, "ndim", 1) == 2 and parameter_tuple[-1].role != "zero"
     read = mean.name if log_link and not by_class else None
     offset_unread = any(np.ptp(own) > 0.0 for name, own in resolved_offsets.items() if name != read)
     built: list[CompiledPredictor] = []

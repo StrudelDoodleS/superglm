@@ -431,7 +431,7 @@ def warn_separated_predictions(
         kinds, named = zip(*hits)
         said.append(
             "These rows reach levels, values or crossed cells whose training rows all had "
-            "a response of 0, or all of 1, so the data give their effect no finite estimate: "
+            "a response of 0, or all of 1, or none of 0, so the data give their effect no finite estimate: "
             + "; ".join(named)
             + ". Their predictions use the fitted value, which is where the fit stopped, not "
             "an estimate. " + remedies(kinds, caps=caps)
