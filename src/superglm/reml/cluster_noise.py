@@ -260,10 +260,7 @@ def measure(
             assert batch.change is not None and batch.level is not None and batch.own is not None
             spread.add(batch.change, batch.level, batch.own)
         if batch.alone is not None:
-            alone = np.vstack([alone, batch.alone * mode.scale])
-            if len(alone) > 2 * len(mode.scale):
-                alone = _spanned(alone)
-    alone = _spanned(alone)
+            alone = _spanned(alone, batch.alone * mode.scale)
     left = np.maximum(expected - lost, 0.0)
     equal = np.minimum(_equal(expected, before), _equal(left, after)) / clusters.alike
     share = np.divide(lost, expected, out=np.zeros(count), where=expected > 0.0)
@@ -280,10 +277,16 @@ def measure(
     return noise, LeftOut(size * mode.whole(spread), alone)
 
 
-def _spanned(rows: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Return an orthonormal row basis spanning ``rows`` after normalising each non-zero row."""
+def _spanned(known: NDArray[np.float64], rows: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return an orthonormal row basis spanning ``rows`` after normalising each non-zero row.
+
+    NEON: it also spans ``known``, the basis so far.
+    """
     size = np.linalg.norm(rows, axis=1, keepdims=True)
-    _, values, axes = np.linalg.svd(rows / np.where(size > 0.0, size, 1.0), full_matrices=False)
+    rows = rows / np.where(size > 0.0, size, 1.0)
+    # NEON: Overlapping runs settle the same directions again; those ``known`` holds add nothing.
+    rows = rows[np.linalg.norm(rows - rows @ known.T @ known, axis=1) > 1e-8]
+    _, values, axes = np.linalg.svd(np.vstack([known, rows]), full_matrices=False)
     return axes[values > 1e-8 * max(float(np.max(values, initial=0.0)), 1e-300)]
 
 
@@ -420,7 +423,7 @@ def _by_cluster(mode: Mode, clusters: Clusters, directions, leave_out) -> Iterat
         if padded[some.stop - 1]:
             yield from _from_rows(mode, clusters, order, small[some], directions, leave_out)
     met = np.minimum(sizes, mode.levels.count)
-    # Large clusters likewise by the levels they meet: one that meets them all is padded alone.
+    # Large clusters likewise by the levels they can meet: one that meets them all is padded alone.
     large = np.flatnonzero(~few)[np.argsort(met[~few], kind="stable")]
     each = 8 * width * (4 * width + 3 * each_way + 6 * met[large] * mode.levels.size)
     for some in _batches(large, each):

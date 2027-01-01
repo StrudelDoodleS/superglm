@@ -253,7 +253,8 @@ class Mode:
     def scale(self) -> NDArray[np.float64]:
         """Curvature-weighted standard deviation per column of ``(centred intercept, all slopes)``.
 
-        Zero-variance columns (and the intercept) return ``1.0``.
+        Zero-variance columns (including the intercept) return ``1.0``. NEON: the levels of
+        ``effect`` are not centred, as in ``spread``.
         """
         size = self.spread / self.data[0, 0]
         return np.where(size > 0.0, np.sqrt(np.maximum(size, 0.0)), 1.0)
@@ -287,8 +288,7 @@ class Mode:
         """Full-dataset row sums formatted as a single cluster."""
         levels, lifts = self.levels, self.lifts
         met = levels.met + levels.information @ self.carry[:-1]
-        products = self.data + lifts.T @ levels.met.reshape(lifts.shape)
-        products += met.reshape(lifts.shape).T @ lifts
+        products = self.told + met.reshape(lifts.shape).T @ lifts
         return _Sums(
             products[None],
             np.zeros((1, len(products))),
@@ -355,11 +355,11 @@ class Mode:
         data[np.ix_(k, o)], data[np.ix_(o, k)] = met - moved, (met - moved).T
         among = (met - 0.5 * moved) @ levels.centring.T
         data[np.ix_(k, k)], penalty[k, k] = -among - among.T, levels.penalty.ravel()
-        k = k.reshape(-1, levels.size)
-        data[k[:, :, None], k[:, None]] += levels.information
+        each = k.reshape(-1, levels.size)
+        data[each[:, :, None], each[:, None]] += levels.information
         right, (core, own) = np.zeros(len(data)), self._target
-        right[o], right[levels.columns] = np.append(0.0, core[1:]), own
-        right[levels.columns] -= levels.centring @ right[o]
+        right[o], right[k] = np.append(0.0, core[1:]), own
+        right[k] -= levels.centring @ right[o]
         return data, penalty, right
 
     def parts(self, parts: Sequence[Part]) -> tuple[list[Part], dict[int, int]]:
@@ -387,17 +387,17 @@ class Mode:
         from superglm.reml.stacked_rows import StackedRows
 
         found = np.empty((len(at), len(self.data)))
-        found[:, 0] = scale
         if isinstance(self.design, StackedRows):
+            found[:, 0] = 0.0
             self.design.fill(at, scale, found[:, 1:])
         else:
+            found[:, 0] = scale
             high, low = self.centre
             about = {"center": high, "center_lo": low, "row_scale": scale}
             _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
         if self.levels.count:
             lever, carry = self.levels.times(scale, at), self.carry[self.levels.code[at]]
-            for a in range(self.levels.size):
-                found += lever[:, a, None] * carry[:, a]
+            found += np.einsum("ma,mad->md", lever, carry)
         return found
 
     def taken(self, at: slice, penalty: NDArray[np.float64]) -> float:

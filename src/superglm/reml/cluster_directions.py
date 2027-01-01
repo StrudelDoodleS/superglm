@@ -59,10 +59,8 @@ class Directions:
         self.overall = []
         for at in np.flatnonzero(np.any(levels.centring != 0.0, axis=0)):
             if (i := single.get(int(mode.others[at]))) is not None:
-                entries = levels.centring[:, at].reshape(-1, levels.size, 1)
-                self.overall.append(
-                    (i, np.vstack([(mode.pull[:-1] @ entries)[..., 0], np.zeros(levels.size)]))
-                )
+                entries = np.append(levels.centring[:, at], np.zeros(levels.size))
+                self.overall.append((i, pulled(mode.pull, entries.reshape(-1, levels.size))))
 
     def along(self, through: NDArray, level: NDArray, lever: NDArray) -> NDArray[np.float64]:
         """Compute rows times ``U`` from rows times ``C^+`` (last axis), per part's own columns.

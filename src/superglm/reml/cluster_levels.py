@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -111,10 +111,10 @@ def wide_terms(design: DesignMatrix, any_effect: bool = True) -> list[int]:
     otherwise.
     """
     least = {CategoricalGroupMatrix: _WIDE, RandomEffectGroupMatrix: 0 if any_effect else _WIDE}
-    kinds: list[type] = [type(matrix) for matrix in design.group_matrices]
-    width = {i: matrix.shape[1] for i, matrix in enumerate(design.group_matrices)}
-    wide = [i for i, kind in enumerate(kinds) if width[i] >= least.get(kind, np.inf)]
-    effects = [i for i in wide if kinds[i] is RandomEffectGroupMatrix]
+    matrices: Any = design.group_matrices
+    width = [matrix.shape[1] for matrix in matrices]
+    wide = [i for i, each in enumerate(matrices) if width[i] >= least.get(type(each), np.inf)]
+    effects = [i for i in wide if type(matrices[i]) is RandomEffectGroupMatrix]
     each = [max(some, key=width.__getitem__) for some in (wide, effects) if some]
     return list(dict.fromkeys(each))
 

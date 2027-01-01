@@ -75,10 +75,10 @@ from superglm.reml.cluster_noise import Clusters, Noise
 from superglm.reml.stacked_rows import StackedRows, stacked_mode
 from superglm.types import LambdaPolicy
 
-# Minimum Cholesky pivot on the equilibrated curvature before falling back to ``_inverse``. Each
-# pivot is at least the smallest eigenvalue (compare ``cluster_levels.repeated``).
-_APART = 1e-8
-(_dpotrf,) = scipy.linalg.get_lapack_funcs(("potrf",), dtype=np.float64)
+# NEON: Reciprocal condition number from which ``_inverse`` drops no direction (its own limit is
+# 1e-12 of the largest eigenvalue), so the Cholesky solve below takes the same step.
+_APART = 1e-12
+(_posvx,) = scipy.linalg.get_lapack_funcs(("posvx",), dtype=np.float64)
 _FAILED = (DenseSolverError, ValueError, FloatingPointError, np.linalg.LinAlgError)
 
 
@@ -311,19 +311,17 @@ def _toward(fit: DenseSolverResult, penalty: NDArray[np.float64]) -> NDArray[np.
     """Return ``fit``'s coefficients one Newton step towards ``penalty``, without rereading rows."""
     pull = penalty - fit.penalty
     whole, target = fit.terminal_penalized_curvature + pull, pull @ fit.coefficients
-    size = np.sqrt(np.maximum(np.diag(whole), 1e-300))
     # A Cholesky factor costs a tenth of the eigenvalues that columns repeating each other need.
-    factor, failed = _dpotrf(whole / size / size[:, None], lower=1)
-    if failed or np.min(np.diag(factor)) ** 2 < _APART:
+    *_, step, apart, _, _, failed = _posvx(whole, target)
+    if failed or apart < _APART:
         return fit.coefficients - _inverse(whole) @ target
-    solved = scipy.linalg.cho_solve((factor, True), target / size, check_finite=False)
-    return fit.coefficients - solved / size
+    return fit.coefficients - step.ravel()
 
 
 def _stacked(mode: Mode) -> StackedRows:
     """Return the full ``StackedRows`` of ``mode`` covering every term."""
     assert isinstance(mode.design, StackedRows)
-    return mode.design.whole
+    return mode.design.whole or mode.design
 
 
 # ── the search ────────────────────────────────────────────────────────────────
