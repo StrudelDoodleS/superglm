@@ -74,11 +74,7 @@ def information_unit(information: NDArray, size: float) -> float:
 
 @dataclass(frozen=True)
 class LambdaBox:
-    """``relative_bounds(LAMBDA_FLOOR, LAMBDA_CEILING, unit)``, the search box of one fit.
-
-    NEON: its floor is over ``stiffness`` (``_spline_penalties.knot_stiffness``): it stands for a
-    size of ``lambda S``.
-    """
+    """Search limits in information units, with the smoothing floor divided by knot stiffness."""
 
     unit: float = 1.0
     stiffness: float = 1.0

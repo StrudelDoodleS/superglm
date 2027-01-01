@@ -56,6 +56,8 @@ def test_clusters_keep_a_money_curves_standard_errors():
     [
         ({}, False),
         ({"kind": "ps", "knot_strategy": "quantile"}, False),
+        ({"kind": "ns", "knot_strategy": "quantile"}, False),
+        ({"m": 3, "knot_strategy": "quantile"}, False),
         ({"knot_strategy": "quantile"}, True),
     ],
 )

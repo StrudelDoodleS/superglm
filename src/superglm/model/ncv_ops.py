@@ -115,7 +115,7 @@ from superglm.ncv.engine import (
 from superglm.ncv.neighbourhoods import Neighbourhoods, build_neighbourhoods, unidentified_levels
 from superglm.ncv.result import NCVResult
 from superglm.ncv.rows import row_loss
-from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, search_smoothing
+from superglm.ncv.search import DEFAULT_MAX_NCV_ITER, SearchOutcome, _fit_box, search_smoothing
 from superglm.reml.identified import SmoothingIdentificationWarning
 from superglm.reml.penalty_algebra import build_penalty_context
 from superglm.reml.result import _map_beta_between_bases, _map_centred_state_between_bases
@@ -458,13 +458,14 @@ def _fit_ncv_in_workspace(
             model, X_ref, y_ref, sample_weight_ref, offset_ref, penalties, estimated, start
         )
     # The search's problem lives for this call only, and its cross-product cache with it.
+    problem = problem_of(penalties)
     outcome = search_smoothing(
-        problem_of(penalties),
+        problem,
         nb,
         configured={name: value for name, value in lambdas.items() if name in estimated},
         start=start,
         trust_start=claimless,
-        stiffness=knot_stiffness(model._specs.values()),
+        box=replace(_fit_box(problem), stiffness=knot_stiffness(model._specs.values())),
         tol=tol,
         max_iter=max_iter,
     )

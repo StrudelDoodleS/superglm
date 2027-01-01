@@ -304,20 +304,22 @@ def mean_knot_interval(breaks: NDArray) -> float:
 
 
 def knot_stiffness(specs: Iterable[Any]) -> float:
-    """NEON: How many times larger the knots of ``specs`` make a derivative penalty than as many
-    even ones, for the stiffest: one on the default knots.
+    """NEON: Estimate the largest derivative penalty multiplier, rounded to a power of two.
 
-    On an interval of width ``h`` the penalty of order ``m``, in mean intervals ``hbar``, grows as
-    ``(hbar / h) ** (2 * m - 1)``: its narrowest one bounds it. To the nearest power of two, as the box's unit is. A difference
-    penalty is scaled to its size on even knots already (``_general_difference_penalty``).
+    A derivative of order ``m`` contributes ``(hbar / h) ** (2*m - 1)`` on rescaling a
+    span of width ``h`` to mean width ``hbar``. Difference penalties keep their own scale. Above
+    order two the multiplier is left out: so large a one costs the published criterion a penalty
+    direction.
     """
     stiffest = 0.0
     for spec in specs:
         spline = getattr(spec, "_basis_spline", spec)
         even = getattr(spline, "_knot_strategy_actual", "uniform") == "uniform"
-        if not even and not getattr(spline, "_difference_penalty", None):
+        if even or spline._penalty_semantics == "difference":
+            continue
+        order = max(spline._m_orders)
+        if order <= 2:
             widths = np.diff(np.unique([spline._lo, *spline.fitted_base_knots, spline._hi]))
-            order = max(spline._m_orders)
             stiffest = max(stiffest, (2 * order - 1) * np.log2(widths.mean() / widths.min()))
     return 2.0 ** round(stiffest)
 

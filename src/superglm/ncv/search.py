@@ -444,7 +444,6 @@ def search(
     start: Mapping[str, float] | None = None,
     trust_start: bool = False,
     box: LambdaBox | None = None,
-    stiffness: float = 1.0,
     tol: float = DEFAULT_NCV_TOL,
     max_iter: int = DEFAULT_MAX_NCV_ITER,
     route: Route | None = None,
@@ -460,14 +459,14 @@ def search(
     in every inner fit.  With ``trust_start=True``, a feasible start at which the search
     takes no step is returned immediately without trying later starts; an infeasible start
     still falls through to the next candidate.  ``box`` defaults to the fit's own
-    (``glm_lambda_box``), NEON: its floor lowered by ``stiffness``.  ``tol`` is the first-order tolerance relative to the criterion
+    (``glm_lambda_box``).  ``tol`` is the first-order tolerance relative to the criterion
     and ``max_iter`` the limit on accepted steps.
 
     Every evaluation is made without held-out pairs: the result holds none, and they are read
     from the fit published at the returned smoothing (``evaluate_fit``).  A model with nothing
     to estimate is evaluated once and the optimiser is not called.
     """
-    box = _fit_box(problem, stiffness) if box is None else box
+    box = _fit_box(problem) if box is None else box
     descent = Descent(
         criterion=lambda rho, warm: evaluate(
             problem, nb, rho, warm=warm, heldout=False, route=route
@@ -510,7 +509,7 @@ def search(
     return _outcome(problem, descent, first)
 
 
-def _fit_box(problem: NCVProblem, stiffness: float = 1.0) -> LambdaBox:
+def _fit_box(problem: NCVProblem) -> LambdaBox:
     return glm_lambda_box(
         distribution=problem.distribution,
         link=problem.link,
@@ -518,7 +517,6 @@ def _fit_box(problem: NCVProblem, stiffness: float = 1.0) -> LambdaBox:
         sample_weight=problem.weights,
         offset=problem.offset,
         weight_semantics=problem.weight_semantics,
-        stiffness=stiffness,
     )
 
 
