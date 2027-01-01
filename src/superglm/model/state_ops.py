@@ -359,9 +359,7 @@ def edf_from_rows(model) -> tuple[dict[str, float], float, float] | None:
     the fit has no active slopes, or a block-solved fit exceeds ``_WIDEST_EXPANDED`` columns.
     """
     solver, design = model._solver_pirls_result(), getattr(model, "_dm", None)
-    if design is None:
-        return None
-    if solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
+    if design is None or solver.direct_backend == "structured" and design.p > _WIDEST_EXPANDED:
         return None
     W, record = _solver_space_working_weights(model), solver.rank_info
     if record is not None and record.face is not None:
@@ -727,7 +725,7 @@ def fit_active_info(model):
         augmented = _rank_augmented_covariance(model, solver.rank_info, active_groups)
         return X_active, W, inverse, augmented, active_groups
 
-    X_active, active_groups, inverse, augmented, _, _, _, _ = _legacy_active_state(
+    X_active, active_groups, inverse, augmented, *_ = _legacy_active_state(
         model,
         solver,
         W,
@@ -1334,16 +1332,8 @@ def _free_inference_info(model):
             "coefficient_estimable": _record_coefficient_mask(model),
         }
 
-    (
-        X_active,
-        active_groups,
-        inverse,
-        augmented,
-        data_gram,
-        profile_inverse,
-        influence,
-        data_rank,
-    ) = _legacy_active_state(model, solver, W)
+    X_active, active_groups, inverse, augmented, *rest = _legacy_active_state(model, solver, W)
+    data_gram, profile_inverse, influence, data_rank = rest
     if X_active.p == 0:
         return {
             "W": W,

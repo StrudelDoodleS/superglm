@@ -253,10 +253,10 @@ def _feature_edf(
     (van der Sluis 1969) or one power of two on a face.
     """
     root = partial(centered_penalty_factor, centered)
-    parts = centered.data_gram, centered.penalty
+    data, penalty = centered.data_gram, centered.penalty
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         found = influence_diagonals(
-            decomposition, *parts, n, rows, root, face=face, inverse=inverse, sharp=sharp
+            decomposition, data, penalty, n, rows, root, face=face, inverse=inverse, sharp=sharp
         )
     if np.all(np.isfinite(found.edf)):
         return found
@@ -275,8 +275,10 @@ def _feature_edf(
     if scaled is None:
         on_face = scaled_root() if face is None else scaled_root() @ face
         scaled = decompose_factor(np.vstack((scaled_rows(), on_face)))
-    parts = (np.ldexp(part, pair) for part in parts)
-    return influence_diagonals(scaled, *parts, n, scaled_rows, scaled_root, face=face, sharp=sharp)
+    data, penalty = np.ldexp(data, pair), np.ldexp(penalty, pair)
+    return influence_diagonals(
+        scaled, data, penalty, n, scaled_rows, scaled_root, face=face, sharp=sharp
+    )
 
 
 def _retained_rank_info(

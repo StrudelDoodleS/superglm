@@ -276,8 +276,8 @@ def influence_diagonals(
     data_gram: NDArray,
     penalty: NDArray,
     n: int,
-    rows: Callable[[], NDArray] | None = None,
-    root: Callable[[], NDArray] | None = None,
+    rows: Callable[[], NDArray],
+    root: Callable[[], NDArray],
     *,
     face: NDArray | None = None,
     inverse: NDArray | None = None,
@@ -304,19 +304,21 @@ def influence_diagonals(
     A deficient face, or one whose rank a row factor decided, goes straight to its rows, since
     the formed matrices did not decide it.
     """
-    shares, scale = decomposition.solved_shares(), decomposition.column_scale
-    active, whole, reach, lift = scale > 0.0, shares, scale, None
-    copied = decomposition.rank < np.count_nonzero(active)
+    whole = shares = decomposition.solved_shares()
+    reach = scale = decomposition.column_scale
+    copied = face is not None and decomposition.rank < np.count_nonzero(scale > 0.0)
+    lift = None
     if face is not None:
         lift = sp.csr_array(face)  # nearly all unit vectors
         scale = np.sqrt(np.maximum(np.diag(data_gram) + np.diag(penalty), 0.0))
         whole, reach = np.sum(face * face * shares, axis=1), np.abs(face).T @ scale
         data_gram, penalty = (lift.T @ part @ lift for part in (data_gram, penalty))
-    if not np.any(penalty) and (face is None or not copied):
+    if not copied and not np.any(penalty):
         return Influence(whole, whole.copy(), float(decomposition.rank), 0.0)
     solved = shares == 1.0
     together = np.count_nonzero(solved) != decomposition.rank
-    if not sharp and (face is None or not (copied or decomposition.method == "qr_svd")):
+    row_decided = face is not None and decomposition.method == "qr_svd"
+    if not (sharp or copied or row_decided):
         half = inverse = decomposition.pseudo_inverse() if inverse is None else inverse
         kept, lost, light = data_gram, penalty, np.diag(penalty) <= np.diag(data_gram)
         if face is not None:
@@ -327,16 +329,18 @@ def influence_diagonals(
         formed = decomposition.rounding(np.diag(inverse), n, reach)
         found = Influence(edf, None, float(np.sum(edf)), formed)
         if not together and 1.0 > formed > _EDF_ROUNDING:
-            along = root() if face is None else root() @ lift
-            found = _influence_through_penalty(decomposition, along, whole, n, formed, reach, lift)
+            on_face = root() if face is None else root() @ lift
+            found = _influence_through_penalty(
+                decomposition, on_face, whole, n, formed, reach, lift
+            )
         if not edf_needs_rows(found):
             return found
     if face is not None:
         return influence_on_basis(rows(), root(), face, scale, n)
     if together:
-        basis, unit = decomposition.equilibrated_basis(), np.where(active, scale, 1.0)
+        basis, unit = decomposition.equilibrated_basis(), np.where(scale > 0.0, scale, 1.0)
         full = rows() / unit
-        return influence_on_basis(full @ basis, root() / unit, basis, active.astype(float), n, full)
+        return influence_on_basis(full @ basis, root() / unit, basis, np.ones(len(unit)), n, full)
     free = solved & ~np.any(penalty, axis=0)
     return _influence_from_rows(rows(), root(), free, solved & ~free, n)
 
@@ -467,10 +471,8 @@ def _shared_total(
     sine, whole = sine[::-1], cosine + sine[::-1]
     total = first + float(np.sum(np.where(cosine < sine, cosine / whole, 1.0 - sine / whole)))
     mixed = float(np.sum((cosine / whole) * (sine / whole)))
-    if mixed == 0.0:
-        return total, 0.0
     spread = _growth(first + orthogonal.shape[1], n) * _EPS * np.sqrt((1.0 + inflation) * mixed)
-    return total, float(spread + 2 * np.spacing(total))
+    return total, float(spread + 2 * np.spacing(total)) if mixed else 0.0
 
 
 def diagonal_of_square(matrix: NDArray) -> NDArray:
@@ -1356,9 +1358,8 @@ class RankDecomposition:
         of :meth:`equilibrated_basis`. Raises ``RuntimeError`` if the retained spectral
         basis is unavailable (as after :meth:`estimability_only`).
         """
-        aliases = self.structural_aliases
-        if aliases is not None and np.count_nonzero(~aliases) == self.rank:
-            return (~aliases).astype(float)
+        if self.active_columns.size == self.rank:
+            return np.isin(np.arange(self.width), self.active_columns).astype(float)
         return np.sum(self.equilibrated_basis() ** 2, axis=1)
 
     def equilibrated_basis(self) -> NDArray:
@@ -1382,15 +1383,12 @@ class RankDecomposition:
         ``column_scale**2``, so it stays finite when ``pseudo_inverse()`` would overflow under
         tiny working weights. Zero-scale columns return ``0.0``.
         """
-        if self.cholesky_factor is not None:  # what the solve uses, also on kept copies
-            active = self.active_columns
-            half = scipy.linalg.solve_triangular(
-                self.cholesky_factor, np.eye(active.size), lower=True
-            )
-            values = np.zeros(self.width)
-            values[active] = np.sum(half * half, axis=0)
-            return values
-        return np.sum(self.equilibrated_basis() ** 2 / self.retained_values, axis=1)
+        if self.cholesky_factor is None:
+            return np.sum(self.equilibrated_basis() ** 2 / self.retained_values, axis=1)
+        half = scipy.linalg.solve_triangular(self.cholesky_factor, np.eye(self.rank), lower=True)
+        values = np.zeros(self.width)
+        values[self.active_columns] = np.sum(half * half, axis=0)
+        return values
 
     def rounding(self, inflation: NDArray, n: int, scale: NDArray | None = None) -> float:
         """Return the estimated rounding error in an EDF total formed from ``n`` data rows.

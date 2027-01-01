@@ -397,7 +397,7 @@ def test_a_total_carries_the_rounding_of_its_own_sum(from_rows):
             read = _influence_from_rows(rows, root, free, ~free, 40)
             total, rounding = read.total, read.rounding
         else:
-            total = influence_diagonals(solved, data, penalty, 40, inverse=inverse).total
+            total = influence_diagonals(solved, data, penalty, 40, None, None).total
             rounding = solved.rounding(np.diag(inverse @ penalty @ inverse), 40)
         squares = [[Fraction(value) ** 2 for value in part] for part in roots]
         exact = sum(d / (d + s) for d, s in zip(*squares, strict=True))
@@ -1369,7 +1369,7 @@ def test_an_unpenalised_face_needs_no_inverse(monkeypatch):
     solved = decompose_gram(data)
     monkeypatch.setattr(RankDecomposition, "pseudo_inverse", lambda _: pytest.fail("inverted"))
     data = face @ data @ face.T
-    read = influence_diagonals(solved, data, np.zeros((4, 4)), 10, face=face)
+    read = influence_diagonals(solved, data, np.zeros((4, 4)), 10, None, None, face=face)
     assert (list(read.edf), read.total, read.rounding) == ([0.0, 1.0, 1.0, 1.0], 3.0, 0.0)
 
 
@@ -1525,10 +1525,10 @@ def test_each_edf_is_read_off_the_smaller_of_data_and_penalty(on_face):
     if on_face:
         face = np.eye(4)[:, 1:]
         data, penalty = (face @ part @ face.T for part in (data, penalty))
-        held, *edf = influence_diagonals(split, data, penalty, 2000, face=face).edf
+        held, *edf = influence_diagonals(split, data, penalty, 2000, None, None, face=face).edf
         assert held == 0.0
     else:
-        edf, *_ = influence_diagonals(split, data, penalty, 2000)
+        edf, *_ = influence_diagonals(split, data, penalty, 2000, None, None)
     np.testing.assert_array_equal(edf[:2], 1.0)
     assert edf[2] == pytest.approx(1.0 / (1.0 + 2.0**40), rel=8 * U, abs=0)
 
