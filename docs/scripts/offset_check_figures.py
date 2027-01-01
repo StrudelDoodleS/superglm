@@ -253,7 +253,7 @@ def draw(before: sg.OffsetCheck, after: sg.OffsetCheck, curves: dict, path: Path
     rings = [
         {
             "id": 1,
-            "kind": "problem",
+            "kind": "note",
             "cx": cx1,
             "cy": cy1,
             "rx": rx1,
@@ -356,13 +356,26 @@ def main() -> None:
         f"\nheld out, claims over the full-year prediction times the time on cover "
         f"({int(full_year.sum()):,} policies, {full_year.mean():.1%}, ran the full year)"
     )
-    for label, fitted in (("offset only", before_model), ("offset + smooth of it", after_model)):
-        predicted = fitted.predict(X[held], offset=np.zeros(int(held.sum()))) * time_on_cover
+    lengths = X.assign(time=pd.cut(X["Exposure"], CALENDAR, labels=CALENDAR_LABELS).astype(str))
+    factor_model = model({"time": sg.Categorical()}).fit(lengths[train], y[train])
+    a_year, no_offset = lengths[held].assign(time=CALENDAR_LABELS[-1]), np.zeros(int(held.sum()))
+    for label, yearly in (
+        ("offset only", before_model.predict(X[held], offset=no_offset)),
+        ("offset + smooth of it", after_model.predict(X[held], offset=no_offset)),
+        ("factor, no offset", factor_model.predict(a_year)),
+    ):
+        predicted = yearly * time_on_cover
         for rows_label, rows in (("every policy", time_on_cover > 0), ("a full year", full_year)):
             claims, expected = y[held][rows], predicted[rows]
             ratio = claims.sum() / expected.sum()
             spread = np.sqrt(np.sum((claims - ratio * expected) ** 2)) / expected.sum()
             print(f"  {label:>22}, {rows_label:>12}: {ratio:.3f} ± {spread:.3f}")
+
+    rate_model = model().fit(X[train], y[train] / np.exp(o[train]), sample_weight=np.exp(o[train]))
+    count_rate, rate = before_model.predict(X[held], offset=no_offset), rate_model.predict(X[held])
+    print(
+        f"\ncount with an offset against rate with a weight: {abs(count_rate / rate - 1).max():.1e}"
+    )
 
     grid = np.linspace(o.min(), 0.0, 61)
     row = X[train].iloc[[0] * len(grid)].reset_index(drop=True)

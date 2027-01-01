@@ -953,7 +953,9 @@ check `(F(k) - F(0)) / (1 - F(0))` using `predict_cdf`. For supported
 continuous families, a truncated row's PIT is read inside its window and a censored
 row's is drawn at random beyond its bound, so the PIT of a well-fitted model is
 uniform. Without them every row reads as complete and the PIT is not uniform
-even for the right family; each method warns when that happens. For bounded
+even for the right family; each method warns when that happens. Because bounded rows
+have no complete actual total to compare, `offset_check` refuses them (see
+[Read the offset check](read-the-offset-check.md#how-to-run-the-check)). For bounded
 rows `scores` gives the log score only, so ask for `which=("log",)`. To choose between models on
 held-out bounded rows, pass `truncation=` and `censored=` to `cross_validate` (see
 [Cross-validate censored or truncated rows](#cross-validate-censored-or-truncated-rows)).

@@ -196,15 +196,17 @@ exposure.
   over expected across equal-weight offset bands with whole-graph intervals,
   beside the free slope from a two-parameter recalibration. Pass
   `offset_source=` to read bands in the source column's units, and `parameter=`
-  on a `SuperLSS` when more than one parameter carries an offset. Check a
-  `Splice` part by part (`splice.body_`, `splice.tail_`, `splice.exceedance_`).
+  on a `SuperLSS` when more than one parameter carries an offset. On a `Splice`,
+  check `splice.tail_` and (with `method="split"`) `splice.exceedance_`;
+  censored or truncated rows, including the body, are refused and take
+  `offset_smooth()` beside the offset instead.
 - **See the offset itself:** `model.plot()` draws every offset last as a locked
   panel (`fixed at 1, not estimated`).
 - **Add a smooth only when the offset is known when you predict:** keep the
   offset and add `offset_smooth()` (`SuperGLM`, or a `SuperLSS` predictor whose
   offset is one column of `X`) so REML can keep the fixed line, tilt to a free
   slope, or bend where the data require it. For a full-year prediction of cover
-  that can end early, keep the plain offset even when the check fails.
+  that can end early, keep the plain offset whatever the slope.
 
 See [Read the offset check](../how-to/read-the-offset-check.md).
 
