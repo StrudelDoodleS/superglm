@@ -37,6 +37,10 @@ _CURVATURE_FLOOR, _LONGEST = 0.1, 4.0
 #: took up to 3 factorisations more.
 _FAR, _SMALL_GAIN = 0.01, 0.1
 _LEARNT = 0.01  # a log parameter that moved by less says nothing of its curvature
+#: A penalty whose energy is a smaller share of its effective coefficients (times the scale) than
+#: rounding leaves has effects of zero. Its likelihood rises all the way to infinity, though no step
+#: there moves a fitted value.
+_NO_EFFECT = float(np.finfo(np.float64).eps)
 MOST_STEPS = 100  # in one climb; ``PairsFit.converged`` says when it was met
 
 
@@ -54,9 +58,10 @@ class Climb:
 
         They have settled when the next step would move the fitted values by less than
         ``tolerance`` times their typical statistical error, or than ``lacking`` (a weighted root
-        sum of squares), and no other shrinkage is better there. A shrinkage at the lower end of its
-        range, where the pairs leave no noise, has not. Steps in between follow one maximum of the
-        shrinkage; the first and the last compare them all.
+        sum of squares), no penalty without an effect is short of the top of its range, and no
+        other shrinkage is better there. A shrinkage at the lower end of its range, where the pairs
+        leave no noise, has not. Steps in between follow one maximum of the shrinkage; the first and
+        the last compare them all.
         """
         data, problem = self._data, self.problem
         low, high = np.full(len(lambdas), -np.inf), np.full(len(lambdas), np.inf)
@@ -66,7 +71,8 @@ class Climb:
             move = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
-            settled = _change(point, move) <= allowed
+            leaving = np.any(_without_effect(point) & (move[:-1] > 0.0))
+            settled = _change(point, move) <= allowed and not leaving
             if (settled or taken == most) and not compared:
                 best, compared = best_shrinkage(profile), True
                 if not _same(best, point.shrinkage):
@@ -101,8 +107,14 @@ def _step(data: Data, point: Point, stiffer: NDArray) -> NDArray:
     move = -np.log(np.maximum(1.0 - weight * move, np.exp(-_LONGEST)))
     move = np.maximum(move, -_LONGEST)
     move[:-1] = _from_infinity(data, point, move[:-1])
+    move[:-1][_without_effect(point)] = np.inf
     move[:-1] = np.log(data.smoothing.clip(point.lambdas * np.exp(move[:-1])) / point.lambdas)
     return move
+
+
+def _without_effect(point: Point) -> NDArray:
+    """Which named penalties have effects of zero, and something left to lose by it."""
+    return point.energy[:-1] < _NO_EFFECT * point.scale * point.edf[:-1]
 
 
 def _from_infinity(data: Data, point: Point, move: NDArray) -> NDArray:

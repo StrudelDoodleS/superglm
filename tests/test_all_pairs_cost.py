@@ -147,6 +147,25 @@ def test_a_factor_without_signal_stays_at_infinity(factorisations):
     assert point.edf[0] < 1e-6
 
 
+@pytest.mark.parametrize("unit", [1.0, 1e-3 / 3.0])
+def test_effects_of_exactly_zero_go_to_infinity(unit):
+    """31 balanced yes/no columns and a response orthogonal to them all.
+
+    Their scores are positive at every smoothing value, and no step moves a fitted value.
+    """
+    row = np.arange(256)
+    signs = 1.0 - 2.0 * (np.bitwise_count(row[:, None] & np.arange(1, 32)) % 2)
+    design = DenseColumns(np.column_stack([np.ones(256), signs]))
+    coded = pair_columns(np.column_stack([row % 2, row % 2]), [2, 2])
+    fit = reml.fit_pairs(
+        design, [Penalty(slice(1, 32), np.ones(31), 31)], PairKernel(coded),
+        unit * (1.0 - 2.0 * (row // 32 % 2)),
+    )  # fmt: skip
+    assert fit.route == "named only" and fit.converged
+    assert fit.named_edf[0] < 1e-6
+    assert fit.scale == pytest.approx(unit**2 * 256 / 255, rel=1e-12)
+
+
 def test_a_diagonal_penalty_is_held_as_a_vector():
     """A ridge over thousands of coefficients must not cost their square in memory."""
     gram = np.diag(np.arange(1.0, 7.0))
