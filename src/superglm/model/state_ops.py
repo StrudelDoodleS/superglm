@@ -293,8 +293,7 @@ def _legacy_active_state(model, solver, W: NDArray):
     Returns the influence as a zero-argument callable (or ``None`` when no column is active)
     because most callers do not read it.
     """
-    from superglm.solvers.centered_system import grouped_weighted_factor
-    from superglm.solvers.irls_direct import _feature_edf
+    from superglm.solvers.irls_direct._finalise import _data_rows, _feature_edf
 
     design, active_groups, centered, coefficient_rank, profile_rank, data_rank = _legacy_rank_state(
         model, solver, W
@@ -324,7 +323,6 @@ def _legacy_active_state(model, solver, W: NDArray):
     augmented[1:, 0] = intercept_cross
     augmented[1:, 1:] = profile_inverse
     augmented = _public_augmented_covariance(model, augmented, active_groups)
-    centre, centre_lo = centered.centre_pair()
     return (
         design,
         active_groups,
@@ -336,7 +334,7 @@ def _legacy_active_state(model, solver, W: NDArray):
             _feature_edf,
             centered,
             profile_rank,
-            partial(grouped_weighted_factor, design, W, center=centre, center_lo=centre_lo),
+            partial(_data_rows, design, W, centered),
             inverse=profile_inverse,
             n=design.n,
         ),
@@ -382,13 +380,8 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
     ``sharp=True`` forces the row route for EDF on penalised fits, and ``data_gram`` is stored
     for the first inference pass at ``W`` to take.
     """
-    from superglm.solvers.centered_system import (
-        centered_penalty_factor,
-        grouped_augmented_factor,
-        grouped_projected_factor,
-        grouped_weighted_factor,
-    )
-    from superglm.solvers.irls_direct import _face_decomposition, _feature_edf
+    from superglm.solvers.centered_system import centered_penalty_factor, grouped_augmented_factor
+    from superglm.solvers.irls_direct._finalise import _data_rows, _face_decomposition, _feature_edf
     from superglm.solvers.rank import weights_fingerprint
 
     solver = model._solver_pirls_result()
@@ -409,11 +402,6 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
             smooth_factor=centered_penalty_factor(centered),
         )
 
-    def data_rows() -> NDArray:
-        if face is None:
-            return grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo)
-        return grouped_projected_factor(design, W, face, center=centre, center_lo=centre_lo)[0]
-
     face_augmented = face_coefficient = None
     if face is not None:
         face_augmented = _face_decomposition(centered.hessian, face, factor, design.n)
@@ -429,7 +417,7 @@ def face_record_at(model, W: NDArray, *, sharp: bool = False):
     feature_edf, feature_edf1, slope_edf, edf_rounding = _feature_edf(
         centered,
         augmented if face is None else face_augmented,
-        data_rows,
+        partial(_data_rows, design, W, centered, face),
         face,
         n=design.n,
         sharp=sharp,

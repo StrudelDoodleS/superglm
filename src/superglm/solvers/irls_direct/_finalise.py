@@ -236,6 +236,16 @@ def _face_formation_unresolved(matrix: NDArray, face: NDArray, on_face: NDArray,
     return bool(slack >= np.linalg.eigvalsh(0.5 * (equilibrated + equilibrated.T))[0])
 
 
+def _data_rows(
+    dm: DesignMatrix, W: NDArray, system: CenteredSystem, face: NDArray | None = None
+) -> NDArray:
+    """The data rows' compact factor, projected on ``face`` when there is one."""
+    centre, centre_lo = system.centre_pair()
+    if face is None:
+        return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
+    return grouped_projected_factor(dm, W, face, center=centre, center_lo=centre_lo)[0]
+
+
 def _feature_edf(
     centered: CenteredSystem,
     decomposition: RankDecomposition,
@@ -515,7 +525,6 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         if reml_slope_rank is None:  # pragma: no cover - validated above
             raise RuntimeError("fit statistics require generic REML geometry")
         augmented_rank = reml_slope_rank
-        final_system = centered_final
         # A constrained fit's statistics are its active face's.
         qp = fit.qp
         face_rows = (
@@ -527,27 +536,22 @@ def _finalise_centred(step: _IRLSDirectStep, fit: _IRLSDirectFit) -> _IRLSDirect
         )
         face = None if face_rows is None else _active_face_basis(face_rows)
 
-        def augmented_factor() -> NDArray:
-            return fit.certify_centered_factor(final_system, W).factor
-
-        def data_rows() -> NDArray:
-            centre, centre_lo = final_system.centre_pair()
-            if face is None:
-                return grouped_weighted_factor(dm, W, center=centre, center_lo=centre_lo)
-            return grouped_projected_factor(dm, W, face, center=centre, center_lo=centre_lo)[0]
-
         projected = partial(_projected_rank, dm, fit.groups, W, centered_final)
         face_rank = (
             None
             if face is None
             else _face_decomposition(
-                centered_final.hessian, face, augmented_factor, dm.n, projected
+                centered_final.hessian,
+                face,
+                lambda: fit.certify_centered_factor(centered_final, W).factor,
+                dm.n,
+                projected,
             )
         )
         influence = _feature_edf(
             centered_final,
             augmented_rank if face_rank is None else face_rank,
-            data_rows,
+            partial(_data_rows, dm, W, centered_final, face),
             face,
             # off a face, the inverse the REML geometry formed
             inverse=XtWX_S_inv_beta if face is None else None,
