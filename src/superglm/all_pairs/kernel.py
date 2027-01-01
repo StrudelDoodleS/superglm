@@ -9,6 +9,8 @@ centred, and their values are added back onto the rows (``pair_tables``, run by 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from functools import partial
+from itertools import pairwise
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,9 +18,9 @@ from numpy.typing import NDArray
 from superglm.all_pairs import passes
 from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
 from superglm.all_pairs.columns import PairColumns, checked_codes
-from superglm.all_pairs.level_table import level_table
-from superglm.all_pairs.passes import Layout, RowBlocks, RowSums, Signs, Threads
-from superglm.all_pairs.row_keys import choose_bundles, renumbered, row_keys
+from superglm.all_pairs.level_table import LevelTable, level_table
+from superglm.all_pairs.passes import RowSums, Threads
+from superglm.all_pairs.row_keys import RowKeys, choose_bundles, row_keys
 
 # Allowance in :meth:`PairKernel.memory` for the small arrays it does not list one by one.
 _SMALL = 1 << 20
@@ -41,26 +43,27 @@ class PairKernel:
         self.entries = _pairs_of_uncommon_levels(columns, columns.codes)
         self._unseen = (columns.codes < 0).any(0)
         self._bundles = choose_bundles(columns.codes, columns)
-        levels = level_table(columns, self._bundles, self._unseen)
-        order = levels.columns
-        self._pairs = (columns.scale + columns.scale.T)[np.ix_(order, order)]
-        self._layout = Layout(row_keys(columns.codes, levels, columns.counted), levels, self._pairs)
-        self._blocks = RowBlocks(self._layout.keys, self.n, self._threads)
-        self.visited = len(self._layout.keys.partners)
+        self._keys, self._levels = self._listed(self._unseen)
+        self.visited = len(self._keys.partners)
+
+    def _listed(self, unseen: NDArray) -> tuple[RowKeys, LevelTable]:
+        """The rows' keys, with a place for code -1 in the columns that ``unseen`` flags."""
+        levels = level_table(self.columns, self._bundles, unseen)
+        return row_keys(self.columns.codes, levels, self.columns.counted), levels
 
     def work(self, counted: NDArray) -> tuple[int, int]:
         """NEON: ``entries`` and ``visited`` over the rows that ``counted`` flags alone."""
         if counted.all():
             return self.entries, self.visited
         entries = _pairs_of_uncommon_levels(self.columns, self.columns.codes[counted])
-        keys = self._layout.keys
-        return entries, int(keys.partner_count[counted[keys.rows]].sum(dtype=np.int64))
+        visited = self._keys.partner_count[counted[self._keys.rows]].sum(dtype=np.int64)
+        return entries, int(visited)
 
     def product(self, rows: NDArray) -> NDArray:
         """``Z Z' rows``, for ``rows`` of shape ``(n, vectors)`` or ``(n,)``."""
         rows, shape = self._checked_rows(rows)
-        sums = self._sums(rows, self._layout)
-        return self._add_up(sums, rows.shape[1], self._layout, self._blocks).reshape(shape)
+        source = self._sums(rows, self._keys, self._levels)
+        return self._add_up(source, rows.shape[1], self.n, self._keys, self._levels).reshape(shape)
 
     def signs(self, count: int, seed: int) -> NDArray:
         """``Z z`` for ``count`` columns ``z`` of random signs, one sign a coefficient.
@@ -69,10 +72,8 @@ class PairKernel:
         only: not on the rows, on the other pairs or on ``count``.
         """
 
-        def drawn(first):
-            return Signs(seed, first, self.columns.commonest, self._layout)
-
-        return self._add_up(drawn, count, self._layout, self._blocks)
+        source = partial(passes.signs, seed, self.columns.commonest, self._levels)
+        return self._add_up(source, count, self.n, self._keys, self._levels)
 
     def read(self, a: NDArray, codes: NDArray) -> NDArray:
         """``Z_new Z' a``: the pairs' values on rows coded ``codes`` (-1, unseen, adds nothing).
@@ -81,13 +82,12 @@ class PairKernel:
         """
         a, shape = self._checked_rows(a)
         codes = checked_codes(codes, self.columns.levels)
-        levels = level_table(self.columns, self._bundles, self._unseen | (codes < 0).any(0))
-        own = Layout(
-            renumbered(self._layout.keys, self._layout.levels, levels), levels, self._pairs
-        )
-        new = Layout(row_keys(codes, levels), levels, self._pairs)
-        blocks = RowBlocks(new.keys, len(codes), self._threads)
-        out = self._add_up(self._sums(a, own), a.shape[1], new, blocks)
+        unseen = self._unseen | (codes < 0).any(0)
+        keys, levels = self._keys, self._levels
+        if (unseen != self._unseen).any():
+            keys, levels = self._listed(unseen)
+        new = row_keys(codes, levels, np.ones(len(codes), bool))
+        out = self._add_up(self._sums(a, keys, levels), a.shape[1], len(codes), new, levels)
         return out.reshape(len(codes), *shape[1:])
 
     def tables(self, a: NDArray) -> Iterator[tuple[int, int, NDArray]]:
@@ -97,48 +97,47 @@ class PairKernel:
         the kernel's working order, not sorted.
         """
         a, shape = self._checked_rows(a)
-        levels, width = self._layout.levels, a.shape[1]
-        parts = [self._sums(a, self._layout)(first) for first in range(0, width, BLOCK)]
-        if not parts:
-            return
-        sums = np.hstack([part.sums for part in parts])[:, :width]
-        total = np.hstack([part.total for part in parts])[0, :width]
-        for bundle in range(len(self._bundles)):
-            start, stop = levels.tables[bundle : bundle + 2]
+        levels, width = self._levels, a.shape[1]
+        with self._threads.pool():
+            parts = [*map(self._sums(a, self._keys, levels), range(0, width, BLOCK))]
+        for bundle, (start, stop) in enumerate(pairwise(levels.tables)):
             filled = [passes.aligned_blocks(stop - start) for _ in parts]
             for part, tables in zip(parts, filled, strict=True):
-                part.fill(bundle, tables)
+                part(bundle, tables)
             listed = np.hstack(filled)[:, :width]
-            for i in range(*levels.bundles[bundle : bundle + 2]):
-                low, high = levels.first[i : i + 2]
-                for j in np.flatnonzero(self._pairs[i, i + 1 :]) + i + 1:
-                    here = slice(*levels.first[j : j + 2])
-                    own = levels.lead[low:high, None] + levels.shift[i, j] - start
-                    cells = listed[own + np.arange(here.start, here.stop)]
-                    pair = int(levels.columns[i]), int(levels.columns[j])
-                    table = _pair_values(
-                        cells, sums[low:high], sums[here], total, self.columns, pair
-                    )
-                    table *= self._pairs[i, j]
-                    if pair[0] > pair[1]:
-                        pair, table = pair[::-1], table.swapaxes(0, 1)
-                    yield *pair, table.reshape(*table.shape[:2], *shape[1:])
+            first, last = levels.bundles[bundle : bundle + 2]
+            for i, j in np.argwhere(levels.pairs[first:last] > 0.0) + [first, 0]:
+                pair = int(levels.columns[i]), int(levels.columns[j])
+                rows, cells = (
+                    levels.numbers[slice(*levels.code_start[c : c + 2])][1:] for c in (i, j)
+                )
+                kept = np.ix_(rows >= 0, cells >= 0)
+                place = levels.lead[rows[rows >= 0]] + levels.shift[i, j] - start
+                table = np.zeros((len(rows), len(cells), width))
+                table[kept] = listed[place[:, None] + cells[cells >= 0]]
+                # These are less the commonest levels' values; the pair's own have means of zero.
+                shares = (slice(*self.columns.offsets[c : c + 2]) for c in pair)
+                p, q = (self.columns.shares[at] for at in shares)
+                table -= np.tensordot(p, table, 1)
+                table -= np.tensordot(table, q, (1, 0))[:, None]
+                if pair[0] > pair[1]:
+                    pair, table = pair[::-1], table.swapaxes(0, 1)
+                yield *pair, table.reshape(*table.shape[:2], *shape[1:])
 
     def memory(self, block: int) -> int:
         """Bytes the kernel holds and a product of ``block`` vectors adds at its peak, result included."""
-        keys, levels = self._layout.keys, self._layout.levels
+        keys, levels, threads = self._keys, self._levels, self._threads.count
         batches = passes.table_batches(levels, self._threads)
-        top = int(levels.first[-1]) + 1
         most = max((stop - start for start, stop in batches), default=0)
-        work = passes.largest_run(levels.tables, batches) + (most + 3) * top + int(keys.keys[-1])
-        threads, names = self._threads.count, top + int(keys.joints[-1])
-        work += max(min(threads, most) * int(levels.largest.max(initial=0)), threads * names)
+        top, names = int(levels.first[-1]), int(levels.first[-1] + keys.joints[-1])
+        work = passes.largest_run(levels.tables, batches) + int(keys.keys[-1]) + (most + 4) * top
+        work += min(threads, most) * levels.largest + threads * names
         if threads > 1:
             values = min(passes.VALUE_BLOCKS, len(keys.rows))
             work += max(values, int(np.diff(keys.row_start).max(initial=0)))
         copies = self.n if block == BLOCK else 2 * self.n
         result = self.n * block * np.dtype(np.float64).itemsize
-        held = keys.nbytes() + self._blocks.visit.nbytes
+        held = sum(np.asarray(array).nbytes for array in (*keys, *levels))
         return int(held + (work + copies) * BLOCK_BYTES + result + _SMALL)
 
     def _checked_rows(self, rows) -> tuple[NDArray[np.float64], tuple[int, ...]]:
@@ -151,17 +150,17 @@ class PairKernel:
             )
         return (rows[:, None] if rows.ndim == 1 else rows), rows.shape
 
-    def _sums(self, rows, layout: Layout) -> Callable[[int], RowSums]:
-        return lambda first: RowSums(rows, first, layout, self._threads)
+    def _sums(self, rows: NDArray, keys: RowKeys, levels: LevelTable) -> Callable[[int], RowSums]:
+        return lambda first: RowSums(rows, first, keys, levels, self._threads)
 
-    def _add_up(self, source: Callable, width: int, layout: Layout, blocks: RowBlocks) -> NDArray:
-        """The pairs' values for ``layout``'s rows, 16 vectors at a time from ``source(first)``."""
+    def _add_up(self, source: Callable, width: int, n: int, keys, levels) -> NDArray:
+        """The pairs' values for the ``n`` rows of ``keys``, 16 vectors at a time from ``source(first)``."""
         with self._threads.pool():
             if width == BLOCK:
-                return passes.add_up(source(0), layout, blocks, self._threads)
-            out = np.empty((blocks.n, width))
+                return passes.add_up(source(0), n, keys, levels, self._threads)
+            out = np.empty((n, width))
             for first in range(0, width, BLOCK):
-                part = passes.add_up(source(first), layout, blocks, self._threads)
+                part = passes.add_up(source(first), n, keys, levels, self._threads)
                 out[:, first : first + BLOCK] = part[:, : width - first]
             return out
 
@@ -173,28 +172,3 @@ def _pairs_of_uncommon_levels(columns: PairColumns, codes: NDArray) -> int:
     left_out = np.argwhere(np.triu(columns.scale == 0, 1))
     pairs = int(held @ (held - 1)) // 2
     return pairs - sum(int(np.count_nonzero(uncommon[:, a] & uncommon[:, b])) for a, b in left_out)
-
-
-def _pair_values(listed, sums_a, sums_b, total, columns: PairColumns, pair) -> NDArray:
-    """One pair's values by level codes, from its uncommon cells and the row sums of each level.
-
-    A list one longer than the uncommon levels ends with the level not seen.
-    """
-    codes, shares = [], []
-    for column, count in zip(pair, (len(sums_a), len(sums_b)), strict=True):
-        levels = columns.levels[column]
-        codes.append(np.delete(np.arange(levels + 1), columns.commonest[column])[:count])
-        shares.append(columns.shares[columns.offsets[column] : columns.offsets[column + 1]])
-    common_a, common_b = columns.commonest[list(pair)]
-    table = np.zeros((*(columns.levels[list(pair)] + 1), len(total)))
-    table[np.ix_(*codes)] = listed
-    table[codes[0], common_b] = sums_a - listed.sum(1)
-    table[common_a, codes[1]] = sums_b - listed.sum(0)
-    table[common_a, common_b] = total - table.sum((0, 1))
-    table = table[:-1, :-1]
-    shares_a, shares_b = shares[0][:, None, None], shares[1][:, None]
-    table = table - shares_a * table.sum(0)
-    table -= shares_b * table.sum(1, keepdims=True)
-    table -= (shares_a * table).sum(0)
-    table -= (shares_b * table).sum(1, keepdims=True)
-    return table

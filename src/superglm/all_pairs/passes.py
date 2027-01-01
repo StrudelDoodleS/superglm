@@ -1,6 +1,6 @@
 """One product's passes over the bundles, and how threads share them.
 
-:func:`add_up` takes a source of centred tables, :class:`RowSums` (``Z' rows``) or :class:`Signs`
+:func:`add_up` takes a source of centred tables, :class:`RowSums` (``Z' rows``) or :func:`signs`
 (random coefficients), and adds what the tables give to every row.
 
 Threads never split a sum. One thread fills and centres a bundle's tables, one reads a key's
@@ -10,14 +10,17 @@ the same order whatever the number of threads.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from functools import partial
+from itertools import pairwise
 
 import numpy as np
 from numpy.typing import NDArray
 
+from superglm._blas_threads import pooled_blas_threads
+from superglm._parallel import fit_pool, parallel_config, pooled_for
 from superglm.all_pairs import pair_tables
 from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
 from superglm.all_pairs.level_table import LevelTable
@@ -37,216 +40,138 @@ class Threads:
     """The threads a kernel runs its passes on."""
 
     def __init__(self, count: int):
-        self.count = count
+        self.count, self._kept = count, threading.local()
+
+    def room(self, use: str, count: int) -> NDArray:
+        """``count`` uninitialised blocks, which this thread's next product has again for the same ``use``.
+
+        It then finds their memory mapped: on 2 threads a product took 34 ms and not 39.
+        """
+        kept = vars(self._kept)
+        if use not in kept or len(kept[use]) < count:
+            kept[use] = aligned_blocks(count)
+        return kept[use][:count]
 
     @contextmanager
     def pool(self) -> Iterator[None]:
         """Keep the threads until the end of the block, and BLAS on one thread meanwhile."""
-        from superglm._blas_threads import pooled_blas_threads
-
-        if self.count == 1:
-            with pooled_blas_threads():
-                yield
-            return
-        from superglm._parallel import fit_pool, parallel_config
-
         # Each section holds BLAS at one thread; held here too, that costs them nothing.
         with parallel_config(n_jobs=self.count), fit_pool(), pooled_blas_threads():
             yield
 
     def each(self, job: Callable, items) -> list:
-        """``[job(item), ...]``, the items started in order."""
-        if self.count == 1:
+        """``[job(item), ...]``, the items started in order, inside :meth:`pool`."""
+        if self.count == 1:  # a product has 60 of these sections, each 30 us in the pool's hands
             return [job(item) for item in items]
-        from superglm._parallel import pooled_for
-
         return pooled_for(job, list(items), 0, long_items=True)
 
+    def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int) -> list:
+        """The sums, in order, of the arrays that ``job`` gives for every ``chunk`` of the rows.
 
-class WorkSpace:
-    """An uninitialised array kept between products, which then find its memory mapped.
+        Each thread takes :data:`PIECE` rows at a time, so the sums do not depend on their number.
+        """
 
-    A product that runs beside another finds none to spare and gets its own.
-    """
+        def piece(start):
+            stop = min(start + PIECE, rows)
+            return _summed(job(slice(i, min(i + chunk, stop))) for i in range(start, stop, chunk))
 
-    def __init__(self):
-        self._spare: list[NDArray] = []
-
-    @contextmanager
-    def __call__(self, count: int) -> Iterator[NDArray]:
-        """``count`` blocks, until the end of the ``with``."""
-        try:
-            kept = self._spare.pop()
-        except IndexError:
-            kept = None
-        if kept is None or len(kept) < count:
-            kept = aligned_blocks(count)
-        yield kept[:count]
-        self._spare[:] = [kept]
+        with self.pool():
+            return _summed(self.each(piece, range(0, rows, PIECE)))
 
 
-class RowBlocks:
-    """The rows in one block a thread, and where each block starts in every key's list of rows."""
-
-    def __init__(self, keys: RowKeys, n: int, threads: Threads):
-        self.n, self.edges = n, np.linspace(0, n, threads.count + 1).astype(np.int64)
-        shared = threads.count > 1
-        self.visit = np.empty((keys.keys[-1] if shared else 0, threads.count + 1), np.int64)
-        if shared:
-            pair_tables.split_visits(self.edges, keys.row_start, keys.rows, self.visit)
-        self.room, self.values = WorkSpace(), WorkSpace()
-
-    def slices(self) -> list[slice]:
-        return [slice(*ends) for ends in zip(self.edges[:-1], self.edges[1:], strict=True)]
-
-
-@dataclass(frozen=True)
-class Layout:
-    """Rows as key lists, the level numbers the keys go by, and the pairs' variance multipliers."""
-
-    keys: RowKeys
-    levels: LevelTable
-    pairs: NDArray[np.float64]
+def _summed(parts) -> list:
+    return [sum(arrays) for arrays in zip(*parts, strict=True)]
 
 
 class RowSums:
-    """Pair tables summed from sixteen row vectors, ``rows[:, first : first + 16]``: ``Z' rows``."""
+    """A source of pair tables summed from sixteen row vectors, ``rows[:, first : first + 16]``."""
 
-    def __init__(self, rows, first: int, layout: Layout, threads: Threads):
-        self._layout, keys = layout, layout.keys
-        self._blocks = blocks = _on_lines(rows, first)
-        self._key_sums = key_sums = np.empty((keys.keys[-1], BLOCK))
+    def __init__(self, rows, first: int, keys: RowKeys, levels: LevelTable, threads: Threads):
+        self._keys, self._levels = keys, levels
+        self._blocks, self._key_sums = _on_lines(rows, first), np.empty((keys.keys[-1], BLOCK))
+        sum_keys = partial(pair_tables.sum_rows, self._blocks, keys)
+        threads.each(lambda ends: sum_keys(*ends, self._key_sums), pairwise(keys.keys))
+        self._sums = np.empty((levels.first[-1], BLOCK))
+        pair_tables.sum_levels(self._key_sums, keys, self._sums)
+        self._total = np.ones((1, len(rows))) @ self._blocks
 
-        def sum_bundle(bundle):
-            ends = keys.keys[bundle], keys.keys[bundle + 1]
-            pair_tables.sum_rows(blocks, keys.row_start, keys.rows, *ends, key_sums)
-
-        threads.each(sum_bundle, range(len(keys.keys) - 1))
-        self.sums = np.empty((layout.levels.first[-1], BLOCK))
-        pair_tables.sum_levels(key_sums, keys.level_start, keys.levels, self.sums)
-        self.total = pair_tables.sum_all(blocks)
-
-    def fill(self, bundle: int, tables) -> None:
-        """Sum the rows into the bundle's ``tables``, not centred."""
-        keys, levels = self._layout.keys, self._layout.levels
-        pair_tables.fill_tables(
-            self._blocks, self._key_sums, keys.keys, keys.level_start, keys.levels, keys.joints,
-            keys.joint_start, keys.joint_levels, keys.reach, keys.row_start, keys.rows,
-            keys.partner_start, keys.partner_count, keys.partners, levels.column, levels.lead,
-            levels.run_start, levels.runs, bundle, levels.tables[bundle], tables,
-            aligned_blocks(levels.first[-1] + keys.joints[-1]),
-        )  # fmt: skip
-
-    def centred(self, bundle: int, tables) -> tuple[NDArray, NDArray]:
+    def __call__(self, bundle: int, tables: NDArray) -> tuple[NDArray, NDArray]:
         """Fill ``tables`` with values; returns the margins and the constant that go with them."""
-        self.fill(bundle, tables)
-        levels = self._layout.levels
-        margins, constant, pair = _work(levels, bundle)
-        for column in range(*levels.bundles[[bundle, bundle + 1]]):
-            pair_tables.centre_tables(
-                levels.first, levels.unseen, levels.share, levels.lead, levels.shift,
-                self._layout.pairs, self.sums, self.total, column, levels.tables[bundle], tables,
-                margins, constant, pair,
-            )  # fmt: skip
-        return margins, constant
+        work = aligned_blocks(self._levels.first[-1] + self._keys.joints[-1])
+        pair_tables.fill_tables(
+            self._blocks, self._key_sums, self._keys, self._levels, bundle, tables, work
+        )
+        given = self._levels, self._sums, self._total
+        return _centred(pair_tables.centre_tables, given, bundle, tables)
 
 
-class Signs:
-    """Pair tables of random signs for probes ``first`` to ``first + 15``."""
-
-    def __init__(self, seed: int, first: int, commonest, layout: Layout):
-        self._draw = (layout.levels.columns, commonest[layout.levels.columns], seed, first)
-        self._layout = layout
-
-    def centred(self, bundle: int, tables) -> tuple[NDArray, NDArray]:
-        """As :meth:`RowSums.centred`."""
-        levels = self._layout.levels
-        margins, constant, pair = _work(levels, bundle)
-        for column in range(*levels.bundles[[bundle, bundle + 1]]):
-            pair_tables.sign_tables(
-                levels.first, levels.unseen, levels.share, levels.lead, levels.shift,
-                self._layout.pairs, *self._draw, column, levels.tables[bundle], tables, margins,
-                constant, pair,
-            )  # fmt: skip
-        return margins, constant
+def signs(seed: int, commonest: NDArray, levels: LevelTable, first: int) -> Callable:
+    """A source, as :class:`RowSums`, of random signs for probes ``first`` to ``first + 15``."""
+    return partial(_centred, pair_tables.sign_tables, (levels, commonest, seed, first))
 
 
-def add_up(source, layout: Layout, blocks: RowBlocks, threads: Threads) -> NDArray[np.float64]:
-    """``(rows, 16)``: the sum of all pairs' values for each row of ``layout``."""
-    keys, levels = layout.keys, layout.levels
-    out = aligned_blocks(blocks.n)
+def _centred(compiled, given: tuple, bundle: int, tables: NDArray) -> tuple[NDArray, NDArray]:
+    levels = given[0]
+    margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
+    compiled(*given, bundle, tables, margins, constant, aligned_blocks(levels.largest + 1))
+    return margins, constant
+
+
+def add_up(source, n: int, keys: RowKeys, levels: LevelTable, threads: Threads) -> NDArray:
+    """``(n, 16)``: the sum of all pairs' values for each of the rows that ``keys`` lists."""
+    out = aligned_blocks(n)
+    blocks = [slice(*ends) for ends in pairwise(np.linspace(0, n, threads.count + 1).astype(int))]
     margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
     batches = table_batches(levels, threads)
-    threads.each(lambda rows: out[rows].fill(0.0), blocks.slices())
-    with blocks.room(largest_run(levels.tables, batches)) as room:
-        for first, last in batches:
-            starts = levels.tables[first : last + 1] - levels.tables[first]
-            tables = {
-                first + i: room[start:stop]
-                for i, (start, stop) in enumerate(zip(starts[:-1], starts[1:], strict=True))
-            }
-            heaviest_first = sorted(tables, key=lambda bundle: -keys.work(bundle))
-            found = threads.each(partial(_centred, source, tables), heaviest_first)
-            centred = dict(zip(heaviest_first, found, strict=True))
+    room = threads.room("tables", largest_run(levels.tables, batches))
+    threads.each(lambda rows: out[rows].fill(0.0), blocks)
+    for first, last in batches:
+        places = pairwise(levels.tables[first : last + 1] - levels.tables[first])
+        tables = {first + i: room[slice(*ends)] for i, ends in enumerate(places)}
+        for own in threads.each(lambda bundle: source(bundle, tables[bundle]), tables):  # noqa: B023
+            margins += own[0]
+            constant += own[1]
+        read = partial(_read, keys, levels, margins, tables)
+        if threads.count == 1:
             for bundle in tables:
-                margins += centred[bundle][0]
-                constant += centred[bundle][1]
-            if threads.count > 1:
-                _read_in_rounds(layout, margins, tables, out, blocks, threads)
-                continue
-            for bundle in tables:
-                ends = keys.keys[bundle : bundle + 2]
-                _read(layout, margins, tables, out, None, (bundle, *ends))
-    threads.each(lambda rows: np.add(out[rows], constant, out=out[rows]), blocks.slices())
+                read(out, None, (bundle, *keys.keys[bundle : bundle + 2]))
+        else:
+            _read_in_rounds(read, keys, range(first, last), out, blocks, threads)
+    threads.each(lambda rows: np.add(out[rows], constant, out=out[rows]), blocks)
     return out
 
 
-def _centred(source, tables: dict, bundle: int) -> tuple[NDArray, NDArray]:
-    return source.centred(bundle, tables[bundle])
-
-
-def _read(layout: Layout, margins, tables: dict, out, base, piece: tuple[int, int, int]) -> None:
+def _read(keys, levels, margins, tables: dict, out, base, piece: tuple[int, int, int]) -> None:
     """Read the values of a piece ``(bundle, first key, last key)`` onto the rows of ``out``.
 
     Unless ``base`` is ``None``: then ``out`` lists values in the order the keys list their rows,
     from place ``base`` of those lists.
     """
-    keys, levels = layout.keys, layout.levels
     bundle, first, last = piece
     if base is not None:
-        out = out[keys.row_start[first] - base : keys.row_start[last] - base]
+        out = out[keys.row_start[first] - base :]
+    work = aligned_blocks(levels.first[-1] + keys.joints[-1])
     pair_tables.read_tables(
-        out, base is None, margins, first, last, keys.level_start, keys.levels,
-        keys.joints[bundle + 1], keys.joints[-1], keys.joint_start, keys.joint_levels, keys.reach,
-        keys.row_start, keys.rows, keys.partner_start, keys.partner_count, keys.partners,
-        levels.column, levels.lead, levels.run_start, levels.runs, levels.tables[bundle],
-        tables[bundle], aligned_blocks(levels.first[-1] + keys.joints[-1]),
-    )  # fmt: skip
+        out, base is None, margins, first, last, keys, levels, bundle, tables[bundle], work
+    )
 
 
-def _read_in_rounds(layout: Layout, margins, tables: dict, out, blocks: RowBlocks, threads) -> None:
+def _read_in_rounds(read, keys: RowKeys, bundles, out, blocks: list[slice], threads) -> None:
     """:func:`_read` for several threads: they write values down, then each adds one block of rows.
 
     A round holds as many keys as :data:`VALUE_BLOCKS` has room for.
     """
-    keys = layout.keys
-    pieces = keys.pieces(min(tables), max(tables) + 1, VALUE_BLOCKS // (4 * threads.count))
+    pieces = keys.pieces(bundles, VALUE_BLOCKS // (4 * threads.count))
     if not pieces:
         return  # every row is at the commonest level of all these columns
     starts = keys.row_start[[first for _, first, _ in pieces] + [pieces[-1][2]]]
     rounds = _runs(np.diff(starts), VALUE_BLOCKS)
-    with blocks.values(largest_run(starts, rounds)) as values:
-        for start, stop in rounds:
-            first, last = pieces[start][1], pieces[stop - 1][2]
-            write = partial(_read, layout, margins, tables, values, starts[start])
-            threads.each(write, pieces[start:stop])
-            lists = keys.rows, keys.row_start, first, last, blocks.visit
-            threads.each(partial(pair_tables.add_values, out, values, *lists), range(threads.count))
-
-
-def row_pieces(rows: int) -> list[slice]:
-    """NEON: the rows cut into pieces of :data:`PIECE`."""
-    return [slice(start, min(start + PIECE, rows)) for start in range(0, rows, PIECE)]
+    values = threads.room("values", largest_run(starts, rounds))
+    for start, stop in rounds:
+        ends = pieces[start][1], pieces[stop - 1][2]
+        threads.each(partial(read, values, starts[start]), pieces[start:stop])
+        add = partial(pair_tables.add_values, out, values, keys, *ends)
+        threads.each(lambda rows: add(rows.start, rows.stop), blocks)  # noqa: B023
 
 
 def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:
@@ -270,12 +195,6 @@ def largest_run(starts, runs: list[tuple[int, int]]) -> int:
     return max((int(starts[stop] - starts[start]) for start, stop in runs), default=0)
 
 
-def _work(levels: LevelTable, bundle: int) -> tuple[NDArray, NDArray, NDArray]:
-    """Zero margins and constant for one bundle, and work space for one pair's table."""
-    pair = aligned_blocks(levels.largest[bundle])
-    return np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK)), pair
-
-
 def aligned_blocks(count: int) -> NDArray[np.float64]:
     """``(count, 16)`` uninitialised numbers that start on a cache line.
 
@@ -290,8 +209,7 @@ def aligned_blocks(count: int) -> NDArray[np.float64]:
 
 def _on_lines(rows, first: int) -> NDArray[np.float64]:
     """Sixteen columns of ``rows`` from ``first`` on cache lines, zero past the last; a copy unless they are."""
-    aligned = rows.ctypes.data % _LINE == 0 and rows.flags.c_contiguous and rows.flags.writeable
-    if rows.shape[1] == BLOCK and aligned:
+    if rows.shape[1] == BLOCK and rows.flags.c_contiguous and rows.ctypes.data % _LINE == 0:
         return rows
     blocks = aligned_blocks(len(rows))
     taken = rows[:, first : first + BLOCK]

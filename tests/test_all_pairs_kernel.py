@@ -12,7 +12,7 @@ import pytest
 
 from superglm.all_pairs import passes, row_keys
 from superglm.all_pairs.columns import pair_columns
-from superglm.all_pairs.kernel import PairKernel, level_table
+from superglm.all_pairs.kernel import PairKernel
 from tests.all_pairs_reference import explicit_matrix, explicit_pairs, explicit_signs
 
 UNIT_ROUNDOFF = 2.0**-53
@@ -203,19 +203,6 @@ def test_same_bits_a_few_keys_at_a_time(monkeypatch):
     monkeypatch.setattr(passes, "TABLE_BLOCKS", 500)
     monkeypatch.setattr(passes, "VALUE_BLOCKS", 2000)
     np.testing.assert_array_equal(PairKernel(columns, threads=3).product(rows), expected)
-
-
-def test_renumbered_keys_equal_keys_listed_anew():
-    codes, levels = awkward_table()
-    columns = pair_columns(codes, levels)
-    bundles = row_keys.choose_bundles(columns.codes, columns)
-    unseen = np.arange(len(levels)) % 2 == 0
-    old = level_table(columns, bundles, np.zeros(len(levels), bool))
-    new = level_table(columns, bundles, unseen)
-    moved = row_keys.renumbered(row_keys.row_keys(columns.codes, old), old, new)
-    fresh = row_keys.row_keys(columns.codes, new)
-    for name, expected in vars(fresh).items():
-        np.testing.assert_array_equal(getattr(moved, name), expected, err_msg=name)
 
 
 def test_bundles_from_a_sample_of_rows_give_the_same_product(monkeypatch):

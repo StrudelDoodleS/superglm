@@ -16,14 +16,14 @@ in the next residual.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.block_ops import BLOCK
 from superglm.all_pairs.named import NamedDesign
-from superglm.all_pairs.passes import Threads, aligned_blocks, row_pieces
+from superglm.all_pairs.passes import Threads, aligned_blocks
 
 #: Rows taken at a time, so that a chunk stays in a core's own cache: 512 to 4,096 rows took the same.
 #: A residual is formed in single precision, 30 ms against 49 with 100,000 rows and 168 vectors. The
@@ -33,11 +33,6 @@ _CHUNK = 2048
 #: Directions of the space whose scaled eigenvalue is a smaller share of the largest are left out of
 #: the projected fit: single-precision images carry a rounding of 2**-24, about 6e-8.
 SPACE_FLOOR = 1e-7
-
-
-def _chunks(rows: slice) -> Iterator[slice]:
-    for start in range(rows.start, rows.stop, _CHUNK):
-        yield slice(start, min(start + _CHUNK, rows.stop))
 
 
 class PairSpace:
@@ -61,38 +56,13 @@ class PairSpace:
         self._threads = threads
         self._basis = np.empty((rows, capacity), dtype=np.float32, order="F")
         self._images = np.empty((rows, capacity), dtype=np.float32, order="F")
-        self._inner = np.zeros((capacity, capacity))  # B' M B
-        self._outer = np.zeros((capacity, capacity))
-        self._cross = np.zeros((named.size, capacity))
-        self._right = np.zeros((capacity, width))
-
-    @property
-    def inner(self) -> NDArray:
-        """``B' M B``."""
-        return self._inner[: self.size, : self.size]
-
-    @property
-    def outer(self) -> NDArray:
-        """``(M B)' (M B)``."""
-        return self._outer[: self.size, : self.size]
-
-    @property
-    def cross(self) -> NDArray:
-        """``X' W^(1/2) M B``."""
-        return self._cross[:, : self.size]
-
-    @property
-    def right(self) -> NDArray:
-        """``(M B)' targets``."""
-        return self._right[: self.size]
+        self.inner = self.outer = np.zeros((0, 0))  # B' M B and (M B)' (M B)
+        self.cross = np.zeros((named.size, 0))  # X' W^(1/2) M B
+        self.right = np.zeros((0, width))  # (M B)' targets
 
     def _pass(self, job: Callable[[slice], tuple]) -> list:
         """``job`` for every chunk of the rows, and the sums of the arrays it returns."""
-
-        def piece(rows):
-            return _summed(job(at) for at in _chunks(rows))
-
-        return _summed(self._threads.each(piece, row_pieces(len(self.root))))
+        return self._threads.over_rows(job, len(self.root), _CHUNK)
 
     def product(self, rows: NDArray) -> NDArray:
         """``Z Z' rows``, counted."""
@@ -136,11 +106,10 @@ class PairSpace:
             return both, fresh.T @ self.targets[at]
 
         both, right = self._pass(add)
-        for small, part in ((self._inner, both[:, :width]), (self._outer, both[:, width:])):
-            small[:new, old:new], small[old:new, :old] = part, part[:old].T
-            small[old:new, old:new] = (part[old:] + part[old:].T) / 2.0
-        self._right[old:new] = right
-        self._cross[:, old:new] = self.named.gather(weighted)
+        self.inner = _bordered(self.inner, both[:, :width])
+        self.outer = _bordered(self.outer, both[:, width:])
+        self.right = np.vstack([self.right, right])
+        self.cross = np.hstack([self.cross, self.named.gather(weighted)])
         self.starts.append(old)
         self.size = new
 
@@ -159,7 +128,7 @@ class PairSpace:
                 part -= self._images[at, :held] @ image_share
                 part -= self._basis[at, :held] @ basis_share
             out[at] = part
-            return (part.T @ part,)
+            return (np.asarray(part.T @ part, np.float64),)
 
         (squares,) = self._pass(take)
         return out, squares
@@ -230,10 +199,8 @@ class PairSpace:
             return ()
 
         self._pass(turn)
-        for small in (self._inner, self._outer):
-            small[:new, :new] = keep.T @ small[:old, :old] @ keep
-        self._right[:new] = keep.T @ self.right
-        self._cross[:, :new] = self.cross @ keep
+        self.inner, self.outer = keep.T @ self.inner @ keep, keep.T @ self.outer @ keep
+        self.right, self.cross = keep.T @ self.right, self.cross @ keep
         self.starts, self.size, self.kept = [0], new, 1
         return scale
 
@@ -246,13 +213,8 @@ class PairSpace:
         return vectors[:, kept] / spread[:, None] / np.sqrt(values[kept])
 
 
-def _summed(parts) -> list:
-    """The parts' arrays added up, in order."""
-    total: list = []
-    for part in parts:
-        if not total:
-            total = [np.array(array, dtype=np.float64) for array in part]
-            continue
-        for whole, array in zip(total, part, strict=True):
-            whole += array
-    return total
+def _bordered(matrix: NDArray, edge: NDArray) -> NDArray:
+    """A symmetric matrix with the columns ``edge`` added, whose last rows are the new corner."""
+    old = len(matrix)
+    corner = (edge[old:] + edge[old:].T) / 2.0
+    return np.block([[matrix, edge[:old]], [edge[:old].T, corner]])

@@ -3,7 +3,9 @@
 A product runs them in order for one bundle at a time: :func:`sum_rows` once for the margins,
 then :func:`fill_tables` (rows into tables), :func:`centre_tables` (to what each table adds to a
 row) and :func:`read_tables` (tables onto rows). :func:`sign_tables` takes the place of
-the first three for random coefficients.
+the first three for random coefficients. ``keys`` and ``levels`` are the ``RowKeys`` and the
+``LevelTable`` they go by; ``tables`` starts at block ``levels.tables[bundle]``; and ``work`` has a
+block for each level and then for each joint key, as ``keys.partners`` names them.
 
 Tables hold uncommon levels only. A row's fitted value is a constant, plus a margin for each of
 its uncommon levels, plus an entry for each pair of them; the commonest level of either column
@@ -16,6 +18,8 @@ splittable pseudorandom number generators*, OOPSLA 2014).
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 import numpy as np
 import numpy.random
@@ -36,293 +40,272 @@ from superglm.all_pairs.block_ops import (
 
 # Rows ahead of the current one to fetch: 16 took a tenth less time than 8, and 32 no less than 16.
 _AHEAD = 16
+# Arrays read in the innermost loops are taken out of their tuple first: Numba counts a reference
+# at each use of one in a tuple, and threads that share the count wait for each other.
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX_1, _MIX_2 = np.uint64(0xBF58476D1CE4E5B9), np.uint64(0x94D049BB133111EB)
 
 
 @njit(cache=True, nogil=True)
-def sum_rows(blocks, row_start, rows, first, last, sums):
+def sum_rows(blocks, keys, first, last, sums):
     """``sums[j]``: the sum of the row blocks of each key ``j`` from ``first`` to ``last``."""
     zero = np.zeros((1, BLOCK))
     clear(sums, first, last)
     for j in range(first, last):
-        gather(blocks, rows, row_start[j], row_start[j + 1] - row_start[j], zero, 0, sums, j)
+        gather(blocks, keys.rows, keys.row_start[j], keys.row_start[j + 1], zero, sums, j)
 
 
 @njit(cache=True, nogil=True)
-def sum_all(blocks):
-    """The sum of all blocks, itself a list of one block."""
-    total = np.zeros((1, BLOCK))
-    for i in range(len(blocks)):
-        add(total, 0, blocks, i)
-    return total
-
-
-@njit(cache=True, nogil=True)
-def sum_levels(key_sums, level_start, levels, sums):
+def sum_levels(key_sums, keys, sums):
     """``sums[l]``: the sum of the blocks of every key that holds level ``l``."""
     clear(sums, 0, len(sums))
-    for j in range(len(level_start) - 1):
-        held = level_start[j]
-        scatter(sums, levels, held, level_start[j + 1] - held, key_sums, j)
+    for j in range(len(key_sums)):
+        scatter(sums, keys.levels, keys.level_start[j], keys.level_start[j + 1], key_sums, j)
 
 
 @njit(cache=True, nogil=True)
-def fill_tables(
-    blocks, key_sums, keys, level_start, levels, joints, joint_start, joint_levels, reach, row_start,
-    rows, partner_start, partner_count, partners, column, lead, run_start, runs, bundle, base,
-    tables, work,
-):  # fmt: skip
-    """NEON: sum the row blocks into the tables of one bundle's levels with those of their later pairs.
-
-    ``base`` is the table block that ``tables[0]`` stands for. ``work`` has a block for each
-    level and then for each joint key, as ``partners`` names them.
-    """
+def fill_tables(blocks, key_sums, keys, levels, bundle, tables, work):
+    """NEON: sum the row blocks into the tables of one bundle's levels with those of their later pairs."""
     clear(tables, 0, len(tables))
-    top, later, every = len(lead), joints[bundle + 1], joints[-1]
-    for j in range(keys[bundle], keys[bundle + 1]):
-        held, end = level_start[j], level_start[j + 1]
-        for p in range(held, end):
-            level, last = levels[p], p + 1
-            for r in range(run_start[column[level]], run_start[column[level] + 1]):
-                place, last = _levels_in(levels, last, end, runs[r, 0], runs[r, 1])
-                own = lead[level] + runs[r, 2] - base
-                scatter(tables, levels, place, last - place, key_sums, j, own)
-        if partner_start[j] == partner_start[j + 1]:
+    top, base = len(levels.lead), levels.tables[bundle]
+    rows, partners, count = keys.rows, keys.partners, keys.partner_count
+    for j in range(keys.keys[bundle], keys.keys[bundle + 1]):
+        for p in range(keys.level_start[j], keys.level_start[j + 1]):
+            for q in range(p + 1, keys.level_start[j + 1]):
+                place = _entry(levels, keys.levels[p], keys.levels[q])
+                if place >= 0:
+                    add(tables, place - base, key_sums, j)
+        place = keys.partner_start[j]
+        if place == keys.partner_start[j + 1]:
             continue
-        start = reach[j]
-        clear(work, start, top)
-        clear(work, top + later, top + every)
-        place = partner_start[j]
-        for e in range(row_start[j], row_start[j + 1]):
+        clear(work, keys.reach[j], top)
+        clear(work, top + keys.joints[bundle + 1], len(work))
+        for e in range(keys.row_start[j], keys.row_start[j + 1]):
             fetch(blocks, rows[min(e + _AHEAD, len(rows) - 1)])
-            scatter(work, partners, place, partner_count[e], blocks, rows[e])
-            place += partner_count[e]
-        for g in range(later, every):
-            count = joint_start[g + 1] - joint_start[g]
-            scatter(work, joint_levels, joint_start[g], count, work, top + g)
-        for p in range(held, end):
-            level = levels[p]
-            for r in range(run_start[column[level]], run_start[column[level] + 1]):
-                low, own = max(start, runs[r, 0]), lead[level] + runs[r, 2] - base
-                add_range(tables, own + low, work, low, runs[r, 1] - low)
+            scatter(work, partners, place, place + count[e], blocks, rows[e])
+            place += count[e]
+        for g in range(keys.joints[bundle + 1], keys.joints[-1]):
+            start, stop = keys.joint_start[g], keys.joint_start[g + 1]
+            scatter(work, keys.joint_levels, start, stop, work, top + g)
+        _exchange(keys, levels, j, base, tables, work, True)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _entry(levels, one, two):
+    """The table block of two levels, the first in an earlier column; -1 if their pair is left out."""
+    a, c = levels.column[one], levels.column[two]
+    return levels.lead[one] + levels.shift[a, c] + two if levels.pairs[a, c] > 0.0 else -1
 
 
 @njit(cache=True, nogil=True)
-def _levels_in(levels, place, end, low, high):
-    """NEON: where the levels from ``low`` up to ``high`` stand in the ascending ``levels[place:end]``."""
-    while place < end and levels[place] < low:
-        place += 1
-    last = place
-    while last < end and levels[last] < high:
-        last += 1
-    return place, last
+def _exchange(keys, levels, j, base, tables, work, fill):
+    """Add ``work`` to the table rows of key ``j``'s levels, or those rows to ``work``, from ``reach[j]`` on."""
+    first, pairs, shift, reach = levels.first, levels.pairs, levels.shift, keys.reach[j]
+    for p in range(keys.level_start[j], keys.level_start[j + 1]):
+        a, row = levels.column[keys.levels[p]], levels.lead[keys.levels[p]] - base
+        for c in range(len(first) - 2, -1, -1):
+            low, count = first[c], first[c + 1] - first[c]
+            if low < reach:
+                break
+            if pairs[a, c] > 0.0:
+                if fill:
+                    add_range(tables, row + shift[a, c] + low, work, low, count)
+                else:
+                    add_range(work, low, tables, row + shift[a, c] + low, count)
 
 
 @njit(cache=True, nogil=True)
-def read_tables(
-    out, onto_rows, margins, first, last, level_start, levels, later, every, joint_start,
-    joint_levels, reach, row_start, rows, partner_start, partner_count, partners, column, lead,
-    run_start, runs, base, tables, work,
-):  # fmt: skip
+def read_tables(out, onto_rows, margins, first, last, keys, levels, bundle, tables, work):
     """What one bundle's tables and margins give each row of its keys ``first`` to ``last``.
 
     Added to ``out`` by row if ``onto_rows``; else written to it in the order the keys list their
-    rows, for :func:`add_values`. The bundle's partners are joint keys ``later`` to ``every`` and
-    the levels after its own; ``work`` is as in :func:`fill_tables`.
+    rows, for :func:`add_values`.
     """
-    top, before = len(lead), row_start[first]
+    top, base, before = len(levels.lead), levels.tables[bundle], keys.row_start[first]
     own, zero = np.zeros((1, BLOCK)), np.zeros((1, BLOCK))
+    rows, partners, count = keys.rows, keys.partners, keys.partner_count
     for j in range(first, last):
-        held, end, place = level_start[j], level_start[j + 1], partner_start[j]
         clear(own, 0, 1)
-        for p in range(held, end):
-            level, stop = levels[p], p + 1
-            add(own, 0, margins, level)
-            for r in range(run_start[column[level]], run_start[column[level] + 1]):
-                at, stop = _levels_in(levels, stop, end, runs[r, 0], runs[r, 1])
-                row = lead[level] + runs[r, 2] - base
-                gather(tables, levels, at, stop - at, zero, 0, own, 0, row)
-        if place < partner_start[j + 1]:
-            start = reach[j]
-            clear(work, start, top)
-            for p in range(held, end):
-                level = levels[p]
-                for r in range(run_start[column[level]], run_start[column[level] + 1]):
-                    low, row = max(start, runs[r, 0]), lead[level] + runs[r, 2] - base
-                    add_range(work, low, tables, row + low, runs[r, 1] - low)
-            clear(work, top + later, top + every)
-            for g in range(later, every):
-                count = joint_start[g + 1] - joint_start[g]
-                gather(work, joint_levels, joint_start[g], count, zero, 0, work, top + g)
-        for e in range(row_start[j], row_start[j + 1]):
+        for p in range(keys.level_start[j], keys.level_start[j + 1]):
+            add(own, 0, margins, keys.levels[p])
+            for q in range(p + 1, keys.level_start[j + 1]):
+                place = _entry(levels, keys.levels[p], keys.levels[q])
+                if place >= 0:
+                    add(own, 0, tables, place - base)
+        place = keys.partner_start[j]
+        if place < keys.partner_start[j + 1]:
+            clear(work, keys.reach[j], top)
+            _exchange(keys, levels, j, base, tables, work, False)
+            clear(work, top + keys.joints[bundle + 1], len(work))
+            for g in range(keys.joints[bundle + 1], keys.joints[-1]):
+                start, stop = keys.joint_start[g], keys.joint_start[g + 1]
+                gather(work, keys.joint_levels, start, stop, zero, work, top + g)
+        for e in range(keys.row_start[j], keys.row_start[j + 1]):
+            to = rows[e] if onto_rows else e - before
             if onto_rows:
                 fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
-                gather(work, partners, place, partner_count[e], own, 0, out, rows[e])
             else:
-                clear(out, e - before, e - before + 1)
-                gather(work, partners, place, partner_count[e], own, 0, out, e - before)
-            place += partner_count[e]
+                clear(out, to, to + 1)
+            gather(work, partners, place, place + count[e], own, out, to)
+            place += count[e]
 
 
 @njit(cache=True, nogil=True)
-def add_values(out, values, rows, row_start, first, last, visit, block):
-    """Add to one block of rows the ``values`` that :func:`read_tables` wrote for keys ``first`` to ``last``.
-
-    ``visit[j, block]`` is where the block's rows of key ``j`` start in ``rows``.
-    """
-    before = row_start[first]
+def add_values(out, values, keys, first, last, low, high):
+    """Add to rows ``low`` to ``high`` the ``values`` that :func:`read_tables` wrote for keys ``first`` to ``last``."""
+    rows, starts = keys.rows, keys.row_start
     for j in range(first, last):
-        for e in range(visit[j, block], visit[j, block + 1]):
-            fetch(out, rows[min(e + _AHEAD, len(rows) - 1)])
-            add(out, rows[e], values, e - before)
+        own = rows[starts[j] : starts[j + 1]]
+        place = starts[j] - starts[first]
+        for e in range(np.searchsorted(own, low), np.searchsorted(own, high)):
+            fetch(out, own[min(e + _AHEAD, len(own) - 1)])
+            add(out, own[e], values, place + e)
+
+
+class _Place(NamedTuple):
+    """A pair's table: ``rows`` levels from ``low`` by ``cells`` from ``right``, from block ``start`` on.
+
+    Its rows are ``apart`` blocks apart. ``row`` and ``column`` are those of the levels not seen,
+    below zero for none.
+    """
+
+    low: int
+    rows: int
+    right: int
+    cells: int
+    start: int
+    apart: int
+    row: int
+    column: int
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _place(levels, a, c, bundle):
+    """A pair's place in its bundle's tables, and the shares of its levels, the commonest's last."""
+    low, high = levels.first[a], levels.first[a + 1]
+    right, end = levels.first[c], levels.first[c + 1]
+    start = levels.lead[low] + levels.shift[a, c] + right - levels.tables[bundle]
+    apart = levels.lead[low + 1] - levels.lead[low] if high - low > 1 else 0
+    row, column = levels.unseen[a] - low, levels.unseen[c] - right
+    at = _Place(low, high - low, right, end - right, start, apart, row, column)
+    return at, levels.share[low + a : high + a + 1], levels.share[right + c : end + c + 1]
 
 
 @njit(cache=True, nogil=True)
-def split_visits(edges, row_start, rows, visit):
-    """Where each block of rows, ``edges[b]`` to ``edges[b + 1]``, starts in every key's list of rows."""
-    for j in range(len(row_start) - 1):
-        b = 0
-        for e in range(row_start[j], row_start[j + 1] + 1):
-            while b < len(edges) and (e == row_start[j + 1] or rows[e] >= edges[b]):
-                visit[j, b] = e
-                b += 1
+def centre_tables(levels, sums, total, bundle, tables, margins, constant, pair):
+    """Turn one bundle's tables from sums of rows into what each entry adds to a row.
 
-
-@njit(cache=True, nogil=True)
-def centre_tables(
-    first, unseen, share, lead, shift, scale, sums, total, a, base, tables, margins, constant, pair
-):  # fmt: skip
-    """Turn the tables of column ``a`` from sums of rows into what each entry adds to a row.
-
-    ``sums`` holds every level's row sum and ``total`` that of all rows. What the column's pairs
+    ``sums`` holds every level's row sum and ``total`` that of all rows. What the bundle's pairs
     add through one level alone goes to ``margins``, and what they add to every row to ``constant``.
-    ``pair`` is work space for one pair's table with its commonest levels.
+    ``pair`` is work space for one pair's table with its commonest levels, and one block more.
     """
-    rows, work = first[a + 1] - first[a], np.empty((1, BLOCK))
-    for c in range(a + 1, len(first) - 1):
-        if scale[a, c] == 0.0:
-            continue
-        low, cells, here = first[c], first[c + 1] - first[c], base - shift[a, c]
-        # The commonest level comes last in the rows and in the columns of ``pair``.
-        wide = cells + 1
-        corner = rows * wide + cells
-        copy(pair, corner, total, 0)
-        for k in range(cells):
-            copy(pair, rows * wide + k, sums, low + k)
-        for i in range(rows):
-            own, last = lead[first[a] + i] - here + low, i * wide + cells
-            copy(pair, last, sums, first[a] + i)
-            add_scaled(pair, corner, -1.0, sums, first[a] + i)
-            for k in range(cells):
-                copy(pair, i * wide + k, tables, own + k)
-                add_scaled(pair, last, -1.0, tables, own + k)
-                add_scaled(pair, rows * wide + k, -1.0, tables, own + k)
-        for k in range(cells):
-            add_scaled(pair, corner, -1.0, pair, rows * wide + k)
-        p = share[first[a] + a : first[a + 1] + a + 1]
-        q = share[low + c : low + c + wide]
-        _drop_unseen(pair, unseen[a] - first[a], unseen[c] - low, rows, cells)
-        # The coefficients: the table less its margins, spread by the shares.
-        for k in range(wide):
-            clear(work, 0, 1)
-            for i in range(rows + 1):
-                add(work, 0, pair, i * wide + k)
-            for i in range(rows + 1):
-                add_scaled(pair, i * wide + k, -p[i], work, 0)
-        for i in range(rows + 1):
-            clear(work, 0, 1)
-            for k in range(wide):
-                add(work, 0, pair, i * wide + k)
-            for k in range(wide):
-                add_scaled(pair, i * wide + k, -q[k], work, 0)
-        _split_values(
-            first, unseen, lead, a, c, here, scale[a, c], p, q, pair, tables, margins, constant
-        )
+    ones = np.ones_like(levels.share)
+    for a in range(levels.bundles[bundle], levels.bundles[bundle + 1]):
+        for c in range(a + 1, len(levels.columns)):
+            scale = levels.pairs[a, c]
+            if scale > 0.0:
+                at, p, q = _place(levels, a, c, bundle)
+                _copy_whole(at, sums, total, tables, pair)
+                _drop_unseen(at, pair)
+                _take_off(at, pair, ones, ones, p, q)
+                _split_values(at, scale, p, q, ones, pair, tables, margins, constant)
 
 
 @njit(cache=True, nogil=True)
-def _drop_unseen(pair, row, column, rows, cells):
-    """Clear the row and the column of ``pair`` for a level not seen; a negative number means none."""
-    if row >= 0:
-        clear(pair, row * (cells + 1), (row + 1) * (cells + 1))
-    if column >= 0:
-        for i in range(rows + 1):
-            clear(pair, i * (cells + 1) + column, i * (cells + 1) + column + 1)
+def _copy_whole(at, sums, total, tables, pair):
+    """Copy a pair's table to ``pair`` and add its commonest levels, last in the rows and the columns."""
+    wide, corner = at.cells + 1, at.rows * (at.cells + 1) + at.cells
+    copy(pair, corner, total, 0)
+    for k in range(at.cells):
+        copy(pair, corner - at.cells + k, sums, at.right + k)
+    for i in range(at.rows):
+        last = i * wide + at.cells
+        copy(pair, last, sums, at.low + i)
+        add_scaled(pair, corner, -1.0, sums, at.low + i)
+        for k in range(at.cells):
+            entry = at.start + i * at.apart + k
+            copy(pair, i * wide + k, tables, entry)
+            add_scaled(pair, last, -1.0, tables, entry)
+            add_scaled(pair, corner - at.cells + k, -1.0, tables, entry)
+    for k in range(at.cells):
+        add_scaled(pair, corner, -1.0, pair, corner - at.cells + k)
 
 
 @njit(cache=True, nogil=True)
-def _split_values(
-    first, unseen, lead, a, c, base, scale, p, q, pair, tables, margins, constant
-):  # fmt: skip
-    """Values of a pair's coefficients ``pair``, split into constant, margins and table entries.
+def _drop_unseen(at, pair):
+    """Clear the row and the column of ``pair`` for levels not seen."""
+    wide = at.cells + 1
+    if at.row >= 0:
+        clear(pair, at.row * wide, (at.row + 1) * wide)
+    if at.column >= 0:
+        for i in range(at.rows + 1):
+            clear(pair, i * wide + at.column, i * wide + at.column + 1)
 
-    NEON: level ``k`` of column ``c`` stands at ``lead[l] - base + k`` in the table row of level ``l``.
-    """
-    low, rows, cells = first[c], first[a + 1] - first[a], first[c + 1] - first[c]
-    wide, work = cells + 1, np.empty((1, BLOCK))
-    # Less the share-weighted mean of every column, then of every row.
+
+@njit(cache=True, nogil=True)
+def _take_off(at, pair, p, q, back_p, back_q):
+    """``(I - back_p p') pair (I - q back_q')``."""
+    wide, total = at.cells + 1, len(pair) - 1
     for k in range(wide):
-        clear(work, 0, 1)
-        for i in range(rows + 1):
-            add_scaled(work, 0, p[i], pair, i * wide + k)
-        for i in range(rows + 1):
-            add_scaled(pair, i * wide + k, -1.0, work, 0)
-    for i in range(rows + 1):
-        clear(work, 0, 1)
+        clear(pair, total, total + 1)
+        for i in range(at.rows + 1):
+            add_scaled(pair, total, p[i], pair, i * wide + k)
+        for i in range(at.rows + 1):
+            add_scaled(pair, i * wide + k, -back_p[i], pair, total)
+    for i in range(at.rows + 1):
+        clear(pair, total, total + 1)
         for k in range(wide):
-            add_scaled(work, 0, q[k], pair, i * wide + k)
+            add_scaled(pair, total, q[k], pair, i * wide + k)
         for k in range(wide):
-            add_scaled(pair, i * wide + k, -1.0, work, 0)
-    _drop_unseen(pair, unseen[a] - first[a], unseen[c] - low, rows, cells)
-    corner = rows * wide + cells
-    add_scaled(constant, 0, scale, pair, corner)
-    for k in range(cells):
-        add_scaled(margins, low + k, scale, pair, rows * wide + k)
-        add_scaled(margins, low + k, -scale, pair, corner)
-    for i in range(rows):
-        own, last = lead[first[a] + i] - base + low, i * wide + cells
-        add_scaled(pair, last, -1.0, pair, corner)
-        add_scaled(margins, first[a] + i, scale, pair, last)
-        for k in range(cells):
-            scaled_difference(tables, own + k, scale, pair, i * wide + k, last, rows * wide + k)
+            add_scaled(pair, i * wide + k, -back_q[k], pair, total)
 
 
 @njit(cache=True, nogil=True)
-def sign_tables(
-    first, unseen, share, lead, shift, scale, columns, commonest, seed, probe, a, base, tables,
-    margins, constant, pair,
-):  # fmt: skip
+def _split_values(at, scale, p, q, ones, pair, tables, margins, constant):
+    """Values of a pair's coefficients ``pair``, split into constant, margins and table entries."""
+    wide, corner = at.cells + 1, at.rows * (at.cells + 1) + at.cells
+    _take_off(at, pair, p, q, ones, ones)
+    _drop_unseen(at, pair)
+    add_scaled(constant, 0, scale, pair, corner)
+    for k in range(at.cells):
+        add_scaled(margins, at.right + k, scale, pair, corner - at.cells + k)
+        add_scaled(margins, at.right + k, -scale, pair, corner)
+    for i in range(at.rows):
+        entry, here, last = at.start + i * at.apart, i * wide, i * wide + at.cells
+        add_scaled(pair, last, -1.0, pair, corner)
+        add_scaled(margins, at.low + i, scale, pair, last)
+        for k in range(at.cells):
+            below = corner - at.cells + k
+            scaled_difference(tables, entry + k, scale, pair, here + k, last, below)
+
+
+@njit(cache=True, nogil=True)
+def sign_tables(levels, commonest, seed, probe, bundle, tables, margins, constant, pair):
     """:func:`centre_tables` for coefficients of +1 or -1 in place of sums of rows.
 
-    The signs of probes ``probe`` to ``probe + 15`` are bits of a hash of the seed, the pair's
-    two ``columns`` and the cell's two level codes, whatever the order the columns are read in.
+    The signs of probes ``probe`` to ``probe + 15`` are bits of a hash of the seed, the pair's two
+    column numbers and the cell's two level codes, whatever the order the columns are read in.
     """
-    rows = first[a + 1] - first[a]
-    root = _mix(np.uint64(seed) + _GOLDEN)
+    root, ones = _mix(np.uint64(seed) + _GOLDEN), np.ones_like(levels.share)
     word, bits = _GOLDEN * np.uint64(probe // 64 + 1), np.uint64(probe % 64)
-    for c in range(a + 1, len(first) - 1):
-        if scale[a, c] == 0.0:
-            continue
-        low, cells, here = first[c], first[c + 1] - first[c], base - shift[a, c]
-        swapped = columns[a] > columns[c]
-        key = _mix(root ^ _join(columns[a], columns[c], swapped))
-        for i in range(rows + 1):
-            code = _code(i, rows, commonest[a])
-            for k in range(cells + 1):
-                cell = _mix(key ^ _join(code, _code(k, cells, commonest[c]), swapped))
-                drawn = _mix(cell + word) >> bits
-                for t in range(BLOCK):
-                    sign = (drawn >> np.uint64(t)) & np.uint64(1)
-                    pair[i * (cells + 1) + k, t] = 2.0 * np.float64(sign) - 1.0
-        _drop_unseen(pair, unseen[a] - first[a], unseen[c] - low, rows, cells)
-        p = share[first[a] + a : first[a + 1] + a + 1]
-        q = share[low + c : low + c + cells + 1]
-        _split_values(
-            first, unseen, lead, a, c, here, np.sqrt(scale[a, c]), p, q, pair, tables, margins,
-            constant,
-        )  # fmt: skip
+    for a in range(levels.bundles[bundle], levels.bundles[bundle + 1]):
+        for c in range(a + 1, len(levels.columns)):
+            scale, one, two = np.sqrt(levels.pairs[a, c]), levels.columns[a], levels.columns[c]
+            if scale == 0.0:
+                continue
+            at, p, q = _place(levels, a, c, bundle)
+            key = _mix(root ^ _join(one, two, one > two))
+            for i in range(at.rows + 1):
+                code = _code(i, at.rows, commonest[one])
+                for k in range(at.cells + 1):
+                    other = _code(k, at.cells, commonest[two])
+                    drawn = _mix(_mix(key ^ _join(code, other, one > two)) + word) >> bits
+                    for t in range(BLOCK):
+                        sign = (drawn >> np.uint64(t)) & np.uint64(1)
+                        pair[i * (at.cells + 1) + k, t] = 2.0 * np.float64(sign) - 1.0
+            _drop_unseen(at, pair)
+            _split_values(at, scale, p, q, ones, pair, tables, margins, constant)
 
 
 @njit(cache=True, nogil=True)

@@ -18,14 +18,15 @@ combinations few rows have stay apart. The choice affects time and rounding only
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from itertools import pairwise
+from typing import NamedTuple
 
 import numpy as np
 import numpy.random
 from numba import njit
 from numpy.typing import NDArray
 
-from superglm.all_pairs.columns import PairColumns
+from superglm.all_pairs.columns import PairColumns, used_columns
 from superglm.all_pairs.level_table import LevelTable
 
 # About the nanoseconds, on one core of an EPYC 9645, that a block of 16 costs one way: to read an
@@ -38,8 +39,7 @@ SAMPLE_ROWS = 16_384
 LOOKUP_SIZE = 1 << 22
 
 
-@dataclass(frozen=True)
-class RowKeys:
+class RowKeys(NamedTuple):
     """Every row's keys, listed by key: its levels, its rows, and the later keys each row pairs it with.
 
     ``keys`` splits the keys by bundle; key ``j`` holds ``levels[level_start[j] : level_start[j + 1]]``.
@@ -63,60 +63,62 @@ class RowKeys:
     partner_count: NDArray[np.int32]
     partners: NDArray
 
-    def nbytes(self) -> int:
-        return sum(array.nbytes for array in vars(self).values())
-
-    def work(self, bundle: int) -> int:
-        """Rows and partners a pass over the bundle's keys reads."""
-        ends = self.keys[[bundle, bundle + 1]]
-        return int(np.diff(self.row_start[ends])[0] + np.diff(self.partner_start[ends])[0])
-
-    def pieces(self, first: int, last: int, rows: int) -> list[tuple[int, int, int]]:
-        """Bundles ``first`` to ``last`` cut into ``(bundle, first key, last key)`` of about ``rows`` rows."""
+    def pieces(self, bundles: range, rows: int) -> list[tuple[int, int, int]]:
+        """The bundles cut into ``(bundle, first key, last key)`` of about ``rows`` rows."""
         pieces = []
-        for bundle in range(first, last):
-            start, stop = self.keys[[bundle, bundle + 1]]
+        for bundle in bundles:
+            start, stop = self.keys[bundle : bundle + 2]
             marks = np.arange(self.row_start[start] + rows, self.row_start[stop], rows)
             cuts = np.unique([start, *np.searchsorted(self.row_start, marks), stop]).tolist()
-            pieces += [(bundle, *cut) for cut in zip(cuts[:-1], cuts[1:], strict=True)]
+            pieces += [(bundle, *cut) for cut in pairwise(cuts)]
         return pieces
 
 
-def row_keys(codes, table: LevelTable, counted=slice(None)) -> RowKeys:
+def row_keys(codes, table: LevelTable, counted) -> RowKeys:
     """List the keys of every row of ``codes`` (original columns, -1 unseen) for the table's bundles.
 
-    NEON: the rows ``counted`` alone decide which combinations of levels become keys.
+    NEON: a bundle's keys are all its levels, then the combinations of them that enough of the rows
+    ``counted`` have to save more time than places beside every level cost: one for the
+    combination's own sums, and one to pass them to its levels.
     """
-    joint = np.empty((len(codes), len(table.bundles) - 1), np.int32, order="F")
-    held = [_joint_codes(codes, table, b, joint[:, b], counted) for b in range(joint.shape[1])]
-    fewest = _fewest_rows(held)
-    parts = [_bundle_keys(*held[b], fewest, table, b) for b in range(len(held))]
-    keys = _starts([len(part.reach) for part in parts])
-    joints = _starts([len(part.joint_sizes) for part in parts])
-    code_before = _starts([len(part.of_code) for part in parts])
-    code_start = _starts([(part.of_code >= 0).sum(1) for part in parts])
-    key_of = _joined([part.of_code[part.of_code >= 0] + keys[b] for b, part in enumerate(parts)])
-    names, top = np.empty(keys[-1], np.int64), table.first[-1]
-    for b, part in enumerate(parts):
-        middle = keys[b] + len(part.single)
-        names[keys[b] : middle] = part.single
-        names[middle : keys[b + 1]] = top + np.arange(joints[b], joints[b + 1])
-    row_start, rows, partner_start, partner_count = _list_rows(
-        joint, code_before, code_start, key_of, keys[-1]
-    )
-    partners = np.empty(partner_start[-1], np.uint16 if top + joints[-1] <= 1 << 16 else np.int32)
+    joint = np.empty((len(codes), len(table.bundles) - 1), np.int64, order="F")
+    found = [_combinations(codes, table, b, joint[:, b]) for b in range(joint.shape[1])]
+    size = [(held >= 0).sum(axis=1) for held in found]
+    counts = [np.bincount(joint[counted, b], minlength=len(f)) for b, f in enumerate(found)]
+    others = sum(map(np.dot, counts, size)) / max(np.count_nonzero(counted), 1)
+    fewest = 2.0 * PLACE_COST * table.first[-1] / (VISIT_COST + ENTRY_COST * others)
+
+    keys, joints, of_code, key_of, names, sizes, levels, reach = [0], [0], [], [], [], [], [], []
+    for b, held in enumerate(found):
+        low, high = table.first[table.bundles[b : b + 2]]
+        together = (size[b] > 1) & (counts[b] >= fewest)
+        more = np.arange(np.count_nonzero(together))
+        own = np.where(held >= 0, held + joints[b], -1)
+        own[together] = -1
+        own[together, 0] = high + joints[b] + more
+        joint[:, b] += sum(map(len, of_code))
+        of_code.append((own >= 0).sum(axis=1))
+        key_of.append(own[own >= 0])
+        names += [np.arange(low, high), table.first[-1] + joints[b] + more]
+        sizes += [np.ones(high - low, np.int64), size[b][together]]
+        levels += [np.arange(low, high), held[together][held[together] >= 0]]
+        reach += [table.first[table.column[low:high] + 1], np.full(len(more), high)]
+        joints.append(joints[b] + len(more))
+        keys.append(high + joints[-1])
+    code_start, owner, name = _starts(of_code), _joined(key_of), _joined(names)
+    row_start, rows, partner_start, partner_count = _list_rows(joint, code_start, owner, keys[-1])
+    kind = np.uint16 if table.first[-1] + joints[-1] <= 1 << 16 else np.int32
+    partners = np.empty(partner_start[-1], kind)
     widest = len(table.columns)
-    _list_partners(joint, code_before, code_start, key_of, names, partner_start, widest, partners)
-    sizes = [x for part in parts for x in (np.ones(len(part.single), np.int64), part.joint_sizes)]
-    levels = [x for part in parts for x in (part.single, part.joint_levels)]
+    _list_partners(joint, code_start, owner, name, partner_start, widest, partners)
     return RowKeys(
-        keys=keys,
+        keys=np.array(keys),
         level_start=_starts(sizes),
         levels=_joined(levels),
-        joints=joints,
+        joints=np.array(joints),
         joint_start=_starts(sizes[1::2]),
         joint_levels=_joined(levels[1::2]),
-        reach=_joined([part.reach for part in parts], np.int64),
+        reach=_joined(reach, np.int64),
         row_start=row_start,
         rows=rows,
         partner_start=partner_start,
@@ -125,138 +127,51 @@ def row_keys(codes, table: LevelTable, counted=slice(None)) -> RowKeys:
     )
 
 
-def _starts(sizes: list) -> NDArray[np.int64]:
-    """0 and the running totals of ``sizes``, a list of numbers or of arrays of them."""
-    return np.cumsum(
-        np.concatenate([[0], *(np.atleast_1d(size) for size in sizes)]), dtype=np.int64
-    )
-
-
 def _joined(parts: list, kind=np.int32) -> NDArray:
-    return np.concatenate([np.zeros(0, np.int64), *parts]).astype(kind)
+    return np.concatenate([np.zeros(0, kind), *parts]).astype(kind)
 
 
-def renumbered(keys: RowKeys, old: LevelTable, new: LevelTable) -> RowKeys:
-    """The same rows' keys by the numbers of ``new``, which gives more columns a place for code -1."""
-    column = np.repeat(np.arange(len(old.columns)), np.diff(old.first))
-    names = np.arange(old.first[-1]) + (new.first - old.first)[column]
-    names = np.concatenate((names, new.first[-1] + np.arange(keys.joints[-1])))
-    kind = np.uint16 if len(names) and names[-1] < 1 << 16 else np.int32
-    return replace(
-        keys,
-        levels=names[keys.levels].astype(np.int32),
-        joint_levels=names[keys.joint_levels].astype(np.int32),
-        reach=new.first[np.searchsorted(old.first, keys.reach)],
-        partners=names.astype(kind)[keys.partners],
-    )
+def _starts(sizes: list) -> NDArray[np.int64]:
+    """0 and the running totals of a list of arrays of sizes."""
+    return np.cumsum(np.concatenate([[0], *sizes]), dtype=np.int64)
 
 
-def _joint_codes(codes, table: LevelTable, b: int, joint, counted) -> tuple[NDArray, NDArray]:
-    """Number the combinations of bundle ``b``'s uncommon levels into ``joint``, one a row.
+def _combinations(codes, table: LevelTable, b: int, joint) -> NDArray:
+    """Number the combinations of bundle ``b``'s uncommon levels into ``joint``, one a row of ``codes``.
 
-    Returns each combination's levels, a row of working numbers with -1 where the column is at
-    its commonest level, and how many of the rows ``counted`` have it.
+    Returns each combination's levels, a row of working numbers with -1 where a column is at its
+    commonest level.
     """
-    span = range(table.bundles[b], table.bundles[b + 1])
-    levels = np.empty((len(codes), len(span)), np.int32, order="F")
-    joint[:], count = 0, 1
-    for i, c in enumerate(span):
-        np.take(table.numbers[c], codes[:, table.columns[c]] + 1, out=levels[:, i])
-        size = table.first[c + 1] - table.first[c] + 1
-        count = _join(joint, levels[:, i], table.first[c] - 1, size, count)
-    example = np.empty(count, np.int64)
-    example[joint[::-1]] = np.arange(len(joint))[::-1]
-    return levels[example], np.bincount(joint[counted], minlength=count)
+    joint[:], held = 0, np.zeros((1, 0), np.int64)
+    for c in range(table.bundles[b], table.bundles[b + 1]):
+        below, size = table.first[c] - 1, table.first[c + 1] - table.first[c] + 1
+        level = table.numbers[table.code_start[c] + codes[:, table.columns[c]] + 1]
+        code = joint * size + np.maximum(level - below, 0)
+        found, joint[:] = _numbered(code, len(held) * size)
+        last = found % size
+        held = np.column_stack([held[found // size], np.where(last > 0, below + last, -1)])
+    return held
 
 
-def _join(joint, levels, below: int, size: int, count: int) -> int:
-    """Refine ``joint`` in place by one more column of ``size`` codes; returns how many there are now."""
-    if count * size <= LOOKUP_SIZE:
-        return _join_by_lookup(joint, levels, below, size, np.full(count * size, -1, np.int32))
-    code = joint * np.int64(size) + np.maximum(levels - below, 0)
-    found, joint[:] = np.unique(code, return_inverse=True)
-    return len(found)
+def _numbered(code, size: int) -> tuple[NDArray, NDArray]:
+    """``np.unique(code, return_inverse=True)`` for codes below ``size``, without sorting when few."""
+    if size > LOOKUP_SIZE:
+        return np.unique(code, return_inverse=True)
+    found = np.flatnonzero(np.bincount(code, minlength=size))
+    number = np.empty(size, np.int64)
+    number[found] = np.arange(len(found))
+    return found, number[code]
 
 
 @njit(cache=True, nogil=True)
-def _join_by_lookup(joint, levels, below, size, number):
-    count = 0
-    for i in range(len(joint)):
-        code = joint[i] * size + max(levels[i] - below, 0)
-        if number[code] < 0:
-            number[code] = count
-            count += 1
-        joint[i] = number[code]
-    return count
-
-
-def _fewest_rows(held) -> int:
-    """The number of rows from which a combination of levels earns a key: the cheapest predicted."""
-    held = [(members[counts > 0], counts[counts > 0]) for members, counts in held]
-    n = int(held[0][1].sum()) if held else 0
-    sizes = [(members >= 0).sum(1) for members, _ in held]
-    single = sum(members.max(0, initial=-1).size and len(np.unique(members)) for members, _ in held)
-    best, choice = np.inf, n + 1
-    for fewest in [n + 1, *(2**power for power in range(2, 12))]:
-        keys, visits = single, 0
-        for size, (_, counts) in zip(sizes, held, strict=True):
-            together = (size > 1) & (counts >= fewest)
-            keys += np.count_nonzero(together)
-            visits += np.dot(counts, np.where(together, 1, size))
-        cost = predicted_cost(visits * visits / (2 * max(n, 1)), visits, keys)
-        if cost < best:
-            best, choice = cost, fewest
-    return choice
-
-
-def predicted_cost(entries, visits, keys):
-    """Nanoseconds of a product, which goes through the lists and the pairs of keys twice."""
-    return 2 * (ENTRY_COST * entries + VISIT_COST * visits + PLACE_COST * keys * keys / 2)
-
-
-@dataclass(frozen=True)
-class _BundleKeys:
-    """One bundle's keys: its ``single`` levels, then its joint ones, and where their partners' levels start.
-
-    ``of_code`` gives the keys, numbered from 0, of each joint code, with -1 in the places left over.
-    """
-
-    of_code: NDArray[np.int64]
-    single: NDArray[np.int64]
-    joint_sizes: NDArray[np.int64]
-    joint_levels: NDArray[np.int64]
-    reach: NDArray[np.int64]
-
-
-def _bundle_keys(members, counts, fewest: int, table: LevelTable, b: int) -> _BundleKeys:
-    """Give a joint code its own key if ``fewest`` rows have it, else a key for each of its levels."""
-    size = (members >= 0).sum(1)
-    together = (size > 1) & (counts >= fewest)
-    apart, joint_levels = members[~together], members[together]
-    single = np.unique(apart[apart >= 0])
-    of_code = np.full(members.shape, -1, np.int64)
-    of_code[~together] = np.where(apart >= 0, np.searchsorted(single, apart), -1)
-    of_code[together, 0] = len(single) + np.arange(len(joint_levels))
-    end_of_column = table.first[np.searchsorted(table.first, single, side="right")]
-    end_of_bundle = np.full(len(joint_levels), table.first[table.bundles[b + 1]])
-    return _BundleKeys(
-        of_code=of_code,
-        single=single,
-        joint_sizes=size[together],
-        joint_levels=joint_levels[joint_levels >= 0],
-        reach=np.concatenate((end_of_column, end_of_bundle)),
-    )
-
-
-@njit(cache=True, nogil=True)
-def _list_rows(joint, code_before, code_start, key_of, keys):
+def _list_rows(joint, code_start, key_of, keys):
     """Each key's rows, ascending, and how many later keys each of those rows has."""
     n, bundles = joint.shape
     row_start = np.zeros(keys + 1, np.int64)
     left = np.zeros(n, np.int32)
     for b in range(bundles):
         for i in range(n):
-            code = code_before[b] + joint[i, b]
+            code = joint[i, b]
             left[i] += code_start[code + 1] - code_start[code]
             for p in range(code_start[code], code_start[code + 1]):
                 row_start[key_of[p] + 1] += 1
@@ -268,7 +183,7 @@ def _list_rows(joint, code_before, code_start, key_of, keys):
     partner_count = np.empty(row_start[-1], np.int32)
     for b in range(bundles):
         for i in range(n):
-            code = code_before[b] + joint[i, b]
+            code = joint[i, b]
             for p in range(code_start[code], code_start[code + 1]):
                 j = key_of[p]
                 left[i] -= 1
@@ -282,7 +197,7 @@ def _list_rows(joint, code_before, code_start, key_of, keys):
 
 
 @njit(cache=True, nogil=True)
-def _list_partners(joint, code_before, code_start, key_of, names, partner_start, widest, partners):
+def _list_partners(joint, code_start, key_of, names, partner_start, widest, partners):
     """Write the names of each key's partners, row after row in the order of :func:`_list_rows`."""
     n, bundles = joint.shape
     place = partner_start[:-1].copy()
@@ -290,7 +205,7 @@ def _list_partners(joint, code_before, code_start, key_of, names, partner_start,
     for i in range(n):
         count = 0
         for b in range(bundles):
-            code = code_before[b] + joint[i, b]
+            code = joint[i, b]
             for p in range(code_start[code], code_start[code + 1]):
                 listed[count] = key_of[p]
                 count += 1
@@ -304,145 +219,52 @@ def _list_partners(joint, code_before, code_start, key_of, names, partner_start,
 def choose_bundles(codes, columns: PairColumns) -> list[list[int]]:
     """Columns to read together, by their original numbers; columns with no pair left are dropped.
 
-    Starts with every column alone and keeps joining the two bundles that save most, by
-    :func:`predicted_cost` on evenly spaced rows. Bundles come out with the fewest levels first,
-    which keeps the largest table a product holds small.
+    Starts with every column alone and keeps joining the two bundles that save most, by the
+    predicted time of a product on evenly spaced rows. Bundles come out with the fewest levels
+    first, which keeps the largest table a product holds small.
     """
-    used = np.flatnonzero((columns.scale > 0).any(0) | (columns.scale > 0).any(1))
+    used = used_columns(columns)
     used = used[np.argsort(columns.levels[used], kind="stable")]
-    if len(used) == 0:
-        return []
-    counted = np.flatnonzero(columns.counted)
-    step = max(len(counted) // SAMPLE_ROWS, 1)
-    rows = counted[::step]
-    sample = np.empty((len(rows), len(used)), np.int32, order="F")
+    rows = np.flatnonzero(columns.counted)
+    step = max(len(rows) // SAMPLE_ROWS, 1)
+    rows = rows[::step]
+    # Each bundle's key, numbered from 1, or 0. The first row is made up, to keep 0 in every count.
+    sample = np.zeros((len(rows) + 1, len(used)), np.int64, order="F")
+    bundles, keys = [[c] for c in used.tolist()], np.zeros(len(used), np.int64)
     for i, c in enumerate(used):
-        column = codes[rows, c]
-        sample[:, i] = np.where(column == columns.commonest[c], 0, column + 2)
-    owner = _merge(sample, columns.levels[used] + 2, float(step), LOOKUP_SIZE)
-    bundles = [used[owner == b].tolist() for b in np.unique(owner)]
-    return sorted(bundles, key=lambda bundle: int(columns.levels[bundle].sum()))
+        sample[1:, i] = np.where(codes[rows, c] == columns.commonest[c], 0, codes[rows, c] + 2)
+        found, sample[:, i] = _numbered(sample[:, i], columns.levels[c] + 2)
+        keys[i] = len(found) - 1
+    on = (sample > 0).astype(np.float32)
+    both = on.T @ on  # rows with a key in each of two bundles
+    joint, counted = np.maximum.outer(keys, keys), np.zeros(both.shape, bool)
 
+    def savings():
+        """Nanoseconds saved by joining two bundles: the most it could be until ``joint`` is counted."""
+        # A row that has a bundle's key has this many keys, on average over such rows.
+        read = both.sum(axis=1) / np.maximum(np.diagonal(both), 1.0)
+        visits = step * both * (VISIT_COST + ENTRY_COST * (read[:, None] - 1.0))
+        places = (keys.sum() - np.add.outer(keys, keys) + joint) ** 2.0 - keys.sum() ** 2.0
+        return np.triu(np.where(both > 0, 2.0 * visits - PLACE_COST * places, 0.0), 1)
 
-@njit(cache=True, nogil=True)
-def _merge(codes, sizes, rows_each, lookup_size):
-    """The bundle of every column, named by its first column; ``codes`` is overwritten.
-
-    ``codes[i, c]`` is 0 at the commonest level, and each sampled row stands for ``rows_each`` rows.
-    """
-    n, width = codes.shape
-    owner, alive = np.arange(width), np.ones(width, np.bool_)
-    seen = np.zeros(lookup_size, np.int32)
-    keys, held = np.zeros(width, np.int64), np.zeros(n, np.int64)
-    for c in range(width):
-        keys[c] = _renumber(codes, c, sizes[c], seen)
-        for i in range(n):
-            held[i] += codes[i, c] > 0
-    # For bundles a < b: rows with a key in both, and those rows' other keys, that joining would save.
-    both, paired = np.zeros((width, width)), np.zeros((width, width))
-    listed = np.empty(width, np.int64)
-    for i in range(n):
-        count = _list_held(codes, i, listed)
-        for x in range(count):
-            for y in range(x + 1, count):
-                both[listed[x], listed[y]] += 1
-                paired[listed[x], listed[y]] += held[i] - 1
-    joint = np.full((width, width), -1)  # keys of two bundles read together, once counted
-    partner, value = np.zeros(width, np.int64), np.full(width, -np.inf)
-    while True:
-        total = keys.sum()
-        for a in range(width):
-            _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner, value)
-        while True:
-            a = value.argmax()
-            b = partner[a]
-            if value[a] <= 0 or joint[a, b] >= 0:
-                break
-            joint[a, b] = _joint_count(codes, a, b, keys[a], keys[b], seen)
-            _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner, value)
-        if value[a] <= 0:
-            return owner
-        for i in range(n):
-            if codes[i, a] > 0 and codes[i, b] > 0:
-                held[i] -= 1
-                count = _list_held(codes, i, listed)
-                for x in range(count):
-                    for y in range(x + 1, count):
-                        paired[listed[x], listed[y]] -= 1
-            codes[i, a] = codes[i, a] * (keys[b] + 1) + codes[i, b]
-            codes[i, b] = 0
+    saved = savings()
+    while saved.max(initial=0.0) > 0.0:
+        a, b = np.unravel_index(saved.argmax(), saved.shape)
         size = (keys[a] + 1) * (keys[b] + 1)
-        keys[a] = _renumber(codes, a, size, seen)
-        keys[b] = 0
-        alive[b] = False
-        value[b] = -np.inf
-        for c in range(width):
-            if owner[c] == b:
-                owner[c] = a
-            joint[a, c] = joint[c, a] = -1
-            both[a, c] = both[c, a] = paired[a, c] = paired[c, a] = 0.0
-        for i in range(n):
-            if codes[i, a] > 0:
-                for c in range(width):
-                    if codes[i, c] > 0 and c != a:
-                        both[min(a, c), max(a, c)] += 1
-                        paired[min(a, c), max(a, c)] += held[i] - 1
-
-
-@njit(cache=True, nogil=True)
-def _list_held(codes, i, listed):
-    count = 0
-    for c in range(codes.shape[1]):
-        if codes[i, c] > 0:
-            listed[count] = c
-            count += 1
-    return count
-
-
-@njit(cache=True, nogil=True)
-def _best_partner(a, alive, keys, total, both, paired, joint, rows_each, partner, value):
-    """The later bundle that saves most with ``a``; one not counted yet has its most hopeful value."""
-    value[a] = -np.inf
-    if not alive[a]:
-        return
-    for b in range(a + 1, len(keys)):
-        if alive[b] and both[a, b] > 0:
-            together = joint[a, b] if joint[a, b] >= 0 else max(keys[a], keys[b])
-            more = total - keys[a] - keys[b] + together
-            saved = 2 * rows_each * (ENTRY_COST * paired[a, b] + VISIT_COST * both[a, b])
-            saved -= PLACE_COST * (more * more - total * total)
-            if saved > value[a]:
-                partner[a], value[a] = b, saved
-
-
-@njit(cache=True, nogil=True)
-def _joint_count(codes, a, b, keys_a, keys_b, seen):
-    """Distinct joint codes of two bundles, not counting rows at the commonest level of both."""
-    size = (keys_a + 1) * (keys_b + 1)
-    if size > len(seen):
-        return np.iinfo(np.int32).max
-    seen[:size] = 0
-    count = 0
-    for i in range(len(codes)):
-        code = codes[i, a] * (keys_b + 1) + codes[i, b]
-        if code > 0 and seen[code] == 0:
-            seen[code] = 1
-            count += 1
-    return count
-
-
-@njit(cache=True, nogil=True)
-def _renumber(codes, c, size, seen):
-    """Number a column's codes above 0 from 1 without gaps, in place; returns how many there are."""
-    if size > len(seen):
-        seen = np.zeros(size, np.int32)
-    seen[:size] = 0
-    count = 0
-    for i in range(len(codes)):
-        code = codes[i, c]
-        if code > 0:
-            if seen[code] == 0:
-                count += 1
-                seen[code] = count
-            codes[i, c] = seen[code]
-    return count
+        found, code = _numbered(sample[:, a] * (keys[b] + 1) + sample[:, b], size)
+        count = len(found) - 1
+        if not counted[a, b]:
+            apart = keys.sum() - keys[a] - keys[b]
+            saved[a, b] -= PLACE_COST * ((apart + count) ** 2.0 - (apart + joint[a, b]) ** 2.0)
+            joint[a, b], counted[a, b] = count, True
+            continue
+        bundles[a], bundles[b] = bundles[a] + bundles[b], []
+        sample[:, a], sample[:, b] = code, 0
+        keys[a], keys[b] = count, 0
+        for c in (a, b):
+            on[:, c] = sample[:, c] > 0
+            both[c] = both[:, c] = on[:, c] @ on
+            joint[c] = joint[:, c] = np.maximum(keys, keys[c])
+            counted[c] = counted[:, c] = False
+        saved = savings()
+    return sorted(filter(None, bundles), key=lambda bundle: int(columns.levels[bundle].sum()))

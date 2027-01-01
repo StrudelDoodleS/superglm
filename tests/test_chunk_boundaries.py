@@ -567,6 +567,9 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "all_pairs/direct.py::DirectPairs.__init__": (
         "test_all_pairs_solver.py::test_chunks_of_rows_and_named_columns_change_nothing"
     ),
+    "all_pairs/designs.py::LevelEffects.__init__": (
+        "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns"
+    ),
     "all_pairs/designs.py::LevelEffects.gather": (
         "test_all_pairs_designs.py::test_level_effects_match_indicators"
     ),
@@ -576,7 +579,7 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     "all_pairs/designs.py::_cross": (
         "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns"
     ),
-    "all_pairs/passes.py::row_pieces": (
+    "all_pairs/passes.py::Threads.over_rows": (
         "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns",
         "test_all_pairs_solver.py::test_chunks_of_rows_and_named_columns_change_nothing",
     ),

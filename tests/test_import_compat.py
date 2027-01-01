@@ -1325,15 +1325,17 @@ _FIRST_USE: dict[str, str] = {
                 "superglm.all_pairs.pair_tables." + name
                 for name in (
                     "sum_rows",
-                    "sum_all",
                     "sum_levels",
                     "fill_tables",
-                    "_levels_in",
+                    "_entry",
+                    "_exchange",
                     "read_tables",
                     "add_values",
-                    "split_visits",
+                    "_place",
                     "centre_tables",
+                    "_copy_whole",
                     "_drop_unseen",
+                    "_take_off",
                     "_split_values",
                     "sign_tables",
                     "_mix",
@@ -1343,27 +1345,11 @@ _FIRST_USE: dict[str, str] = {
             ),
             *(
                 "superglm.all_pairs.level_lists." + name
-                for name in (
-                    "count_held",
-                    "list_held",
-                    "add_levels",
-                    "sum_levels",
-                    "count_pairs",
-                    "_additions",
-                )
+                for name in ("add_levels", "sum_levels", "count_pairs")
             ),
             *(
                 "superglm.all_pairs.row_keys." + name
-                for name in (
-                    "_join_by_lookup",
-                    "_list_rows",
-                    "_list_partners",
-                    "_merge",
-                    "_list_held",
-                    "_best_partner",
-                    "_joint_count",
-                    "_renumber",
-                )
+                for name in ("_list_rows", "_list_partners")
             ),
         ),
         "the all-pairs term's kernels: private so far, and nothing in the package imports them",

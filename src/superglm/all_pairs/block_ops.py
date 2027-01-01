@@ -77,12 +77,21 @@ def _for_each_row(builder, table, indices, index_type, count, start, body):
     return result
 
 
+def _emitted(kinds, body):
+    """The signature and the code of an intrinsic that returns nothing, ``body`` its instructions."""
+
+    def codegen(context, builder, signature, arguments):
+        body(builder, *arguments)
+        return context.get_dummy_value()
+
+    return types.void(*kinds), codegen
+
+
 @intrinsic
 def _scatter(typingctx, table, indices, index, count, block):
     """Addresses of a table, an index list and a block; ``index`` only carries the list's type."""
 
-    def codegen(context, builder, signature, arguments):
-        table, indices, index, count, block = arguments
+    def body(builder, table, indices, index, count, block):
         value = _load_block(builder, block)
 
         def add_to_row(address, carried):
@@ -90,108 +99,80 @@ def _scatter(typingctx, table, indices, index, count, block):
             return carried
 
         _for_each_row(builder, table, indices, index.type, count, _INT64(0), add_to_row)
-        return context.get_dummy_value()
 
-    address = types.int64
-    return types.void(address, address, index, types.int64, address), codegen
+    return _emitted((types.int64, types.int64, index, types.int64, types.int64), body)
 
 
 @intrinsic
 def _gather(typingctx, table, indices, index, count, start, block):
     """As :func:`_scatter`, with the address of the block the sum starts from."""
 
-    def codegen(context, builder, signature, arguments):
-        table, indices, index, count, start, block = arguments
-
+    def body(builder, table, indices, index, count, start, block):
         def add_row(address, carried):
             return builder.fadd(carried, _load_block(builder, address))
 
         first = _load_block(builder, start)
         total = _for_each_row(builder, table, indices, index.type, count, first, add_row)
         _store_block(builder, builder.fadd(_load_block(builder, block), total), block)
-        return context.get_dummy_value()
 
-    address = types.int64
-    return types.void(address, address, index, types.int64, address, address), codegen
+    return _emitted((types.int64, types.int64, index, *[types.int64] * 3), body)
 
 
 @intrinsic
 def _add_scaled(typingctx, target, weight, source):
     """``target += weight * source`` for the blocks at two addresses."""
 
-    def codegen(context, builder, signature, arguments):
-        target, weight, source = arguments
-        weights = _spread(builder, weight)
-        term = builder.fmul(weights, _load_block(builder, source))
+    def body(builder, target, weight, source):
+        term = builder.fmul(_spread(builder, weight), _load_block(builder, source))
         _store_block(builder, builder.fadd(_load_block(builder, target), term), target)
-        return context.get_dummy_value()
 
-    return types.void(types.int64, types.float64, types.int64), codegen
-
-
-@intrinsic
-def _add(typingctx, target, source):
-    """``target += source`` for the blocks at two addresses."""
-
-    def codegen(context, builder, signature, arguments):
-        target, source = arguments
-        total = builder.fadd(_load_block(builder, target), _load_block(builder, source))
-        _store_block(builder, total, target)
-        return context.get_dummy_value()
-
-    return types.void(types.int64, types.int64), codegen
-
-
-@intrinsic
-def _copy(typingctx, target, source):
-    """``target = source`` for the blocks at two addresses."""
-
-    def codegen(context, builder, signature, arguments):
-        _store_block(builder, _load_block(builder, arguments[1]), arguments[0])
-        return context.get_dummy_value()
-
-    return types.void(types.int64, types.int64), codegen
+    return _emitted((types.int64, types.float64, types.int64), body)
 
 
 @intrinsic
 def _scaled_difference(typingctx, target, scale, source, first, second):
     """``target = scale * (source - first - second)`` for the blocks at four addresses."""
 
-    def codegen(context, builder, signature, arguments):
-        target, scale, source, first, second = arguments
+    def body(builder, target, scale, source, first, second):
         value = builder.fsub(_load_block(builder, source), _load_block(builder, first))
         value = builder.fsub(value, _load_block(builder, second))
         _store_block(builder, builder.fmul(_spread(builder, scale), value), target)
-        return context.get_dummy_value()
 
-    address = types.int64
-    return types.void(address, types.float64, address, address, address), codegen
+    return _emitted((types.int64, types.float64, *[types.int64] * 3), body)
 
 
 @intrinsic
-def _fill(typingctx, target, value):
-    """Every number of the block at an address set to ``value``."""
+def _copy(typingctx, target, source):
+    """``target = source`` for the blocks at two addresses."""
 
-    def codegen(context, builder, signature, arguments):
-        _store_block(builder, _spread(builder, arguments[1]), arguments[0])
-        return context.get_dummy_value()
+    def body(builder, target, source):
+        _store_block(builder, _load_block(builder, source), target)
 
-    return types.void(types.int64, types.float64), codegen
+    return _emitted((types.int64, types.int64), body)
+
+
+@intrinsic
+def _clear(typingctx, target):
+    """Zero in every place of the block at an address."""
+
+    def body(builder, target):
+        _store_block(builder, ir.Constant(_VECTOR, [0.0] * BLOCK), target)
+
+    return _emitted((types.int64,), body)
 
 
 @intrinsic
 def _prefetch(typingctx, address):
     """Ask for the cache line at ``address``; never faults, so any address may be given."""
 
-    def codegen(context, builder, signature, arguments):
+    def body(builder, address):
         byte, flag = ir.IntType(8).as_pointer(), ir.IntType(32)
         kind = ir.FunctionType(ir.VoidType(), [byte, flag, flag, flag])
         hint = builder.module.declare_intrinsic("llvm.prefetch", [byte], kind)
         # For reading, kept in every cache level, data rather than instructions.
-        builder.call(hint, [builder.inttoptr(arguments[0], byte), flag(0), flag(3), flag(1)])
-        return context.get_dummy_value()
+        builder.call(hint, [builder.inttoptr(address, byte), flag(0), flag(3), flag(1)])
 
-    return types.void(types.int64), codegen
+    return _emitted((types.int64,), body)
 
 
 # In the functions below the type checker misses the typing context, which Numba passes to an
@@ -199,26 +180,26 @@ def _prefetch(typingctx, address):
 
 
 @register_jitable
-def scatter(table, indices, first, count, blocks, i, shift=0):
-    """``table[shift + k] += blocks[i]`` for ``k`` in ``indices[first : first + count]``."""
+def scatter(table, indices, first, last, blocks, i):
+    """``table[k] += blocks[i]`` for ``k`` in ``indices[first:last]``."""
     _scatter(  # ty: ignore[missing-argument]
-        table.ctypes.data + shift * BLOCK_BYTES,
+        table.ctypes.data,
         indices.ctypes.data + first * indices.itemsize,
         indices.dtype.type(0),
-        count,
+        last - first,
         blocks.ctypes.data + i * BLOCK_BYTES,
     )
 
 
 @register_jitable
-def gather(table, indices, first, count, start, j, blocks, i, shift=0):
-    """``blocks[i] += start[j] + sum of table[shift + k]``, ``k`` in ``indices[first : first + count]``."""
+def gather(table, indices, first, last, start, blocks, i):
+    """``blocks[i] += start[0] + sum of table[k]``, ``k`` in ``indices[first:last]``."""
     _gather(  # ty: ignore[missing-argument]
-        table.ctypes.data + shift * BLOCK_BYTES,
+        table.ctypes.data,
         indices.ctypes.data + first * indices.itemsize,
         indices.dtype.type(0),
-        count,
-        start.ctypes.data + j * BLOCK_BYTES,
+        last - first,
+        start.ctypes.data,
         blocks.ctypes.data + i * BLOCK_BYTES,
     )
 
@@ -234,21 +215,20 @@ def fetch(blocks, i):
 @register_jitable
 def clear(blocks, first, last):
     """``blocks[first:last] = 0``."""
-    address = blocks.ctypes.data
     for i in range(first, last):
-        _fill(address + i * BLOCK_BYTES, 0.0)  # ty: ignore[missing-argument]
-
-
-@register_jitable
-def add(target, i, source, j):
-    """``target[i] += source[j]``."""
-    _add(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
+        _clear(blocks.ctypes.data + i * BLOCK_BYTES)
 
 
 @register_jitable
 def copy(target, i, source, j):
     """``target[i] = source[j]``."""
     _copy(target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
+
+
+@register_jitable
+def add_scaled(target, i, weight, source, j):
+    """``target[i] += weight * source[j]``."""
+    _add_scaled(target.ctypes.data + i * BLOCK_BYTES, weight, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
 
 
 @register_jitable
@@ -265,14 +245,13 @@ def scaled_difference(target, i, scale, source, j, first, second):
 
 
 @register_jitable
-def add_scaled(target, i, weight, source, j):
-    """``target[i] += weight * source[j]``."""
-    _add_scaled(target.ctypes.data + i * BLOCK_BYTES, weight, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
+def add(target, i, source, j):
+    """``target[i] += source[j]``."""
+    add_scaled(target, i, 1.0, source, j)
 
 
 @register_jitable
 def add_range(target, i, source, j, count):
     """``target[i : i + count] += source[j : j + count]``."""
-    to, of = target.ctypes.data + i * BLOCK_BYTES, source.ctypes.data + j * BLOCK_BYTES
     for k in range(count):
-        _add(to + k * BLOCK_BYTES, of + k * BLOCK_BYTES)  # ty: ignore[missing-argument]
+        add(target, i + k, source, j + k)
