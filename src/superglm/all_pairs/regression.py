@@ -11,6 +11,7 @@ The solve's error: with the named coefficients exact for approximate pair coeffi
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -88,10 +89,6 @@ class Data:
         named = fixed.solve(self.named.gather((self.root * rows)[:, None]))
         return rows - self.root * self.named.multiply(named)[:, 0]
 
-    def error_bound(self, size: float, shrinkage: float) -> float:
-        """The weighted rms distance from the converged fit that a pair residual of ``size`` allows."""
-        return float(size / (2.0 * np.sqrt(self.rows * shrinkage)))
-
     def typical_error(self, point: Point) -> float:
         """The root mean square statistical error of the fitted values."""
         edf = float(point.edf.sum()) + self.smoothing.fixed_rank
@@ -107,15 +104,21 @@ class TrueFit:
     fitted: NDArray
     loss: float
     rest: NDArray  # weighted residual rows, whose pair residual is Z' W^(1/2) rest
-    error: float = np.inf  # bound on the weighted rms distance of ``fitted`` from the converged fit
+    error: float  # bound on the weighted rms distance of ``fitted`` from the converged fit
 
 
 def true_fit(
-    data: Data, fixed: SmoothingPoint, shrinkage: float, core: NDArray, pairs: NDArray
+    data: Data,
+    fixed: SmoothingPoint,
+    shrinkage: float,
+    core: NDArray,
+    pairs: NDArray,
+    size: Callable[[NDArray], float],
 ) -> TrueFit:
     """The fit with ``a = W^(1/2) core``, given ``pairs = Z Z' a`` from the kernel.
 
-    The named coefficients are exact for these pairs, which the error bound needs.
+    The named coefficients are exact for these pairs, which the error bound needs. ``size`` gives
+    the norm of the pair residual ``Z' W^(1/2) rest``, or more.
     """
     root = data.root
     right = data.named.gather((data.weights * (data.response - pairs))[:, None])[:, 0]
@@ -124,7 +127,9 @@ def true_fit(
     noise = root * (data.response - fitted)
     rows = root * core
     loss = noise @ noise + float((named @ fixed.apply(named)).sum()) + shrinkage * (rows @ pairs)
-    return TrueFit(rows, named, fitted, float(loss), noise - shrinkage * core)
+    rest = noise - shrinkage * core
+    error = size(rest) / (2.0 * np.sqrt(data.rows * shrinkage))
+    return TrueFit(rows, named, fitted, float(loss), rest, float(error))
 
 
 def result(
@@ -140,26 +145,23 @@ def result(
 ) -> PairsFit:
     """The public result; without ``true`` the fit has no pairs."""
     if true is None:
-        rows = np.zeros(len(data.response))
-        named, fitted = point.named, data.named.multiply(point.named[:, None])[:, 0]
-        noise, error = data.root * (data.response - fitted), 0.0
-        loss = float(noise @ noise + point.energy.sum())
-    else:
-        rows, named, fitted = true.rows, true.named, true.fitted
-        loss, error = true.loss, true.error
-    scale = loss / data.freedom if np.isfinite(point.scale) else np.nan
+        fitted = data.named.multiply(point.named[:, None])[:, 0]
+        rest = data.root * (data.response - fitted)
+        loss = float(rest @ rest + point.energy.sum())
+        true = TrueFit(np.zeros(len(rest)), point.named, fitted, loss, rest, 0.0)
+    scale = true.loss / data.freedom if np.isfinite(point.scale) else np.nan
     unit, weight = data.response_unit, data.weight_unit
     return PairsFit(
-        coefficients=unit * (named + data.shift),
+        coefficients=unit * (true.named + data.shift),
         lambdas=weight * point.lambdas,
         shrinkage=weight * point.shrinkage,
-        pair_rows=unit * rows,
-        fitted=unit * (fitted + data.shift_rows),
+        pair_rows=unit * true.rows,
+        fitted=unit * (true.fitted + data.shift_rows),
         scale=unit**2 * weight * scale,
         named_edf=point.edf[:-1],
         pairs_edf=float(point.edf[-1]),
         log_shrinkage_error=shrinkage_error,
-        solve_error=unit * float(np.sqrt(weight)) * error,
+        solve_error=unit * float(np.sqrt(weight)) * true.error,
         rounds=rounds,
         products=products,
         route=route,

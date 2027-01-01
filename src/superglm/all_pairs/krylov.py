@@ -22,8 +22,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.block_ops import BLOCK
-from superglm.all_pairs.named import NamedDesign
-from superglm.all_pairs.passes import Threads, aligned_blocks
+from superglm.all_pairs.passes import aligned_blocks
+from superglm.all_pairs.regression import Data
 
 #: Rows taken at a time, so that a chunk stays in a core's own cache: 512 to 4,096 rows took the same.
 #: A residual is formed in single precision, 30 ms against 49 with 100,000 rows and 168 vectors. The
@@ -35,30 +35,60 @@ _CHUNK = 2048
 SPACE_FLOOR = 1e-7
 
 
-class PairSpace:
-    """Row vectors ``B``, their images ``M B`` in single precision, and their small Gram matrices.
+class SmallSpace:
+    """The small matrices of a space of pair coefficients: here of no direction at all.
+
+    ``inner`` is ``B' M B``, ``outer`` is ``(M B)' (M B)``, ``cross`` is ``X' W^(1/2) M B`` and
+    ``right`` is ``(M B)'`` times the targets.
+    """
+
+    def __init__(self, gram: NDArray, named_targets: NDArray, target_squares: NDArray):
+        self.gram, self.named_targets, self.target_squares = gram, named_targets, target_squares
+        self.inner = self.outer = np.zeros((0, 0))
+        self.cross = np.zeros((len(named_targets), 0))
+        self.right = np.zeros((0, named_targets.shape[1]))
+
+    @property
+    def size(self) -> int:
+        return len(self.inner)
+
+    def spread(self, named: NDArray, pairs: NDArray) -> float:
+        """Weighted sum of squares of the fitted values of coefficients ``b`` and coordinates ``c``."""
+        cross = 2.0 * named @ (self.cross @ pairs)
+        own = pairs @ self.outer @ pairs
+        return max(float(named @ self.gram @ named + cross + own), 0.0)
+
+    def whiten(self) -> NDArray:
+        """Basis coordinates of orthonormal pair coefficients that span the space."""
+        own = np.diag(self.inner)
+        spread = np.sqrt(np.where(own > SPACE_FLOOR * own.max(initial=0.0), own, np.inf))
+        values, vectors = np.linalg.eigh(self.inner / spread / spread[:, None])
+        kept = values > SPACE_FLOOR * values.max(initial=0.0)
+        return vectors[:, kept] / spread[:, None] / np.sqrt(values[kept])
+
+
+class PairSpace(SmallSpace):
+    """Row vectors ``B``, their images ``M B`` in single precision, and their small matrices.
 
     ``targets`` are the weighted responses ``W^(1/2) [y, Z z_1, ..., Z z_m]``. ``products`` counts
     the vectors passed to the kernel.
     """
 
-    def __init__(
-        self, kernel, named: NamedDesign, gram, root, targets, capacity: int, threads: Threads
-    ):
-        rows, width = targets.shape
-        self.kernel, self.named, self.gram, self.root = kernel, named, gram, root
+    def __init__(self, data: Data, kernel, targets: NDArray, capacity: int):
+        self.kernel, self.named, self.root, self._threads = (
+            kernel,
+            data.named,
+            data.root,
+            data.threads,
+        )
+        gathered = self.named.gather(self.root[:, None] * targets)
+        super().__init__(data.smoothing.gram, gathered, np.einsum("ij,ij->j", targets, targets))
         self.targets = np.asarray(targets, dtype=np.float32, order="F")
-        self.target_squares = np.einsum("ij,ij->j", targets, targets)
-        self.named_targets = named.gather(root[:, None] * targets)
-        self.capacity, self.size, self.products = capacity, 0, 0
+        self.capacity, self.products = capacity, 0
         self.starts: list[int] = []  # where each block begins
         self.kept = 0  # one when the first of them is a compressed space, not a block
-        self._threads = threads
-        self._basis = np.empty((rows, capacity), dtype=np.float32, order="F")
-        self._images = np.empty((rows, capacity), dtype=np.float32, order="F")
-        self.inner = self.outer = np.zeros((0, 0))  # B' M B and (M B)' (M B)
-        self.cross = np.zeros((named.size, 0))  # X' W^(1/2) M B
-        self.right = np.zeros((0, width))  # (M B)' targets
+        self._basis = np.empty((len(targets), capacity), dtype=np.float32, order="F")
+        self._images = np.empty((len(targets), capacity), dtype=np.float32, order="F")
 
     def _pass(self, job: Callable[[slice], tuple]) -> list:
         """``job`` for every chunk of the rows, and the sums of the arrays it returns."""
@@ -73,8 +103,8 @@ class PairSpace:
         """``Z Z' W^(1/2) [core, rest turn]``, counted; ``core`` may be left out."""
         first = 0 if core is None else 1
         width = first + turn.shape[1]
-        # A block of 16 on cache lines is one the kernel need not copy; zeros cost it nothing.
-        sent = aligned_blocks(len(rest)) if width <= BLOCK else np.empty((len(rest), width))
+        # Blocks of 16 on cache lines are what the kernel need not copy; zeros cost it nothing.
+        sent = aligned_blocks(len(rest) * -(-width // BLOCK)).reshape(len(rest), -1)
 
         def fill(at):
             if core is not None:
@@ -106,12 +136,11 @@ class PairSpace:
             return both, fresh.T @ self.targets[at]
 
         both, right = self._pass(add)
-        self.inner = _bordered(self.inner, both[:, :width])
-        self.outer = _bordered(self.outer, both[:, width:])
+        self.inner = bordered(self.inner, both[:, :width])
+        self.outer = bordered(self.outer, both[:, width:])
         self.right = np.vstack([self.right, right])
         self.cross = np.hstack([self.cross, self.named.gather(weighted)])
         self.starts.append(old)
-        self.size = new
 
     def residual(self, named: NDArray, pairs: NDArray, shrinkage: float) -> tuple[NDArray, NDArray]:
         """``targets - W^(1/2) X b - M B c - lam B c``, a column for each target, and its Gram matrix.
@@ -124,9 +153,8 @@ class PairSpace:
 
         def take(at):
             part = self.targets[at] - self.root[at, None] * out[at]
-            if held:
-                part -= self._images[at, :held] @ image_share
-                part -= self._basis[at, :held] @ basis_share
+            part -= self._images[at, :held] @ image_share
+            part -= self._basis[at, :held] @ basis_share
             out[at] = part
             return (np.asarray(part.T @ part, np.float64),)
 
@@ -153,17 +181,11 @@ class PairSpace:
 
         return self._pass(gathered)[0]
 
-    def spread(self, named: NDArray, pairs: NDArray) -> float:
-        """Weighted sum of squares of the fitted values of coefficients ``b`` and coordinates ``c``."""
-        cross = 2.0 * named @ (self.cross @ pairs)
-        own = pairs @ self.outer @ pairs
-        return max(float(named @ self.gram @ named + cross + own), 0.0)
-
     def gains(self, outer: NDArray, right: NDArray, shrinkage: float) -> NDArray:
         """What each block took off every target's penalised loss, (blocks, targets).
 
         ``outer`` and ``right`` are the space's with the named terms taken off
-        (``projected.Eliminated``). Blocks from before the last compression are not among them. A
+        (``projected.Stored``). Blocks from before the last compression are not among them. A
         block Cholesky factorisation of the projected normal equations: its leading blocks factor
         the equations of every earlier space. Directions that ``M`` annihilates are skipped.
         """
@@ -201,19 +223,11 @@ class PairSpace:
         self._pass(turn)
         self.inner, self.outer = keep.T @ self.inner @ keep, keep.T @ self.outer @ keep
         self.right, self.cross = keep.T @ self.right, self.cross @ keep
-        self.starts, self.size, self.kept = [0], new, 1
+        self.starts, self.kept = [0], 1
         return scale
 
-    def whiten(self) -> NDArray:
-        """Basis coordinates of orthonormal pair coefficients that span the space."""
-        own = np.diag(self.inner)
-        spread = np.sqrt(np.where(own > SPACE_FLOOR * own.max(initial=0.0), own, np.inf))
-        values, vectors = np.linalg.eigh(self.inner / spread / spread[:, None])
-        kept = values > SPACE_FLOOR * values.max(initial=0.0)
-        return vectors[:, kept] / spread[:, None] / np.sqrt(values[kept])
 
-
-def _bordered(matrix: NDArray, edge: NDArray) -> NDArray:
+def bordered(matrix: NDArray, edge: NDArray) -> NDArray:
     """A symmetric matrix with the columns ``edge`` added, whose last rows are the new corner."""
     old = len(matrix)
     corner = (edge[old:] + edge[old:].T) / 2.0

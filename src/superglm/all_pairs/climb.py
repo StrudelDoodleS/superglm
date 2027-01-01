@@ -72,11 +72,10 @@ class Climb:
         while True:
             if point.scale * point.freedom <= 1.001 * profile.least:
                 return point, False  # NEON: steps would only follow the loss's rounding
-            move = _step(data, point, self._stiffer)
+            move, idle = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
-            leaving = np.any(_idle(point) & (move[:-1] > 0.0))
-            settled = _change(point, move) <= allowed and not leaving
+            settled = _change(point, move) <= allowed and not np.any(idle & (move[:-1] > 0.0))
             if (settled or taken == most) and not compared:
                 best, compared = best_shrinkage(profile), True
                 if not _same(best, point.shrinkage):
@@ -97,30 +96,26 @@ def _same(one: float, two: float) -> bool:
     return one == two or abs(one - two) <= 1e-9 * two < np.inf
 
 
-def _step(data: Data, point: Point, stiffer: NDArray) -> NDArray:
-    """The move of every log parameter, with ``stiffer`` added to the average information's diagonal."""
-    ratio = point.energy / point.scale
-    on = ratio > 0.0
-    root = np.sqrt(ratio[on])
-    curved = (point.information + np.diag(stiffer))[np.ix_(on, on)]
-    values, vectors = np.linalg.eigh(curved / root / root[:, None])
+def _step(data: Data, point: Point, stiffer: NDArray) -> tuple[NDArray, NDArray]:
+    """The move of every log parameter, with ``stiffer`` added to the average information's diagonal.
+
+    NEON: also which named penalties hold effective coefficients but have next to no effect.
+    """
+    ratio, edf = point.energy / point.scale, point.edf
+    on, root, values, vectors = point.curvature(stiffer)
     turned = vectors.T @ (point.score[on] / root)
     move = np.zeros(len(ratio))
     move[on] = vectors @ (turned / np.maximum(values, _CURVATURE_FLOOR)) / root
-    weight = np.divide(ratio, point.edf, where=point.edf > 0.0, out=np.ones(len(ratio)))
+    weight = np.divide(ratio, edf, where=edf > 0.0, out=np.ones(len(ratio)))
     move = -np.log(np.maximum(1.0 - weight * move, np.exp(-_LONGEST)))
     move = np.maximum(move, -_LONGEST)
-    move[:-1] = _from_infinity(data, point, move[:-1])
-    move[:-1][_idle(point)] = _LONGEST
-    move[:-1][point.energy[:-1] < _ROUNDING * point.scale * point.edf[:-1]] = np.inf
-    move[:-1] = np.log(data.smoothing.clip(point.lambdas * np.exp(move[:-1])) / point.lambdas)
-    return move
-
-
-def _idle(point: Point) -> NDArray:
-    """NEON: which named penalties hold effective coefficients but next to no effect."""
-    weak = point.energy[:-1] < _NO_EFFECT * point.scale * point.edf[:-1]
-    return weak & (point.edf[:-1] > _FAR)
+    own, ratio, edf = move[:-1], ratio[:-1], edf[:-1]
+    idle = (ratio < _NO_EFFECT * edf) & (edf > _FAR)
+    own[:] = _from_infinity(data, point, own)
+    own[idle] = _LONGEST
+    own[ratio < _ROUNDING * edf] = np.inf
+    own[:] = np.log(data.smoothing.clip(point.lambdas * np.exp(own)) / point.lambdas)
+    return move, idle
 
 
 def _from_infinity(data: Data, point: Point, move: NDArray) -> NDArray:

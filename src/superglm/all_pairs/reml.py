@@ -15,13 +15,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from superglm.all_pairs.climb import Climb
-from superglm.all_pairs.direct import DirectPairs, DirectProfile, direct_is_cheaper
+from superglm.all_pairs.direct import direct_is_cheaper, solve_direct
 from superglm.all_pairs.iterative import solve_space
+from superglm.all_pairs.krylov import SmallSpace
 from superglm.all_pairs.named import NamedDesign, Penalty, Smoothing
 from superglm.all_pairs.passes import Threads
-from superglm.all_pairs.profile import Point
-from superglm.all_pairs.projected import ProjectedProfile, Projection
-from superglm.all_pairs.regression import FINER, Data, PairsFit, result, true_fit
+from superglm.all_pairs.projected import Stored
+from superglm.all_pairs.regression import FINER, Data, PairsFit, result
 
 __all__ = ["NamedDesign", "PairsFit", "Penalty", "fit_pairs"]
 
@@ -41,82 +41,11 @@ _ROUNDING = 16.0
 _NEAR_EXACT = 1e-3
 
 
-class _Whole:
-    """The regression with every pair coefficient."""
-
-    def __init__(self, data: Data, direct: DirectPairs):
-        self.data, self.direct = data, direct
-
-    def profile(self, lambdas: NDArray) -> DirectProfile:
-        return DirectProfile(self.direct, self.data.smoothing, lambdas, self.data.freedom)
-
-    def distance(self, one: Point, two: Point) -> float:
-        gram = self.data.smoothing.gram
-        return self.direct.spread(gram, one.named - two.named, one.pairs - two.pairs)
-
-
-class _NamedOnly:
-    """The regression without pairs."""
-
-    def __init__(self, data: Data):
-        self.data = data
-        self.square = float(data.weights @ data.response**2)
-        self._last: ProjectedProfile | None = None
-
-    def profile(self, lambdas: NDArray) -> ProjectedProfile:
-        if self._last is None or not np.array_equal(self._last.fixed.lambdas, lambdas):
-            fixed, right = self.data.smoothing.at(lambdas), self.data.right[:, None]
-            half = fixed.half(right)
-            nothing = np.zeros((0, 0))
-            small = Projection(
-                whiten=nothing,
-                outer=nothing,
-                solved=np.zeros((len(right), 0)),
-                right=np.zeros((0, 1)),
-                plain=fixed.back(half),
-                squares=np.maximum(self.square - np.sum(half**2, axis=0), 0.0),
-            )
-            least = self.data.rows * _EPS * self.square
-            self._last = ProjectedProfile(small, fixed, self.data.freedom, least)
-        return self._last
-
-    def distance(self, one: Point, two: Point) -> float:
-        gap = one.named - two.named
-        return max(float(gap @ self.data.smoothing.gram @ gap), 0.0)
-
-
-def solve_direct(
-    data: Data,
-    kernel,
-    lambdas: NDArray,
-    shrinkage: float,
-    *,
-    tolerance: float,
-    max_rounds: int,
-) -> PairsFit | None:
-    """The exact route; ``None`` when the named terms leave nothing for the pairs."""
-    direct = DirectPairs(kernel.columns, data.named, data.weights, data.response)
-    problem = _Whole(data, direct)
-    profile = problem.profile(lambdas)
-    if not profile.largest > 0.0:
-        return None
-    if max_rounds:
-        point, converged = Climb(problem).top(lambdas, FINER * tolerance)
-    else:
-        point, converged = profile.at(shrinkage), True
-    true = None
-    if np.isfinite(point.shrinkage):
-        rows = direct.row_vector(point.pairs)
-        pairs = kernel.product(rows[:, None])[:, 0]
-        core = np.divide(rows, data.root, where=data.root > 0.0, out=np.zeros(len(rows)))
-        true = true_fit(data, data.smoothing.at(point.lambdas), point.shrinkage, core, pairs)
-        size = float(np.linalg.norm(direct.gather(data.root * true.rest)))
-        true = replace(true, error=data.error_bound(size, point.shrinkage))
-        converged = converged and true.error <= tolerance * data.typical_error(point)
-    return result(
-        data, point, true, route="direct", rounds=min(max_rounds, 1),
-        products=0 if true is None else 1, converged=converged,
-    )  # fmt: skip
+def _alone(data: Data) -> Stored:
+    """The regression without pairs, as ``climb`` steps in it."""
+    square = np.array([data.weights @ data.response**2])
+    space = SmallSpace(data.smoothing.gram, data.right[:, None], square)
+    return Stored(data, space)
 
 
 def fit_pairs(
@@ -193,10 +122,10 @@ def fit_pairs(
         if start is not None:
             lambdas, shrinkage = start[0] / data.weight_unit, start[1] / data.weight_unit
             lambdas = data.smoothing.clip(lambdas) if max_rounds else lambdas
-        alone, held = _NamedOnly(data), max_rounds == 0
+        alone, held = _alone(data), max_rounds == 0
         square = float(data.weights @ (values / data.response_unit) ** 2)
         if _fits_exactly(data, alone, square, held):
-            return _exact_fit(data, lambdas if held else data.smoothing.lowest)
+            return _exact_fit(data, alone, lambdas if held else data.smoothing.lowest)
         if start is None:
             lambdas = Climb(alone).top(lambdas, _ALONE)[0].lambdas
         fit = None
@@ -261,7 +190,7 @@ def _prepare(
     )
 
 
-def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> bool:
+def _fits_exactly(data: Data, alone: Stored, square: float, held: bool) -> bool:
     """NEON: whether the named terms leave nothing but rounding to estimate the noise from.
 
     ``square`` is the sum of squares of the raw response, whose rounding stays in every residual.
@@ -269,13 +198,13 @@ def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> b
     response. Otherwise it also falls to zero when all named columns together do, with rows to
     spare: columns that could fit any response show nothing by it, and REML smooths them as usual.
     """
-    rounding = (_ROUNDING * _EPS) ** 2 * square
-    if data.freedom <= 0 or alone.square <= rounding:
+    rounding, whole = (_ROUNDING * _EPS) ** 2 * square, alone.space.target_squares[0]
+    if data.freedom <= 0 or whole <= rounding:
         return True
-    if held:
+    if held or not data.smoothing.penalties:
         return False
-    fixed = data.smoothing.at(data.smoothing.lowest)
-    if alone.square - data.right @ fixed.solve(data.right) > _NEAR_EXACT * alone.square:
+    fixed = alone.profile(data.smoothing.lowest).fixed
+    if alone.squares[0] > _NEAR_EXACT * whole:
         return False
     rest = data.root * data.response
     for _ in range(3):  # NEON: each takes off what the lowest smoothing left of the last
@@ -284,7 +213,7 @@ def _fits_exactly(data: Data, alone: _NamedOnly, square: float, held: bool) -> b
     return bool(rest @ rest <= rounding and spare > 0.5)
 
 
-def _exact_fit(data: Data, lambdas: NDArray) -> PairsFit:
+def _exact_fit(data: Data, alone: Stored, lambdas: NDArray) -> PairsFit:
     """NEON: the named terms' fit, with a warning that it leaves no noise to estimate."""
     warnings.warn(
         "NEON: the named terms fit the response exactly, so the noise variance cannot be "
@@ -292,19 +221,5 @@ def _exact_fit(data: Data, lambdas: NDArray) -> PairsFit:
         RuntimeWarning,
         stacklevel=3,
     )
-    fixed = data.smoothing.at(lambdas)
-    edf = np.append(fixed.rank_terms - fixed.traces, 0.0)
-    nothing = np.zeros((len(edf),) * 2)
-    point = Point(
-        lambdas=lambdas,
-        shrinkage=np.inf,
-        scale=np.nan,
-        freedom=data.freedom,
-        named=fixed.solve(data.right),
-        pairs=np.zeros(0),
-        edf=edf,
-        energy=np.zeros(len(edf)),
-        coupling=nothing,
-        probe_scores=nothing[:0],
-    )
+    point = replace(alone.profile(lambdas).at(np.inf), scale=np.nan)
     return result(data, point, None, route="named only", rounds=0, products=0, converged=True)

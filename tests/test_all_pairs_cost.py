@@ -123,7 +123,7 @@ class OneFactor:
         penalty = [Penalty(slice(1, levels + 1), np.ones(levels), levels)]
         weights = np.ones(len(codes))
         self.data = reml._prepare(design, penalty, self.response, weights, Threads(1))
-        self.problem = reml._NamedOnly(self.data)
+        self.problem = reml._alone(self.data)
 
 
 @pytest.mark.parametrize("start", [1e-2, 1.0, 1e4, 1e6])

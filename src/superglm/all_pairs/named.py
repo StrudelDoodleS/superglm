@@ -24,7 +24,7 @@ from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.linalg import cho_factor, cho_solve, cholesky, get_blas_funcs, get_lapack_funcs
+from scipy.linalg import cholesky, get_blas_funcs, get_lapack_funcs
 
 _EPS = float(np.finfo(np.float64).eps)
 (dtrsm,) = get_blas_funcs(("trsm",), dtype=np.float64)
@@ -77,9 +77,7 @@ class SmoothingPoint:
     """``S`` and the factor of ``A = X'WX + S`` at one set of smoothing values."""
 
     lambdas: NDArray
-    parts: tuple[
-        tuple[slice, NDArray], ...
-    ]  # each penalty's columns and lambda_j S_j or its diagonal
+    parts: list[tuple[slice, NDArray]]  # each penalty's columns, and lambda_j S_j or its diagonal
     factor: NDArray  # L, lower triangular with A = L L'
     rank_terms: NDArray  # tr(S^+ lambda_j S_j), the rank of an isolated penalty
     log_det: float  # log|A| - log|S|_+, up to a constant
@@ -106,17 +104,9 @@ class SmoothingPoint:
         They need only the blocks of ``M^-1 = L^-T L^-1`` on the diagonal, which are products of
         the columns of ``L^-1``: a third of the work of solving against the identity.
         """
-        if not self.parts:
-            return np.zeros(0)
         inverse, _ = dtrtri(factor, lower=1)
-        out = np.empty(len(self.parts))
-        for j, (at, part) in enumerate(self.parts):
-            block = inverse[at.start :, at]
-            if part.ndim == 1:
-                out[j] = np.einsum("ij,ij->j", block, block) @ part
-            else:
-                out[j] = np.sum((block.T @ block) * part)
-        return out
+        blocks = ((inverse[at.start :, at].T, part) for at, part in self.parts)
+        return np.array([np.sum(block * times(part, block)) for block, part in blocks])
 
     def apply(self, coefficients: NDArray) -> NDArray:
         """``lambda_j S_j b`` for each penalty, one column each, for one vector ``b``."""
@@ -128,9 +118,7 @@ class SmoothingPoint:
 
 def times(part: NDArray, right: NDArray) -> NDArray:
     """A penalty's matrix, or its diagonal, times a vector or a matrix."""
-    if part.ndim == 2:
-        return part @ right
-    return part * right if right.ndim == 1 else part[:, None] * right
+    return part @ right if part.ndim == 2 else (part * right.T).T
 
 
 def lower_factor(matrix: NDArray) -> NDArray:
@@ -151,60 +139,61 @@ class _Group:
     """Penalties whose columns overlap, over the span of columns they cover."""
 
     def __init__(self, members: list[tuple[int, Penalty]]):
-        self.members = [j for j, _ in members]
-        self.span = slice(
-            min(p.where.start for _, p in members), max(p.where.stop for _, p in members)
-        )
-        width, alone = self.span.stop - self.span.start, members[0][1]
-        if len(members) == 1 and alone.matrix.ndim == 1:  # a ridge needs no eigensolve
+        self.members, penalties = [j for j, _ in members], [penalty for _, penalty in members]
+        start = min(penalty.where.start for penalty in penalties)
+        self.span = slice(start, max(penalty.where.stop for penalty in penalties))
+        width, alone = self.span.stop - start, penalties[0]
+        if len(penalties) == 1 and alone.matrix.ndim == 1:  # a ridge needs no eigensolve
             self.rank = alone.rank
-            order = np.argsort(alone.matrix, kind="stable")[: width - self.rank]
-            self.null = np.zeros((width, width - self.rank))
-            self.null[order, np.arange(width - self.rank)] = 1.0
+            self.null = _units(width, np.argsort(alone.matrix, kind="stable")[: width - self.rank])
             return
-        blocks = []
-        for _, penalty in members:
-            block = np.zeros((width, width))
-            at = slice(penalty.where.start - self.span.start, penalty.where.stop - self.span.start)
-            matrix = penalty.matrix
+        blocks = np.zeros((len(penalties), width, width))
+        for block, penalty in zip(blocks, penalties, strict=True):
+            at, matrix = (
+                slice(penalty.where.start - start, penalty.where.stop - start),
+                penalty.matrix,
+            )
             block[at, at] = np.diag(matrix) if matrix.ndim == 1 else matrix
-            blocks.append(block)
-        sizes = [max(float(np.trace(block)), np.finfo(float).tiny) for block in blocks]
-        balanced = sum(block / size for block, size in zip(blocks, sizes, strict=True))
-        values, vectors = np.linalg.eigh(balanced)
+        self._sizes = np.array([np.trace(block) or 1.0 for block in blocks])
+        blocks /= self._sizes[:, None, None]
+        values, vectors = np.linalg.eigh(blocks.sum(axis=0))
         # The balanced sum's null space is that of S at every positive smoothing value.
-        self.rank = (
-            alone.rank
-            if len(members) == 1
-            else int(np.sum(values > width * _EPS * max(values[-1], 0.0)))
-        )
-        self.null, inside = vectors[:, : width - self.rank], vectors[:, width - self.rank :]
-        self._shares = None
-        if len(members) == 2:
+        seen = int(np.sum(values > width * _EPS * max(values[-1], 0.0)))
+        self.rank = alone.rank if len(penalties) == 1 else seen
+        self.null, inside = np.split(vectors, [width - self.rank], axis=1)
+        if len(penalties) == 2:
             # NEON: in the coordinates ``turn`` the balanced sum is the identity, of which the first
             # penalty holds a share in each direction. The ranks say how many shares are exactly 0 and 1.
             turn = inside / np.sqrt(values[width - self.rank :])
-            share = np.clip(np.linalg.eigvalsh(turn.T @ blocks[0] @ turn / sizes[0]), 0.0, 1.0)
-            first, second = (penalty.rank for _, penalty in members)
-            share[: max(self.rank - first, 0)], share[second:] = 0.0, 1.0
-            self._shares = np.column_stack([share, 1.0 - share]) * sizes
-        elif len(members) > 2:
-            self._blocks = [inside.T @ block @ inside for block in blocks]
+            share = np.clip(np.linalg.eigvalsh(turn.T @ blocks[0] @ turn), 0.0, 1.0)
+            share[: max(self.rank - alone.rank, 0)], share[penalties[1].rank :] = 0.0, 1.0
+            self._parts = np.column_stack([share, 1.0 - share])
+        elif len(penalties) > 2:
+            self._parts = inside.T @ blocks @ inside
 
     def derivatives(self, lambdas: NDArray) -> tuple[NDArray, float]:
         """``tr(S^+ lambda_j S_j)`` for the members, and ``log|S|_+`` up to a constant."""
         if len(self.members) == 1:
             return np.array([float(self.rank)]), self.rank * float(np.log(lambdas[0]))
-        if self._shares is not None:
-            parts = self._shares * lambdas
+        weights = lambdas * self._sizes
+        if len(self.members) == 2:
+            parts = self._parts * weights
             whole = parts.sum(axis=1)
             return np.sum(parts / whole[:, None], axis=0), float(np.sum(np.log(whole)))
-        total = sum(value * block for value, block in zip(lambdas, self._blocks, strict=True))
+        parts = self._parts * weights[:, None, None]
+        total = parts.sum(axis=0)
         root = 1.0 / np.sqrt(np.diag(total))
-        factor = cho_factor(total * root * root[:, None], lower=True)
-        inverse = cho_solve(factor, np.eye(self.rank)) * root * root[:, None]
-        terms = [v * np.sum(inverse * b) for v, b in zip(lambdas, self._blocks, strict=True)]
-        return np.array(terms), 2.0 * float(np.sum(np.log(np.diag(factor[0]) / root)))
+        factor = lower_factor(total * root * root[:, None])
+        half = against(factor, np.diag(root))
+        terms = np.sum((half.T @ half) * parts, axis=(1, 2))
+        return terms, 2.0 * float(np.sum(np.log(np.diag(factor) / root)))
+
+
+def _units(size: int, places: NDArray) -> NDArray:
+    """The columns of the identity at ``places``."""
+    out = np.zeros((size, len(places)))
+    out[places, np.arange(len(places))] = 1.0
+    return out
 
 
 class Smoothing:
@@ -228,16 +217,13 @@ class Smoothing:
 
     def _unpenalised(self, rows: int) -> tuple[int, NDArray, NDArray]:
         """The unpenalised columns' rank, a ridge for aliased directions, and a whitened basis."""
-        covered = np.zeros(self.size, bool)
-        parts = []
+        bare, parts = np.ones(self.size, bool), []
         for group in self._groups:
-            covered[group.span] = True
+            bare[group.span] = False
             wide = np.zeros((self.size, group.null.shape[1]))
             wide[group.span] = group.null
             parts.append(wide)
-        bare = np.zeros((self.size, np.count_nonzero(~covered)))
-        bare[np.flatnonzero(~covered), np.arange(bare.shape[1])] = 1.0
-        null = np.column_stack([bare, *parts])
+        null = np.column_stack([_units(self.size, np.flatnonzero(bare)), *parts])
         inner = null.T @ self.gram @ null
         root = np.sqrt(np.maximum(np.diag(inner), 0.0))
         seen = root > 0.0
@@ -280,8 +266,7 @@ class Smoothing:
             return self._last
         self._last = None  # its memory goes before the next is formed
         factor = lower_factor(self.matrix(lambdas))
-        pairs = zip(lambdas, self.penalties, strict=True)
-        parts = tuple((penalty.where, value * penalty.matrix) for value, penalty in pairs)
+        parts = [(p.where, v * p.matrix) for v, p in zip(lambdas, self.penalties, strict=True)]
         terms, log_det = np.empty(len(lambdas)), 2.0 * float(np.sum(np.log(np.diag(factor))))
         for group in self._groups:
             terms[group.members], logs = group.derivatives(lambdas[group.members])

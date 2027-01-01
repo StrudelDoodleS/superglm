@@ -60,6 +60,18 @@ class Point:
         ratio = self.energy / self.scale
         return np.diag(ratio) - self.coupling / self.scale - np.outer(ratio, ratio) / self.freedom
 
+    def curvature(self, more: NDArray | float = 0.0) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+        """The information with ``more`` on its diagonal, for the parameters that have energy.
+
+        Returns which they are, the roots of their energy over the scale, and the eigenvalues and
+        eigenvectors of the information divided by those roots on both sides.
+        """
+        ratio = self.energy / self.scale
+        on = ratio > 0.0
+        root = np.sqrt(ratio[on])
+        scaled = (self.information + np.diag(more + np.zeros(len(on))))[np.ix_(on, on)]
+        return on, root, *np.linalg.eigh(scaled / root / root[:, None])
+
 
 class Profile(Protocol):
     """The criterion as a function of the shrinkage, at fixed smoothing."""
