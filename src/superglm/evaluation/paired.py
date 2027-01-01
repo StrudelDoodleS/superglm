@@ -33,7 +33,6 @@ from superglm.evaluation._bregman import BregmanScore, bregman_score
 from superglm.evaluation._moments import PairedUnits, paired_summary, tail_shape
 from superglm.evaluation.forecast import Forecast, _read_forecast
 from superglm.features.missing import grouped
-from superglm.model.input_validation import shared_rows
 
 if TYPE_CHECKING:
     from superglm.distributional.observation import BoundPair, CensoredRows
@@ -262,6 +261,8 @@ def compare(
     >>> result.overall["mean_diff"] < 0
     True
     """
+    from superglm.model.input_validation import shared_rows
+
     if X is not None and y is not None and np.ndim(y) == 0:
         y = np.full(len(as_eager_frame(X)), y)
     for name, model in (("a", a), ("b", b)):
