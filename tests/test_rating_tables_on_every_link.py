@@ -43,7 +43,7 @@ PAIRS = [
 ]
 HEADINGS = {"log": "Relativity", "logit": "Odds ratio"}
 FAMILIES = {"tweedie": sg.families.tweedie(1.5), "nb": sg.families.nb2(4.0)}
-# The middle and the size of the linear predictor, which an inverse or square-root link keeps above 0.
+# NEON: The middle and the size of the linear predictor, which an inverse or square-root link keeps above 0.
 SCALE = {"identity": (5000.0, 2000.0), "sqrt": (3.0, 0.5), "inverse": (2.0, 0.3)}
 INVERSE = {
     "identity": lambda eta: eta,
@@ -104,7 +104,7 @@ def blanked(X, seed=5):
 
 
 def _row(table, column):
-    """The row of each value: its own, a band's, the blank one or the one for any other level."""
+    """NEON: The row of each value: its own, a band's, the blank one or the one for any other level."""
     keys = list(table.iloc[:, 0])
     places = {key: place for place, key in enumerate(keys)}
     if any(isinstance(key, str) and re.match(r"^\[.*[\])]$", key) for key in keys):
@@ -127,7 +127,7 @@ def _bounds(table):
 
 
 def _main(block, X, offset):
-    """What one block adds to the sum, or multiplies the product by, on each row."""
+    """NEON: What one block adds to the sum, or multiplies the product by, on each row."""
     table = block.table
     heading, name = table.columns[1], block.name
     values, adds = table[heading].to_numpy(float), heading == "Amount"
@@ -161,7 +161,7 @@ def _main(block, X, offset):
 
 
 def _pair(block, X):
-    """The same for an interaction block: a cell, or the value of one step of a number."""
+    """NEON: The same for an interaction block: a cell, or the value of one step of a number."""
     table = block.table
     first, second = block.name.split(":")[:2]
     if block.per is not None:
@@ -183,7 +183,7 @@ def _pair(block, X):
 
 
 def _worked_out(sentence, base, values, adds):
-    """The prediction by the sentence of the rule, each of its steps worked out as it is written."""
+    """NEON: The prediction by the sentence of the rule, each of its steps worked out as it is written."""
     sentence, _, held = sentence.partition(" The model holds it between ")
     sentence = sentence.partition(" The sum must be ")[0].removesuffix(".")
     known = {"base": base, "EXP": np.exp, "NORM": ndtr, "SQRT": np.sqrt, "ATAN": np.arctan}
@@ -242,7 +242,7 @@ SHAPES = {
         export=dict(continuous_kind="ppform"),
         kinds={"continuous_ppform", "categorical", "offset_per_unit", "cells"},
     ),
-    # Every band holds one whole number and every node of the surface is one.
+    # NEON: Every band holds one whole number and every node of the surface is one.
     "banded curves": dict(
         features=lambda: {
             "age": sg.Spline(k=7),
@@ -399,7 +399,7 @@ def test_the_workbook_states_the_rule_and_names_its_numbers(tmp_path, family, li
         "Rating Tables"
     ]
     payload = model.rating_table_payload(X, y, offset=offset, impact_bins=())
-    # A workbook keeps 15 or 16 digits of a number.
+    # NEON: A workbook keeps 15 or 16 digits of a number.
     assert sheet["C2"].value == pytest.approx(payload.base_relativity, rel=1e-14)
     assert sheet["A4"].value == payload.note and said in payload.note
 
@@ -458,7 +458,7 @@ def test_a_named_offset_has_its_own_table(family, link, kind):
         assert block.name == ("Offset" if adds else "Offset Multiplier")
         sheet = payload.discretization_impact.set_index(["feature", "n_bins"])
         change = sheet.loc[block.name, "max_abs_prediction_change"]
-        # Forty bands over amounts from 50 to 450 move no row by more than a band's width.
+        # NEON: Forty bands over amounts from 50 to 450 move no row by more than a band's width.
         assert 0 < change[40] < change[5] < (200.0 if adds else 1.0)
     if kind != "binned":
         assert block.table.shape[1] == 3  # an offset may be called what the numbers are called
@@ -475,7 +475,7 @@ def test_the_impact_sheet_is_what_the_tables_move_the_prediction_by(family, link
     features = {"dens": sg.Spline(k=8), "fuel": sg.Categorical(base="first")}
     model = sg.SuperGLM(family, link, selection_penalty=0.0, features=features).fit_reml(X, y)
     with warnings.catch_warnings():
-        # A count too small widens the limit and warns; the exported one does not.
+        # NEON: A count too small widens the limit and warns; the exported one does not.
         warnings.filterwarnings("error", message=f".*in {n_bins} bands")
         payload = model.rating_table_payload(
             X, y, n_bins=n_bins, impact_bins=(10,), bin_strategy=strategy
