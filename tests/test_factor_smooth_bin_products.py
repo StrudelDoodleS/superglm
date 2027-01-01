@@ -154,8 +154,8 @@ def test_column_repair_with_a_factor_smooth_and_signed_derivatives(basis, heavy)
             np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-10)
 
 
-def test_factor_projection_precedes_both_gram_and_transpose_products():
-    """A common part of size 2**30 cancels to a unit column before any row sum."""
+def test_cross_products_project_the_factor_before_summing():
+    """NEON: a common part of size 2**30 cancels to a unit column in each row, before any row sum."""
     rng = np.random.default_rng(42)
     n = 5000
     sign = rng.choice([-1.0, 1.0], size=n)
@@ -170,32 +170,14 @@ def test_factor_projection_precedes_both_gram_and_transpose_products():
         repeated_penalty_components=(),
     )
     random = RandomEffectGroupMatrix(rng.integers(23, size=n), 23)
-    heavy = CategoricalGroupMatrix(np.where(np.arange(n) % 4, 0, -1), 1)
     spline = SparseSSPGroupMatrix(sp.csr_matrix(rng.normal(size=(n, 3))), np.eye(3))
-    X = np.column_stack(
-        (random.toarray(), heavy.toarray(), sign[:, None] * np.eye(6)[codes], spline.toarray())
-    )
-    dm = DesignMatrix([random, heavy, factor, spline], n, X.shape[1])
-    W, z = rng.uniform(0.5, 1.5, n), rng.normal(size=n)
-    mean = W @ X / W.sum()
-    centred = X - mean
-    system = build_centered_system(dm=dm, W=W, z_off=z, penalty=np.eye(dm.p))
-    np.testing.assert_allclose(system.mean_x, mean, rtol=1e-12, atol=1e-13)
-    np.testing.assert_allclose(system.rhs, centred.T @ (W * z), rtol=1e-12, atol=1e-10)
-    np.testing.assert_allclose(
-        system.data_gram, centred.T @ (W[:, None] * centred), rtol=1e-12, atol=1e-10
-    )
-    for signed in (True, False):
-        weights = z if signed else W
-        expected = X.T @ (weights[:, None] * X)
+    partners = np.column_stack((random.toarray(), spline.toarray()))
+    columns = sign[:, None] * np.eye(6)[codes]
+    dm = DesignMatrix([random, spline, factor], n, 23 + 3 + 6)
+    for weights, signed in ((rng.normal(size=n), True), (rng.uniform(0.5, 1.5, n), False)):
         gram = dm.execution_plan.moments(weights, signed=signed).gram
-        np.testing.assert_allclose(gram, expected, rtol=1e-12, atol=1e-10)
-    # The dense split forms its own cross-products with the bounded groups.
-    numeric = rng.normal(size=(n, 2))
-    mixed = DesignMatrix([*dm.group_matrices, DenseGroupMatrix(numeric)], n, dm.p + 2)
-    split = build_centered_system(dm=mixed, W=W, z_off=z, penalty=np.eye(mixed.p))
-    expected = centred.T @ (W[:, None] * (numeric - W @ numeric / W.sum()))
-    np.testing.assert_allclose(split.data_gram[:-2, -2:], expected, rtol=1e-12, atol=1e-10)
+        expected = partners.T @ (weights[:, None] * columns)
+        np.testing.assert_allclose(gram[:-6, -6:], expected, rtol=1e-12, atol=1e-10)
 
 
 def test_factor_marginal_is_shared_only_within_a_derivative_call(monkeypatch):

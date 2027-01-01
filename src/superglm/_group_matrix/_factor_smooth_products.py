@@ -130,12 +130,6 @@ class FactorRows:
             self.marginal, None, codes, weights, partner, levels
         )
 
-    def gram(self, weights: NDArray) -> NDArray:
-        """Return X' diag(weights) X from the independent level Grams."""
-        group = self.group
-        blocks = self._cross(weights, self.marginal, group.codes, group.n_levels)
-        return group._public_gram(0.5 * (blocks + blocks.transpose(0, 2, 1)))
-
     def cross_dense(self, weights: NDArray, partner: NDArray) -> NDArray:
         """Cross with a narrow matrix already in solver coordinates."""
         group = self.group

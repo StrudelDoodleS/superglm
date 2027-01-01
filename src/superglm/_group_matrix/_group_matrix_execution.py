@@ -18,7 +18,6 @@ from ._block_queue import (
     run_block_tasks,
     split_bytes,
 )
-from ._factor_smooth_products import factor_rows_fit
 from ._group_matrix_algebra import (
     _BlockWeightCache,
     _ChannelBatch,
@@ -357,14 +356,7 @@ class MatrixExecutionPlan:
             and left_group.B_unique.dtype == left_group.R_inv.dtype == np.float64
         ):
             support = cache.solver_support(left_group)
-        if factor_rows_fit(left_group) and not left_group.is_discrete:
-            # Discrete factor smooths project before summing already.
-            rows = cache.factor_rows(left_group)
-            group_gram = rows.gram(W)
-            if want_xtw:
-                group_xtw = rows.rmatvec(W)
-            group_rhs = [rows.rmatvec(rhs) for rhs in rhs_vectors]
-        elif fusion_vector is not None and self._fused_mask[left_index]:
+        if fusion_vector is not None and self._fused_mask[left_index]:
             if self._tensor_mask[left_index]:
                 w_grid, rhs_grid = cache.tensor_w_wz_grid(left_group, W, fusion_vector)
                 group_gram, fused_xtw, fused_rhs = left_group.gram_rmatvec_from_grids(
