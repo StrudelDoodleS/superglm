@@ -506,10 +506,12 @@ def drop1(
     from superglm._weight_units import solved_weights, solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
     from superglm.model.fit_state import vectors_of_the_fit
-    from superglm.model.input_validation import check_offset_index
+    from superglm.model.input_validation import check_offset_index, rows_of
 
     check_offset_index(offset, as_eager_frame(X))
     sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    y, trials = rows_of(model, y, sample_weight)
+    sample_weight = None if sample_weight is None else trials
     if not _fitted_on(model, X, y, sample_weight, offset):
         # The comparison fits read these rows, so the full model is fitted on them too.
         if missing:

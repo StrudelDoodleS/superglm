@@ -292,12 +292,10 @@ def _drop_term_holdout(
     if model._result is None:
         raise RuntimeError("Model must be fitted.")
 
-    from superglm._utils import contract_weights
     from superglm._warn import warn_caller
     from superglm.distributions import validate_response
     from superglm.model import base
-    from superglm.model.input_validation import _finite_vector, validate_prediction_offset
-    from superglm.solvers.dispersion import model_weight_semantics
+    from superglm.model.input_validation import _finite_vector, rows_of, validate_prediction_offset
 
     beta = model.result.beta
     dist = model._distribution
@@ -310,13 +308,7 @@ def _drop_term_holdout(
         check_finite=False,
     )
     validate_response(y_arr, dist)
-    w = contract_weights(
-        sample_weight_val,
-        n_val,
-        family=dist,
-        weight_semantics=model_weight_semantics(model),
-        name="sample_weight_val",
-    )
+    y_arr, w = rows_of(model, y_arr, sample_weight_val, name="sample_weight_val")
     offset_arr = (
         np.zeros(n_val, dtype=np.float64)
         if offset_val is None

@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from sklearn.model_selection import PredefinedSplit
 
 import superglm as sg
 from superglm import _family_rows
@@ -152,7 +153,7 @@ def test_checks_pass_the_binomial_law_and_see_twice_its_variance(extra, fits):
         ([0.15, 0.4], [200.0, 5.0], "frequency", 'weight_semantics="prior"'),
         ([0.15, 0.4], [200.0, 5.0], "case", 'weight_semantics="prior"'),
         ([0.15, 0.37], [200.0, 5.0], "prior", r"np.rint\(y \* trials\) / trials"),
-        ([0.15, 0.4], [200.0, 2.5], "prior", "whole number of trials"),
+        ([0.15, 0.4], [200.0, 2.5], "prior", r"2\.5\)\. Pass the whole number of trials behind"),
     ],
 )
 def test_a_share_without_its_trials_is_refused_with_what_to_type(y, trials, semantics, said):
@@ -164,20 +165,72 @@ def test_a_share_without_its_trials_is_refused_with_what_to_type(y, trials, sema
         model.fit(X, np.array(y), sample_weight=trials)
 
 
-def test_readers_refuse_shares_without_their_trials(fitted):
-    """NEON: A reader given the shares alone would read each row as one trial: ``metrics`` and
-    ``offset_check`` say what to pass, and ``mean_reliability`` draws no band and says why."""
+def _readers(model, other, shifted, X, y, trials):
+    """NEON: Every reader that takes rows, as a call on ``y`` and ``trials``."""
+    given, ones = {"sample_weight": trials}, np.ones(len(X)) if trials is None else trials
+    shift, last = np.full(len(X), 0.1), PredefinedSplit(np.where(np.arange(len(X)) < 100, -1, 0))
+    held = {"X_val": X, "y_val": y, "sample_weight_val": trials}
+    return {
+        "metrics": lambda: model.metrics(X, y, **given).log_likelihood,
+        "residuals": lambda: sg.glm_residual_rows(model, X, y, **given).quantile,
+        "table": lambda: sg.actual_expected_table(model, X, y, **given).actual,
+        "above": lambda: sg.actual_expected_table(model, X, y, above=0.2, **given).actual,
+        "law": lambda: row_law(model, X, y, **given).crps(),
+        "log": lambda: model.compare(other, X, y, which="log", **given).overall["mean_diff"],
+        "crps": lambda: model.compare(other, X, y, which="crps", **given).overall["mean_diff"],
+        "mean": lambda: model.compare(other, X, y, which="squared_error", **given).overall["se"],
+        "threshold": lambda: (
+            sg.crps_by_threshold(model, X, y, thresholds=[0.3, 0.5], **given).brier_a
+        ),
+        "reliability": lambda: sg.mean_reliability(model, X, y, n_redraws=19, **given).actual,
+        "offset": lambda: shifted.offset_check(X, y, offset=shift, **given).slope,
+        "holdout": lambda: model.term_drop_diagnostics(X, y, mode="holdout", **held).iloc[:, 1],
+        "bands": lambda: model.discretization_impact(X, y, **given).metrics["deviance_change"],
+        "screen": lambda: model.screen_interactions(X, y, sample_weight=ones).iloc[:, 2:4],
+        "vuong": lambda: sg.vuong_test(model, other, X, y, **given).statistic,
+        "folds": lambda: sg.cross_validate(
+            _model(), X, y, cv=last, scoring=["deviance", "nll"], error_score="raise", **given
+        ).fold_scores[["deviance", "nll"]],
+    }
+
+
+@pytest.fixture(scope="module")
+def readers_of(fitted):
     X, yes, trials, model = fitted
-    share = yes / trials
-    with pytest.raises(ValueError, match="sample_weight=trials"):
-        model.metrics(X, share)
+    other = sg.SuperGLM(family="binomial", features={}).fit(X, yes / trials, sample_weight=trials)
     shift = np.full(len(X), 0.1)
-    shifted = _model().fit(X, share, sample_weight=trials, offset=shift)
-    with pytest.raises(ValueError, match="sample_weight=trials"):
-        shifted.offset_check(X, share, offset=shift)
-    alone = sg.Forecast.from_model(model, X, share)
-    assert alone.sampler is None and "sample_weight=trials" in alone.sampler_note
-    assert sg.Forecast.from_model(model, X, share, sample_weight=trials).sampler is not None
+    shifted = _model().fit(X, yes / trials, sample_weight=trials, offset=shift)
+    return lambda y, w: _readers(model, other, shifted, X, y, w)
+
+
+@pytest.mark.parametrize(
+    ("y", "w", "said"),
+    [
+        (lambda k, n: k / n, lambda n: None, "every row has one trial"),
+        (lambda k, n: k, lambda n: n, "pass y / trials as y and sample_weight=trials"),
+        (lambda k, n: np.full(len(k), 0.1234), lambda n: n, "no whole number of yeses"),
+    ],
+)
+def test_every_reader_refuses_what_the_fit_refuses(fitted, readers_of, y, w, said):
+    """NEON: Without its trials a share of 0.3 would be scored as one trial, and a count of 8 in 10
+    as 80 yeses. Each reader refuses both in the words of the fit, and a share of no whole count."""
+    _, yes, trials, _ = fitted
+    with pytest.raises(ValueError, match=said):
+        _model().fit(fitted[0], y(yes, trials), sample_weight=w(trials))
+    for name, read in readers_of(y(yes, trials), w(trials)).items():
+        with pytest.raises(ValueError, match=said):
+            read()
+            pytest.fail(f"{name} read the rows")
+
+
+def test_shares_and_trials_held_out_alone_are_checked_before_any_fold():
+    """NEON: A fold's fit reads its training rows only, so a mistake on held-out rows would reach
+    the scores: counts there gave a deviance of -190."""
+    X = pd.DataFrame({"x": np.arange(12.0)})
+    y, trials = np.r_[np.full(8, 0.8), np.full(4, 8.0)], np.full(12, 10.0)
+    model = sg.SuperGLM(family="binomial", features={})
+    with pytest.raises(ValueError, match="pass y / trials as y"):
+        sg.cross_validate(model, X, y, cv=PredefinedSplit([-1] * 8 + [0] * 4), sample_weight=trials)
 
 
 def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
@@ -199,23 +252,53 @@ def test_whole_weights_on_rows_of_0_and_1_are_trials_and_warn_nothing():
         model.fit(X, y, sample_weight=trials + 0.5)
 
 
-def test_shares_typed_with_three_decimals_are_read_at_their_count():
-    """NEON: 0.667 of 3 is 2 yeses. At the typed value the log likelihood is that of 2.001 yeses,
-    the log score warns, and a count of rows above an amount is refused."""
-    X, yes, trials = _table(most=300)
-    typed = np.round(yes / trials, 3)
-    assert np.max(np.abs(typed * trials - yes)) > 0.1
+def test_typed_shares_and_trials_from_arithmetic_give_the_exact_rows_to_the_bit(fitted, readers_of):
+    """NEON: 0.667 of 3 is 2 yeses and ``0.1 * 30`` trials are 3, for the fit and for every reader.
+    Read as typed, 1,000 rows of 0.333 of 3 held 999 yeses, and some readers refused the trials."""
+    X, yes, trials, model = fitted
+    typed, drifted = np.round(yes / trials, 3), (trials * 0.1) * 10.0
+    assert np.max(np.abs(typed * trials - yes)) > 0.01 and np.any(drifted != trials)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        model = _model().fit_reml(X, typed, sample_weight=trials)
-        found = model.metrics(X, typed, sample_weight=trials)
-        score = row_law(model, X, typed, sample_weight=trials)
-        above = sg.actual_expected_table(model, X, typed, sample_weight=trials, above=0.2)
-    want = stats.binom.logpmf(yes, trials, model.predict(X))
-    assert found.log_likelihood == pytest.approx(want.sum(), rel=1e-10)
-    np.testing.assert_allclose(score.log_score(), -want, rtol=1e-10)
-    assert not score.quasi_log.any()
-    assert above.actual.sum() == np.count_nonzero(yes / trials > 0.2)
+        warnings.simplefilter("error", sg.PriorWeightLatticeWarning)
+        again = _model().fit_reml(X, typed, sample_weight=drifted)
+        np.testing.assert_array_equal(again.predict(X), model.predict(X))
+        exact = readers_of(yes / trials, trials)
+        for name, read in readers_of(typed, drifted).items():
+            np.testing.assert_array_equal(read(), exact[name](), err_msg=name)
+
+
+def test_rows_of_typed_shares_are_still_the_rows_of_the_fit(fitted):
+    """NEON: The fit keeps 1 / 3 for 0.333 of 3. Compared as typed, its own rows would look new:
+    ``drop1`` could not take the trials from the fit, an offset left out would pass in silence,
+    and ``random_effects`` would refuse the rows."""
+    X, yes, trials, model = fitted
+    typed = np.round(yes / trials, 3)
+    pd.testing.assert_frame_equal(model.drop1(X, typed), model.drop1(X, yes / trials))
+    shifted = _model().fit(X, typed, sample_weight=trials, offset=np.full(len(X), 0.1))
+    with pytest.warns(UserWarning, match="offset"):
+        shifted.metrics(X, typed, sample_weight=trials)
+    groups = sg.SuperGLM(family="binomial", terms=[sg.re("g")], selection_penalty=0.0)
+    groups.fit_reml(X, typed, sample_weight=trials)
+    own = groups.random_effects("g", X=X, y=typed, sample_weight=trials)
+    pd.testing.assert_frame_equal(own.table, groups.random_effects("g").table)
+
+
+@pytest.mark.parametrize("discrete", [False, True])
+def test_the_smoothing_search_keeps_one_constant_past_the_solvers_clip(discrete):
+    """NEON: A curve that ends in a run of zeros passes the clip at some smoothings and not at
+    others. With another constant on each side the search stopped at 6.8 degrees of freedom, where
+    the rows written out give 5.36."""
+    x, trials = np.linspace(0.0, 1.0, 100), np.full(100, 50.0)
+    chance = 1.0 / (1.0 + np.exp(14.0 * x - 1.0 - 1.6 * np.sin(10.0 * x)))
+    yes = np.random.default_rng(0).binomial(50, chance).astype(float)
+    X = pd.DataFrame({"x": x})
+    terms = [sg.s("x", k=8)]
+    options = {"family": "binomial", "terms": terms, "selection_penalty": 0.0, "discrete": discrete}
+    model = sg.SuperGLM(**options).fit_reml(X, yes / trials, sample_weight=trials)
+    rows = sg.SuperGLM(**options).fit_reml(*_written_out(X, yes, trials))
+    assert model._reml_result.converged
+    assert model.result.effective_df == pytest.approx(rows.result.effective_df, abs=1e-5)
+    np.testing.assert_allclose(model.predict(X), rows.predict(X), rtol=1e-5)
 
 
 def test_a_share_past_the_solvers_clip_keeps_its_binomial_constant():

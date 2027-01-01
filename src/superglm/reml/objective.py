@@ -16,7 +16,13 @@ from numpy.typing import NDArray
 
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._roundoff import gamma
-from superglm.distributions import NegativeBinomial, Poisson, clip_mu, scale_is_known
+from superglm.distributions import (
+    NegativeBinomial,
+    Poisson,
+    _own_share_log_likelihood,
+    clip_mu,
+    scale_is_known,
+)
 from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix
 from superglm.reml.penalty_algebra import (
     build_penalty_matrix,
@@ -408,7 +414,9 @@ def reml_laml_objective(
         # A binomial state read on the likelihood's own rows where the working
         # clip holds one (``solvers.clip_rows``): its deviance is ``-2 log L``
         # at the unclipped predictor, which the clipped mean below is not.
-        nll = 0.5 * result.deviance
+        # NEON: Less the log likelihood of each row's own share, which the sum
+        # below leaves out too: one constant for every state a search compares.
+        nll = 0.5 * result.deviance - float(np.sum(sample_weight * _own_share_log_likelihood(y)))
     else:
         if mu is None:
             from superglm._family_link import working_mean

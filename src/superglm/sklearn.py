@@ -985,11 +985,13 @@ class SuperGLMRegressor(BaseEstimator, RegressorMixin):
         from sklearn.metrics import r2_score
 
         from superglm.model.base import no_mean_warning_quiet, require_priced_rows, unpriced_rows
+        from superglm.model.input_validation import rows_of
 
         # ``predict`` checks the fit first, so an unfitted estimator raises ``NotFittedError``.
         with no_mean_warning_quiet():
             mu = np.asarray(self.predict(X), dtype=np.float64)
         model = self._model
+        y = rows_of(model, y, sample_weight)[0]
         require_priced_rows(model, mu, sample_weight, "the R² score")
         kept = ~unpriced_rows(model, mu)
         if np.all(kept):

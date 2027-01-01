@@ -1214,7 +1214,7 @@ def _refresh_fit_statistics(
         # A model reading its own offset keeps the frame it read, as its fit does.
         model._fit_X_ref = as_eager_frame(X_ref).native if model_reads_offset(model) else X
     if y is not None:
-        model._fit_y_ref = y
+        model._fit_y_ref = y if np.array_equal(y, y_arr) else y_arr
     if sample_weight is not None or explicit_scoring_data:
         model._fit_weights = weights
         if not retained_weights:

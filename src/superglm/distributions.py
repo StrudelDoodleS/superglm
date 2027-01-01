@@ -13,9 +13,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
-from scipy.special import betaln, gammaln, xlog1py, xlogy
+from scipy.special import betaln, gammaln, xlogy
 
-from superglm._count_lattice import recorded_share
 from superglm._roundoff import EPS
 from superglm._utils import declared
 
@@ -137,7 +136,10 @@ def _binomial_log_mass(x: NDArray, n: NDArray, p: NDArray, q: NDArray) -> NDArra
 def _own_share_log_likelihood(y: NDArray) -> NDArray:
     """NEON: ``y log y + (1 - y) log(1 - y)``: the log likelihood per trial of the model that fits
     each share exactly, 0 at a share of 0 or 1."""
-    return xlogy(y, y) + xlog1py(1.0 - y, -y)
+    split = (y > 0.0) & (y < 1.0)
+    share, own = y[split], np.zeros(y.shape)
+    own[split] = share * np.log(share) + (1.0 - share) * np.log1p(-share)
+    return own
 
 
 def _saddle_point_log_mass(
@@ -675,10 +677,15 @@ class Binomial:
     NEON: ``y`` is 0 or 1 for a row of one trial. For a row of several trials it is the share
     of yeses, with the number of trials as ``sample_weight`` under the default
     ``weight_semantics="prior"``: 30 yeses in 200 trials is ``y = 0.15`` at weight 200. The same
-    rows written out one a trial give the same model. A share is read as the nearest whole count
-    of yeses and may lie less than 0.001 from it, so three decimals are enough. Fractional
-    weights fit on rows of 0 and 1, with a :class:`PriorWeightLatticeWarning`. Under
-    ``weight_semantics="frequency"`` a weight says how often a row of 0 or 1 occurred.
+    rows written out one a trial give the same model, given the same knots and the same value for
+    blanks: knots placed by ``"quantile_rows"`` or ``"quantile_tempered"``, the average of
+    ``missing="average"`` and BIC count rows, not trials. Errors measured from the spread between
+    rows (``sandwich_covariance()`` without ``cluster=``, ``offset_check()``, ``curve_check()``,
+    ``compare()``, ``vuong_test()``) take each row as one observation. Rows of 0 and 1 under
+    ``weight_semantics="frequency"``, where a weight says how often a row occurred, count trials.
+    A share is read as the nearest whole count of yeses over its trials and may lie less than
+    0.001 from it, so three decimals are enough. Fractional weights fit on rows of 0 and 1, with
+    a :class:`PriorWeightLatticeWarning`.
     """
 
     mean_domain = UNIT_INTERVAL
@@ -984,15 +991,13 @@ def prior_weight_log_density(
         # w is the trial count and y the success proportion (R's binomial
         # convention). On y in {0, 1} the coefficient is exactly 1, so the prior
         # and frequency forms coincide.
-        # NEON: A typed share (0.333 of 3) is read at its whole count, as R's glm reads it.
-        count = w * recorded_share(y, w, "prior")
         mu_safe = np.clip(mu, 1e-15, 1 - 1e-15)
         wy = w * y
         contribution = wy * np.log(mu_safe) + (w - wy) * np.log1p(-mu_safe)
         shared = (w > 0.0) & (wy != 0.0) & (wy != w)
         if np.any(shared):
             chance = mu_safe[shared]
-            contribution[shared] = _binomial_log_mass(count[shared], w[shared], chance, 1 - chance)
+            contribution[shared] = _binomial_log_mass(wy[shared], w[shared], chance, 1 - chance)
         return np.where(w > 0.0, contribution, 0.0)
     if isinstance(family, Tweedie):
         # Already the prior form: the compound-Poisson density evaluator takes

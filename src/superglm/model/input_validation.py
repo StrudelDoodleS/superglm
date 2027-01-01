@@ -11,13 +11,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from superglm._count_lattice import (
-    SHARE_TOLERANCE,
-    WHOLE_TRIALS_TOLERANCE,
-    _not_a_whole_number,
-    recorded_share,
-    row_trials,
-)
+from superglm._count_lattice import _not_a_whole_number, whole_yeses
 from superglm._frame import EagerFrame, as_eager_frame
 from superglm._utils import contract_weights
 from superglm.distributions import (
@@ -25,10 +19,16 @@ from superglm.distributions import (
     Distribution,
     NegativeBinomial,
     Poisson,
+    resolve_distribution,
     validate_response,
 )
 from superglm.features.missing import check_values, numbers_of, refuse_counts, takes_blanks
-from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, PRIOR_WEIGHTS
+from superglm.solvers.dispersion import (
+    CASE_WEIGHTS,
+    FREQUENCY_WEIGHTS,
+    PRIOR_WEIGHTS,
+    model_weight_semantics,
+)
 
 
 class PriorWeightLatticeWarning(UserWarning):
@@ -146,10 +146,8 @@ def _warn_prior_weighted_binomial(weights: NDArray) -> None:
     NEON: ``w Y ~ Binomial(w, mu)`` needs a whole ``w``. At a fractional one only the masses
     ``(1 - mu)**w`` and ``mu**w`` can occur, and they do not sum to 1.
     """
-    # Carried rows only: a zero-weight binomial row has log density exactly 0.0.
-    trials = row_trials(weights, PRIOR_WEIGHTS)
-    off = (weights > 0.0) & (np.abs(weights - trials) > WHOLE_TRIALS_TOLERANCE)
-    count = int(np.count_nonzero(off))
+    # NEON: A weight of 0 is whole: such a row has log density exactly 0.0.
+    count = int(np.count_nonzero(_not_a_whole_number(weights)))
     if count == 0:
         return
     import warnings
@@ -166,15 +164,40 @@ def _warn_prior_weighted_binomial(weights: NDArray) -> None:
     )
 
 
-def refuse_shares_without_trials(y: NDArray, weights: NDArray, weight_semantics: str) -> None:
-    """NEON: Refuse a binomial share between 0 and 1 that is no whole count out of its trials.
+#: NEON: Relative slack when testing a weight for a whole number of trials: a count that came
+#: through arithmetic, such as ``0.07 * 100``.
+_WHOLE_TRIALS_TOLERANCE = 1e-9
+#: NEON: A share lies less than this from a whole count over its trials when it was typed with
+#: three decimals, rounded or cut off (0.667 or 0.666 of 3). R's ``glm`` allows 0.001 on the count
+#: instead, and warns at 37 yeses in 300 typed as 0.123 (36.9).
+_SHARE_TOLERANCE = 1e-3
 
-    NEON: The trials are the prior weights. Each message says what to pass instead. Rows of
-    weight 0 are not read.
+
+def contract_rows(
+    y: NDArray, sample_weight, *, family, weight_semantics: str, name: str = "sample_weight"
+) -> tuple[NDArray, NDArray]:
+    """NEON: Return a response and its row weights as a fit and every score of ``family`` read them.
+
+    NEON: The weights are ``contract_weights``'s. For a binomial under prior weights they are
+    each row's trials: a count that came through arithmetic comes back whole (``0.07 * 100`` is
+    7), and a share comes back as its whole count over its trials (0.333 of 3 is 1 / 3). A share
+    that is no such count is refused, and the message says what to pass. Rows of 0 and 1 keep
+    their fractional weights. A binomial response at weight 0 is not read.
     """
-    split = (weights > 0.0) & (y > 0.0) & (y < 1.0)
+    weights = contract_weights(
+        sample_weight, len(y), family=family, weight_semantics=weight_semantics, name=name
+    )
+    if not isinstance(family, Binomial):
+        return y, weights
+    given, y = y, np.asarray(y, dtype=np.float64)
+    carried, nearest = weights > 0.0, np.rint(weights)
+    validate_response(y[carried], family)
+    whole = np.abs(weights - nearest) <= _WHOLE_TRIALS_TOLERANCE * nearest
+    if weight_semantics == PRIOR_WEIGHTS and np.any(whole & (weights != nearest)):
+        weights = np.where(whole, nearest, weights)
+    split = carried & (y > 0.0) & (y < 1.0)
     if not np.any(split):
-        return
+        return given, weights
     first = int(np.flatnonzero(split)[0])
     found = f"NEON: y holds shares between 0 and 1 (row {first}: {y[first]:.6g}), "
     if weight_semantics != PRIOR_WEIGHTS:
@@ -183,24 +206,35 @@ def refuse_shares_without_trials(y: NDArray, weights: NDArray, weight_semantics:
             "often a row of 0 or 1 occurred. For shares of yeses use "
             'weight_semantics="prior" with sample_weight=trials.'
         )
-    if np.all(weights[weights > 0.0] == 1.0):
+    if np.all(weights[carried] == 1.0):
         raise ValueError(
             f"{found}but every row has one trial. Pass the number of trials behind each share "
             "as sample_weight=trials. For a share that is not a count out of a number, use "
             "SuperLSS with BetaLSS()."
         )
-    trials = row_trials(weights, weight_semantics)
-    share = recorded_share(y, weights, weight_semantics)
-    broken = np.flatnonzero(split & (np.rint(trials * share) / trials != share))
+    share = whole_yeses(y, weights)
+    broken = np.flatnonzero(split & ~(whole & (np.abs(share - y) < _SHARE_TOLERANCE)))
     if broken.size:
         row = broken[0]
+        remedy = (
+            f" gives {y[row] * weights[row]:.6g} yeses). A share may be off by less than "
+            f"{_SHARE_TOLERANCE:g}; for shares rounded further pass np.rint(y * trials) / trials."
+            if whole[row]
+            else "). Pass the whole number of trials behind each share as sample_weight."
+        )
         raise ValueError(
             f"NEON: {broken.size} of {len(y)} rows have a share that is no whole number of yeses "
             f"out of a whole number of trials (row {row}: y = {y[row]:.6g} at sample_weight "
-            f"{weights[row]:.6g} gives {y[row] * weights[row]:.6g} yeses). Pass y = yeses / trials "
-            f"and sample_weight=trials; a share may be off by less than {SHARE_TOLERANCE:g}. If "
-            "the shares were rounded further, pass np.rint(y * trials) / trials."
+            f"{weights[row]:.6g}{remedy}"
         )
+    return share, weights
+
+
+def rows_of(model, y, sample_weight, *, name: str = "sample_weight") -> tuple[NDArray, NDArray]:
+    """NEON: ``contract_rows`` under the family and weight contract of ``model``, fitted or not."""
+    family = model._distribution or resolve_distribution(model._family_config)
+    semantics = model_weight_semantics(model)
+    return contract_rows(y, sample_weight, family=family, weight_semantics=semantics, name=name)
 
 
 def _check_frequency_counts(weights: NDArray, weight_semantics: str) -> None:
@@ -242,15 +276,12 @@ def _check_counting_lattice(
     *,
     theta_role: str | None = None,
 ) -> None:
-    """Warn about replicated counting responses and prior binomial weights. NEON: Refuse a
-    binomial share without its trials.
+    """Warn about replicated counting responses and prior binomial weights.
 
     Prior Poisson/NB rates may be deliberately adjusted, or carry round-off
     from dividing counts by exposure. They are accepted without an integrality
     warning; fitting and likelihood evaluation use the supplied values.
     """
-    if isinstance(family, Binomial):
-        refuse_shares_without_trials(y, weights, weight_semantics)
     if weight_semantics in (FREQUENCY_WEIGHTS, CASE_WEIGHTS):
         # Replication and case weights leave each row's counting support unchanged.
         if not isinstance(family, Poisson | NegativeBinomial):
@@ -467,8 +498,8 @@ def validate_fit_input(
     # validate_response() performs the universal finite check together with the
     # family-domain check, so avoid scanning the response twice here.
     y_arr = _finite_vector("y", y, n_rows, require_nonempty=True, check_finite=False)
-    weight_arr = contract_weights(
-        sample_weight, n_rows, family=family, weight_semantics=weight_semantics
+    y_arr, weight_arr = contract_rows(
+        y_arr, sample_weight, family=family, weight_semantics=weight_semantics
     )
     offset_arr = validate_prediction_offset(offset, n_rows, frame=frame)
     validate_response(y_arr, family)

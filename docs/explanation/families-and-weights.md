@@ -44,28 +44,41 @@ model.fit(letters, letters["opened"] / letters["sent"], sample_weight=letters["s
 ```
 
 NEON: The same rows written out one a trial, 0 or 1 each, give the same curves, standard errors,
-degrees of freedom and p-values. R's `glm` takes the same two inputs (`weights = trials`). What
-differs from the rows written out:
+degrees of freedom and p-values, as long as both fits have the same knots and the same value for
+blanks. R's `glm` takes the same two inputs (`weights = trials`). What differs from the rows
+written out:
 
 - **NEON: Log likelihood, AIC and BIC.** They count the ways to choose each row's yeses among its
-  trials, a constant that no comparison of models on the same rows sees. BIC counts rows, not
-  trials, as in R.
+  trials, a constant that no comparison of models on the same rows sees.
 - **NEON: Deviance.** It is measured from the model that fits each row's share exactly, so
   `explained_deviance` says how much of the spread between rows the model explains.
 - **NEON: Overdispersion can be seen.** `metrics().pearson_chi2` divided by `n - effective_df` is
   near 1 when the trials of a row are independent with one chance, and above 1 when rows vary more
   than that. Quantile residuals and the checks built on them see it too. On rows of one trial
   neither can.
+- **NEON: What counts rows and not trials.** A row of 200 trials counts once in the average that
+  a blank reads (`missing="average"`), in knots placed by `knot_strategy="quantile_rows"` or
+  `"quantile_tempered"`, in the average a curve is centred on, and in BIC (as in R).
+- **NEON: Errors measured from the spread between rows.** `sandwich_covariance()` without
+  `cluster=`, `offset_check()`, `curve_check()`, `compare()` and `vuong_test()` take each row as
+  one observation, whatever its trials. Written out, each trial is one; a `cluster=` column that
+  names the row each trial came from gives the errors of the shares again.
+
+NEON: To count trials in both, pass each row twice, as `y = 1` with its yeses and `y = 0` with its
+noes as `sample_weight`, and set `weight_semantics="frequency"`. That is the written-out fit.
 
 NEON: Pass the same trials to every method that takes `y`: `metrics`, `drop1`, `cross_validate`,
 `compare`, `actual_expected_table`, `offset_check`. Rules:
 
-- NEON: A share is read as the nearest whole number of yeses and may lie less than 0.001 from it,
-  so 0.333 of 3 is one yes. R's `glm` warns once the count is 0.001 off, and then reads the
-  nearest count too. A share further off is refused; `np.rint(y * trials) / trials` repairs shares
-  rounded to fewer decimals. Above 500 trials every share lies that close to a whole count, so this
-  check says nothing there.
-- NEON: A row of 0 trials is left out of the fit.
+- NEON: A share is read as the nearest whole number of yeses over its trials, by the fit and by
+  every score: 0.333 of 3 is one yes, so 1/3. It may lie less than 0.001 from that count. R's `glm`
+  warns once the count is 0.001 off, and fits the share as typed. A share further off is refused;
+  `np.rint(y * trials) / trials` repairs shares rounded to fewer decimals. Above 500 trials every
+  share lies that close to a whole count, so this check says nothing there.
+- NEON: The trials must be whole numbers. One that came through arithmetic, such as `0.07 * 100`,
+  is read as 7.
+- NEON: Leave a row of 0 trials out before dividing: its share is 0/0, which is no number, and the
+  fit refuses it.
 - NEON: Shares need `weight_semantics="prior"`, the default. Under `"frequency"` and `"case"` a
   weight says how often a row of 0 or 1 occurred.
 - NEON: A share that is not a count out of a number, such as the part of a day spent asleep, needs

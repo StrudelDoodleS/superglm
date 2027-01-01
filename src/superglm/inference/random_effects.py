@@ -297,7 +297,7 @@ def _reporting_rows(
     )
     if weights.shape != (n,):
         raise ValueError("sample_weight must be one-dimensional and match X")
-    from superglm.model.input_validation import check_offset_index
+    from superglm.model.input_validation import check_offset_index, rows_of
 
     check_offset_index(offset, frame)
     offset_values = (
@@ -306,6 +306,7 @@ def _reporting_rows(
     if offset_values.shape != (n,):
         raise ValueError("offset must be one-dimensional and match X")
     if explicit:
+        y_values, weights = rows_of(model, y_values, weights)
         guard = getattr(model, "_fit_geometry_guard", None)
         if not isinstance(guard, FitGeometryGuard) or not guard.matches_training(
             frame,

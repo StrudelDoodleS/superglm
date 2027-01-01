@@ -104,7 +104,7 @@ import scipy.spatial
 from numpy.typing import ArrayLike, NDArray
 from scipy import special
 
-from superglm._count_lattice import recorded_share, row_trials
+from superglm._count_lattice import row_trials
 from superglm._quantile_tails import residual_tails
 from superglm._utils import occurrence_rows, score_bins
 from superglm._weight_units import dispersion_standard_deviation, likelihood_scale, solved_size
@@ -2433,9 +2433,7 @@ def _table(
     exact = _poisson_counts(family, y, w, weight_semantics)
     # Event counts among trials; simulated replicates still use the normal statistic.
     counted = isinstance(family, Binomial) and totals is None
-    counted = counted and _poisson_counts(
-        Poisson(), recorded_share(y, w, weight_semantics), w, weight_semantics
-    )
+    counted = counted and _poisson_counts(Poisson(), y, w, weight_semantics)
     if exact:
         log_levels = _exact_log_levels(actual, expected)
     else:
@@ -2583,6 +2581,8 @@ def actual_expected_table(
         ``by`` does not hold one value per row, ``above`` is neither one finite amount nor one
         per row (or is a string), or ``above`` is combined with ``replicates``.
     """
+    from superglm.model.input_validation import rows_of
+
     level_alpha = _check_alpha(alpha)
     family = getattr(model, "_distribution")
     y_input = np.asarray(y)
@@ -2604,6 +2604,7 @@ def actual_expected_table(
         None if sample_weight is None else weights,
         offset,
     )
+    weights = rows_of(model, metrics._y, weights)[1]
     kept = np.flatnonzero(weights > 0.0)
     w, mu, response = weights[kept], metrics._mu[kept], metrics._y[kept]
     center = None

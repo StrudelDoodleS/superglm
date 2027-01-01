@@ -1652,30 +1652,30 @@ def _crps_by_unit_cells(cdf, y: float, top: int = 400) -> float:
 
 @pytest.mark.parametrize("family", ["poisson", "nb2", "binomial"])
 def test_an_outcome_between_a_count_laws_whole_numbers_has_its_step_where_it_falls(family):
-    """A count SuperGLM scored on outcomes between whole numbers (0.5, 2.25 and 3.75, or a
-    one-trial binomial's 0.3 and 0.9) beside whole ones. Its law's distribution function holds
+    """A count SuperGLM scored on outcomes between whole numbers (0.5, 2.25 and 3.75) beside
+    whole ones. Its law's distribution function holds
     from one whole number to the next, but each outcome's event turns on where the outcome
     falls. The CRPS, summed by hand over unit cells from SciPy's distribution with the
     outcome's cell split at it, is the law's exact CRPS, the default grid's area (up to its
     omitted ends, ``1e-7`` of the CRPS) and ``mcb - dsc + unc``; the note says the outcomes are
     not whole numbers. Mutation checks: holding each threshold's event across its cell gives
-    the Poisson an area of 0.212 against a CRPS of 0.344 at 0.5 (as the review found); the
-    binomial's sum without the split cell misses its CRPS."""
+    the Poisson an area of 0.212 against a CRPS of 0.344 at 0.5 (as the review found).
+
+    NEON: A binomial share of one trial is refused, as the fit refuses it."""
+    if family == "binomial":
+        X, y = pd.DataFrame(index=range(4)), np.array([0.3, 0.9, 0.0, 1.0])
+        with pytest.raises(ValueError, match="sample_weight=trials"):
+            sg.crps_by_threshold(_count_glm(family), X, y)
+        return
     rng = np.random.default_rng(61)
     counts = rng.poisson(1.3, 200).astype(float)
-    if family == "binomial":
-        counts = (counts > 1.0).astype(float)
-        y = np.array([0.3, 0.9, 0.0, 1.0])
-    else:
-        y = np.array([0.5, 2.25, 1.0, 3.75])
+    y = np.array([0.5, 2.25, 1.0, 3.75])
     spec = sg.NegativeBinomial(theta=2.0) if family == "nb2" else family
     model = sg.SuperGLM(family=spec, features={}).fit(pd.DataFrame(index=range(200)), counts)
     X = pd.DataFrame(index=range(len(y)))
     mu = float(model.predict(X)[0])
     if family == "poisson":
         law = stats.poisson(mu)
-    elif family == "binomial":
-        law = stats.binom(1, mu)
     else:
         size = float(model._distribution.theta)
         law = stats.nbinom(size, size / (size + mu))
@@ -1776,12 +1776,12 @@ class _CountedCdf:
 def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeypatch):
     """Three hundred binomial shares of 90,000 to 110,000 trials each (prior weights), at
     chances near 1e-4, 0.3 and 0.97, with outcomes from the law, at 0 and 1 (runs of about
-    30,000 cells whose Brier term is 1), and between whole counts inside and outside the law.
+    30,000 cells whose Brier term is 1), and (NEON) between whole counts inside and outside
+    the law, where each is read at the nearest whole one.
     The CRPS is ``sum_k (F(k) - 1{s <= k})^2`` over every cell of the support, written out
     here with ``math.fsum`` from the incomplete beta's ``F(k)`` below ``s`` and ``1 - F(k)`` from it
     (on a row at chance 1e-4 within 7e-16 of a 40-digit sum, where SciPy's ``bdtr`` is 2e-12
-    away), and
-    the cell holding a count that is not whole split at it; the law's CRPS is that to within
+    away); the law's CRPS is that to within
     ``m u`` of the score, ``m`` the 4,000 cells a window sums at most (Higham 2002, sec.
     4.2). Its distribution function is read about 20 times per standard deviation of each
     row's law, where a scan of every trial reads it 3e7 times. Mutation checks: summing a
@@ -1818,13 +1818,11 @@ def test_a_binomial_crps_reads_a_window_of_each_rows_law_not_every_trial(monkeyp
     monkeypatch.undo()
 
     def every_cell(i: int) -> float:
-        whole, count = int(trials[i]), trials[i] * y[i]
+        whole, count = int(trials[i]), np.rint(trials[i] * y[i])
         k = np.arange(whole, dtype=np.float64)
         below = special.betaincc(k + 1.0, whole - k, p[i])
         cells = np.where(count <= k, special.betainc(k + 1.0, whole - k, p[i]), below) ** 2
-        cell = min(math.floor(count), whole - 1)
-        split = (cell + 1.0 - count) * (1.0 - 2.0 * below[cell]) if count > cell else 0.0
-        return math.fsum([*cells, split]) / trials[i]
+        return math.fsum(cells) / trials[i]
 
     picked = [b, b + 1, b + 2, a, *range(0, n, 37)]
     reference = np.array([every_cell(i) for i in picked])
@@ -1959,15 +1957,18 @@ def test_a_count_laws_log_score_off_its_lattice_is_the_fits_quasi_likelihood_and
     says so once per call with the fit's ``PriorWeightLatticeWarning``, naming the rows and
     the models; whole outcomes, and rates ``k / w`` under prior weights ``w``, warn nothing.
     Mutation checks: without the warning the fractional case is silent; testing ``y`` rather
-    than ``w y`` warns on the rates."""
+    than ``w y`` warns on the rates.
+
+    NEON: A binomial share without its trials is refused instead, as the fit refuses it: with its
+    trials it is a whole count, and the score of one trial is not its law's."""
     model = _count_glm(family)
-    other = {"poisson": "nb2", "nb2": "poisson", "binomial": "binomial"}[family]
-    other = _count_glm(other)
     X = pd.DataFrame(index=range(4))
     if family == "binomial":
-        fractional, whole = np.array([0.3, 0.0, 1.0, 0.9]), np.array([0.0, 1.0, 1.0, 0.0])
-    else:
-        fractional, whole = np.array([0.5, 1.0, 2.25, 0.0]), np.array([0.0, 1.0, 2.0, 3.0])
+        with pytest.raises(ValueError, match="sample_weight=trials"):
+            sg.compare(model, model, X, np.array([0.3, 0.0, 1.0, 0.9]), which="log")
+        return
+    other = _count_glm({"poisson": "nb2", "nb2": "poisson"}[family])
+    fractional, whole = np.array([0.5, 1.0, 2.25, 0.0]), np.array([0.0, 1.0, 2.0, 3.0])
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         result = sg.compare(model, other, X, fractional, which="log")
@@ -1985,8 +1986,6 @@ def test_a_count_laws_log_score_off_its_lattice_is_the_fits_quasi_likelihood_and
         warnings.simplefilter("always")
         sg.compare(model, other, X, whole, which="log")
     assert _lattice_warnings(record) == []
-    if family == "binomial":
-        return
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         sg.compare(model, _count_glm("gaussian"), X, fractional, which="log")
@@ -2063,11 +2062,12 @@ def test_an_outcome_below_a_laws_support_is_refused_in_words_on_every_law_route(
     for name, model in {**glm, **lss}.items():
         if name == "Gaussian":
             continue
-        where = r"outside \[0, 1\]" if name == "Binomial" else "below 0"
         refusal = (
-            rf"^1 of 4 rows have an outcome {where}, where a {name} law gives no probability "
+            rf"^1 of 4 rows have an outcome below 0, where a {name} law gives no probability "
             r"\(rows \[1\]\)"
         )
+        if name == "Binomial":  # NEON: refused in the words of the fit
+            refusal = r"^NEON: Binomial family requires y between 0 and 1, .*\[1\.5\]"
         y = outcomes[name]
         with pytest.raises(ValueError, match=refusal):
             sg.crps_by_threshold(model, X, y)

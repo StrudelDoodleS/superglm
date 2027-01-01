@@ -31,6 +31,7 @@ from superglm.model.base import NoPredictedMeanError, unpriced_rows
 from superglm.model.binding_ops import binding_frame
 from superglm.model.binding_ops import resolve_level_bindings as _resolve_level_bindings
 from superglm.model.fit_method import FIT_METHODS, FitMethod
+from superglm.model.input_validation import rows_of
 from superglm.model.reml_setup import live_reml_lambdas
 from superglm.offset_input import OFFSET
 from superglm.solvers.clip_rows import unheld_weights, weighted_deviance_sum
@@ -233,7 +234,8 @@ class CrossValidationResult:
             if self.fingerprint_version != FINGERPRINT_VERSION:
                 raise ValueError(_FOLD_VERSION)
             try:
-                held = _data_fingerprint(frame, y, weight_arr, offset, self.fingerprint_columns)
+                read = rows_of(next(iter(models.values())), y, weight_arr)
+                held = _data_fingerprint(frame, *read, offset, self.fingerprint_columns)
             except (KeyError, TypeError, ValueError):
                 held = None
             if held != self.data_fingerprint:
@@ -1218,6 +1220,10 @@ def cross_validate(
                 raise ValueError("Tweedie sample_weight must be strictly positive")
         elif np.any(sample_weight < 0.0):
             raise ValueError("sample_weight must be nonnegative")
+
+    if isinstance(folds, _GLMFolds):
+        y, weights = rows_of(model, y, sample_weight)
+        sample_weight = None if sample_weight is None else weights
 
     offset = folds.prepare_offset(offset, frame, sample_weight)
 

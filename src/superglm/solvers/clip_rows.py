@@ -998,7 +998,7 @@ class HeldRows:
         split = (self.y > 0.0) & (self.y < 1.0)
         if np.any(split):
             trials = np.asarray(weights, dtype=np.float64)[self.index][split]
-            yes = np.rint(trials * self.y[split])
+            yes = trials * self.y[split]
             from scipy.special import betaln
 
             # NEON: log of "trials choose yes"; 0 at a weight of 0.

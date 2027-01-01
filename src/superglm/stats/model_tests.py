@@ -793,9 +793,7 @@ def vuong_test(
     for model in (model_a, model_b):
         warn_if_left_out(model, X, y, sample_weight, offset)
 
-    from superglm._utils import contract_weights
-    from superglm.distributions import prior_weights_in_normalizer
-    from superglm.model.input_validation import _finite_vector
+    from superglm.model.input_validation import _finite_vector, rows_of
 
     y_raw = np.asarray(y)
     if y_raw.ndim != 1 or y_raw.size == 0:
@@ -815,17 +813,13 @@ def vuong_test(
             f"comparison: model_a declares {contract_a!r} and model_b {contract_b!r}"
         )
 
+    # NEON: The rows are read for both families: a binomial's shares, a Tweedie's positive weights.
+    evaluated_weights = sample_weight
+    for compared in (model_a, model_b):
+        y_arr, evaluated_weights = rows_of(compared, y_arr, evaluated_weights)
+
     if contract_a == PRIOR_WEIGHTS and contract_b == PRIOR_WEIGHTS:
-        # Either model being Tweedie makes the weights strictly positive.
-        family = getattr(model_a, "_distribution")
-        if not prior_weights_in_normalizer(family):
-            family = getattr(model_b, "_distribution")
-        prior_weights = (
-            None
-            if sample_weight is None
-            else contract_weights(sample_weight, n, family=family, weight_semantics=PRIOR_WEIGHTS)
-        )
-        evaluated_weights = np.ones(n, dtype=np.float64) if prior_weights is None else prior_weights
+        prior_weights = None if sample_weight is None else evaluated_weights
         ll_a = _per_obs_log_likelihood(
             model_a,
             X,

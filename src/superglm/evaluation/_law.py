@@ -46,7 +46,6 @@ from superglm._count_lattice import (
     between_counts,
     negative_binomial_tail,
     recorded_count,
-    recorded_share,
     refuse_broken_counts,
 )
 from superglm._roundoff import UNIT_ROUNDOFF
@@ -515,9 +514,9 @@ def _splice_law(
 
 def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> RowLaw:
     from superglm._frame import as_eager_frame
-    from superglm._utils import contract_weights
     from superglm.distributions import Binomial
     from superglm.evaluation.forecast import _retained_glm_rows
+    from superglm.model.input_validation import rows_of
     from superglm.solvers.dispersion import model_weight_semantics
 
     if getattr(model, "result", None) is None:
@@ -528,7 +527,7 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     response = np.asarray(y, dtype=np.float64)
     if response.shape != (n,):
         raise ValueError(f"y must give one outcome per row ({n})")
-    weights = contract_weights(sample_weight, n, family=family, weight_semantics=semantics)
+    response, weights = rows_of(model, response, sample_weight)
     positions = np.flatnonzero(weights > 0.0)
     rows, kept_offset = _retained_glm_rows(X, offset, n, positions)
     if isinstance(family, Binomial):
@@ -549,14 +548,10 @@ def _glm_law(model: Any, X: Any, y: Any, sample_weight: Any, offset: Any) -> Row
     cdf, log_score, crps, lattice, lower = _glm_family_law(
         family, kept, outcome, precision, dispersion, complement
     )
-    upper = 1.0 if isinstance(family, Binomial) else np.inf
-    _refuse_outside_support(type(family).__name__, outcome, positions, lower, upper)
+    _refuse_outside_support(type(family).__name__, outcome, positions, lower, np.inf)
     # A count law reads the outcome y as the count w y, on its lattice when y is a recorded
     # rate, a whole count k stored as k / w.
-    # NEON: A typed share (0.333 of 3) is read at its whole count by the log score.
-    typed = isinstance(family, Binomial)
-    counted = recorded_share(outcome, precision, "prior") if typed else outcome
-    quasi = (recorded_count(counted, precision) / precision != counted) & lattice
+    quasi = (recorded_count(outcome, precision) / precision != outcome) & lattice
     return RowLaw(
         kind="law",
         source="SuperGLM",
@@ -602,15 +597,11 @@ def glm_rows_above(
     Validates finite outcomes (and integer counts for discrete families), resolves
     ``above`` via :func:`row_amounts`, and evaluates ``P(Y > amount)`` at ``mu``.
     """
-    from superglm.distributions import Binomial
-
     if not np.all(np.isfinite(outcome)):
         raise ValueError(
             "Every row with positive weight requires a finite outcome; give other rows weight zero."
         )
     precision, dispersion = _glm_dispersion(model, weights)
-    if isinstance(model._distribution, Binomial):
-        outcome = recorded_share(outcome, precision, "prior")
     law, _, _, lattice, _ = _glm_family_law(model._distribution, mu, outcome, precision, dispersion)
     if lattice:
         refuse_broken_counts(outcome, precision, positions)
@@ -1009,8 +1000,7 @@ def _binomial_law(
     )  # fmt: skip
 
     def log_score() -> NDArray[np.float64]:
-        count = trials * recorded_share(successes / trials, trials, "prior")
-        return -_binomial_log_mass(count, trials, p, q)
+        return -_binomial_log_mass(successes, trials, p, q)
 
     def crps() -> NDArray[np.float64]:
         return _binomial_crps(p, q, successes, trials) / trials

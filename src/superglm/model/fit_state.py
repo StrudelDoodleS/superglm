@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from superglm._count_lattice import whole_yeses
 from superglm._roundoff import gamma
 from superglm._warn import warn_left_out
 from superglm.diagnostics.separation import left_out_notes
+from superglm.distributions import Binomial
 from superglm.model import fit_method
 from superglm.model.fit_data_guard import _same_numeric_vector
 from superglm.solvers.dispersion import model_weight_semantics
@@ -103,6 +105,10 @@ def _are_its_rows(model, X, y) -> bool:
     """
     fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
     at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
+    trials = model._fit_weights
+    if isinstance(model._distribution, Binomial) and np.shape(y) == np.shape(trials):
+        # NEON: A share typed as 0.333 of 3 is the fit's 1 / 3.
+        y = whole_yeses(np.asarray(y, dtype=np.float64), trials)
     if held is None:  # Released state, update(), or early save without _fit_data_guard.
         return fitted is None or fitted.matches_rows(X, y, **at)
     if not _same_numeric_vector(y, held.y_snapshot):
