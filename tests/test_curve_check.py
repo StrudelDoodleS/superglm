@@ -356,6 +356,41 @@ def test_what_leaves_a_refit_its_second_search(beside, starts, wavy):
     _saves_what_its_refit_saves(fit, wavy)
 
 
+@pytest.mark.parametrize(
+    ("levels", "rule"),
+    [
+        (35, None),
+        (80, None),
+        (80, INCREASING),
+        (0, INCREASING.below(sg.change_point(within=(0.2, 0.8)))),
+    ],
+    ids=["35 levels", "80 levels", "a rule beside 80 levels", "a rule with a change point"],
+)
+def test_a_refit_with_one_search_is_read_where_it_ends(levels, rule):
+    """Match a single-search refit wherever ``fit_reml()`` omits its second smoothing search.
+
+    Covers a compact random effect, a fit-time shape rule set aside during that search, and a
+    fit-time rule with a change point to find.
+    """
+    x = (np.arange(2_000) + 0.5) / 2_000
+    y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
+    X = pd.DataFrame({"x": x, "z": np.random.default_rng(970).uniform(size=2_000)})
+    beside = []
+    if levels:
+        X["g"] = pd.Categorical([f"g{i % levels}" for i in range(2_000)])
+        beside.append(sg.re("g"))
+    if rule is not None:
+        y = y + 0.8 * np.minimum(X["z"].to_numpy(), 0.5)
+        beside.append(sg.s("z", k=10, constraint=rule))
+
+    def fit(k):
+        terms = [sg.s("x", k=k), *beside]
+        model = SuperGLM(family="gaussian", terms=terms).fit_reml(X, y)
+        return model, -model.result.deviance, model.result.effective_df
+
+    _saves_what_its_refit_saves(fit, True)
+
+
 @pytest.mark.parametrize("smoothed", [True, False], ids=["REML in mgcv", "statsmodels"])
 def test_the_figure_is_made_of_two_refits_outside(smoothed):
     """A user asking for k=28 on a Poisson model would get biased savings if they disagreed with mgcv 1.9-5 REML or unpenalised statsmodels GLM refits.

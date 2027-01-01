@@ -40,7 +40,7 @@ import math
 import operator
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import pairwise
 from typing import Any
 
@@ -293,9 +293,9 @@ class _Predictor:
     link: Any
     # Starting smoothing parameter of a single-search refit for a group's named penalty (0.0 at the
     # flexible end), used when the refit does not search for the lowest minimum.
-    start: Callable[[Any, str], float] = lambda group, penalty: 0.0  # noqa: E731
-    # Added coefficients a refit may take and still search for the lowest minimum.
-    spare: float = -math.inf
+    start: Callable[[Any, str], float]
+    # Whether a refit widened by ``added`` searches for the lowest minimum.
+    twice: Callable[[float], bool]
 
 
 @dataclass
@@ -761,7 +761,7 @@ class _Basis:
 
         grid = m * np.logspace(-6, 9, 61)
         part, group, begun = self.curve.part, self.curve.group, weights[i]
-        lowest = (len(u) - group.size) * self.curve.growth <= part.spare
+        lowest = part.twice((len(u) - group.size) * self.curve.growth)
         if self.smoothing is None and not lowest:
             begun = part.start(group, self.names[i])
             if grid[0] < begun < grid[-1]:
@@ -1294,14 +1294,17 @@ def _asked(k: Any) -> int | None:
 
 
 def _glm_book(model: Any, cluster: Any) -> _Book:
+    from superglm._family_link import pair_of
     from superglm.distributions import scale_is_known
     from superglm.model import fit_method
     from superglm.model.cluster_ops import clusters_of
     from superglm.model.fit_state import fitted_lambda2, without_rows
     from superglm.model.reml_execute import _SECOND_SEARCH_MAX_COEFFICIENTS
     from superglm.model.reml_finalize import variance_component_scale
+    from superglm.model.reml_setup import strip_qp_constraints
     from superglm.model.report_ops import shape_repaired_feature_names
     from superglm.reml.penalty_algebra import resolve_component_lambda, resolve_group_lambda
+    from superglm.solvers._structured.selection import resolve_structured_backend
     from superglm.solvers.dispersion import model_weight_semantics
 
     if model._result is None:
@@ -1345,6 +1348,33 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
 
     rule = {"reml": "reml", "ncv": "heldout", None: "fixed"}[fit_method.search_criterion(model)]
     given = fit_method.named_starts(model)
+    # The smoothing search sets fit-time shape rules aside, so copy the groups without them.
+    searched = [replace(group) for group in model._groups]
+    ruled = strip_qp_constraints(searched)
+
+    @cache
+    def twice(added: float) -> bool:
+        # fit_ncv searches from both sides. fit_reml runs a second search up to the coefficient
+        # limit unless a random effect or factor smooth uses compact form, or the model has a
+        # fit-time rule and a change point to find. Other REML fits keep the flexible-end start.
+        # A ``lambda2_init`` mapping leaves either method with one search from its named starts.
+        if given or rule != "reml":
+            return not given
+        width = model._dm.p + round(added)
+        return (
+            width <= _SECOND_SEARCH_MAX_COEFFICIENTS
+            and not (ruled and getattr(model, "_change_points", None) is not None)
+            and not resolve_structured_backend(
+                list(model._dm.group_matrices),
+                searched,
+                direct_solve=getattr(model, "_direct_solve", "auto"),
+                coefficient_width=width,
+                lambda2=smoothing,
+                nesting_cache=getattr(model._dm, "_structured_layout_cache", None),
+                wall_constrained=pair_of(rows.family, rows.link).mean_space_violation is not None,
+            ).use_structured
+        )
+
     part = _Predictor(
         name="",
         index=0,
@@ -1357,15 +1387,8 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
         smoothing=fitted,
         scale=1.0 if known else float(variance_component_scale(model).phi),
         link=rows.link,
-        # fit_ncv searches from both sides, and fit_reml runs a second search up to the
-        # coefficient limit; wider REML fits keep the flexible-end start. A mapping in
-        # ``lambda2_init`` leaves either method with one search from the named starts.
         start=lambda group, penalty: resolve_component_lambda(given, group.name, penalty),
-        spare=-math.inf
-        if given
-        else _SECOND_SEARCH_MAX_COEFFICIENTS - model._dm.p
-        if rule == "reml"
-        else math.inf,
+        twice=twice,
     )
     return _Book(
         rows=rows,
@@ -1406,13 +1429,12 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
     # names, ``initial_lambda`` for the rest); truncated or censored fits without either search from
     # both starts and end in the lowest minimum.
     scaled = rows.expected is not None and getattr(fitted.family, "information_scaled_start", True)
-    start, spare = math.inf if scaled else getattr(fitted.family, "starting_lambda", 0.1), -math.inf
+    start, second = math.inf if scaled else getattr(fitted.family, "starting_lambda", 0.1), False
     supplied = (model._fit_settings or {}).get("lambdas") or {}
     if state.smoothing is not None:
         config = state.smoothing.config
         start = start if config.initial_lambda is None else config.initial_lambda
-        if has_second_start(rows.family, state.layout, rows.plan, supplied, config):
-            spare = math.inf
+        second = has_second_start(rows.family, state.layout, rows.plan, supplied, config)
     clusters = None
     if cluster is not None:
         clusters = retained_clusters(cluster, weights)
@@ -1451,7 +1473,7 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
             scale=1.0,
             link=declared.link,
             start=begun,
-            spare=spare,
+            twice=lambda added: second,
         )
 
     bins = state.requested_n_bins

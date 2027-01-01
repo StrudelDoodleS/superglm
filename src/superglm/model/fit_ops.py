@@ -4389,6 +4389,10 @@ def _fit_reml_in_workspace(
     _refuse_aliased_level_constants(
         model, reml_penalties, lambdas, estimated_names, y, sample_weight, offset
     )
+    # The solver choice treats zero as an unpenalised term. Keep estimated starts positive.
+    # The search applies its own lower limit to whatever start it is given.
+    least = np.finfo(np.float64).tiny
+    lambdas.update({name: max(lambdas[name], least) for name in estimated_names})
 
     # QP monotone with auto lambda → two-stage passthrough heuristic:
     # Stage 1: run unconstrained REML (temporarily strip QP constraints)
