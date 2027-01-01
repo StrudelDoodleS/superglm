@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 
 from superglm._lambda_box import LambdaBox
 from superglm.distributions import scale_is_known
+from superglm.features._spline_penalties import knot_stiffness
 from superglm.group_matrix import DesignMatrix
 from superglm.model.cluster_search import (
     Found,
@@ -144,7 +145,12 @@ class Rows:
         """Flag columns of curves with no real data variation using ``unseen_columns``."""
         spread = mode.spread
         rows = dispersion_likelihood_size(self.weights, weight_semantics=self.weight_semantics)
-        return unseen_columns(spread, self._sizes, np.full(len(spread), spread[0] / rows))
+        unit, specs = np.full(len(spread), spread[0] / rows), self.model._specs
+        # Match the search box floor, using each curve's own knot stiffness.
+        for group in self.groups:
+            own = specs.get(group.feature_name)
+            unit[1:][group.sl] /= knot_stiffness(specs.values() if own is None else [own])
+        return unseen_columns(spread, self._sizes, unit)
 
     def inside(self, clusters: Clusters) -> NDArray[np.bool_]:
         """Flag single-cluster level columns in ``(intercept, slopes)`` via ``inside_columns``."""

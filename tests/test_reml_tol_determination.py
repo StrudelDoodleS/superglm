@@ -210,6 +210,7 @@ class TestEngineSeamSentinels:
         import types
 
         return types.SimpleNamespace(
+            _specs={},
             _dm="DM0",
             _distribution=None,
             _link=None,

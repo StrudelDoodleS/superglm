@@ -212,6 +212,11 @@ out of it, so a heavily smoothed fit is still a straight line.
 A fit on stated or quantile knots can change in 0.40, so refit and compare. See
 the [migration note](../development/migrations/general-pspline-penalty.md).
 
+For derivative-penalty splines (`cr`, `bs`, `cr_cardinal`) on uneven knots
+(`"quantile"` on skewed data), `SuperGLM` lowers its search box floor to stop
+over-smoothing. Any such spline above order two keeps the standard floor for the
+whole fit.
+
 ### `select=True`
 
 `select=True` adds mgcv-style double-penalty shrinkage to the spline term. This

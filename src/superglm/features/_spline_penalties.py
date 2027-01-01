@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from functools import cache
 from math import comb
 from typing import Any
@@ -301,6 +301,30 @@ def mean_knot_interval(breaks: NDArray) -> float:
     """
     distinct = np.unique(breaks)
     return float((distinct[-1] - distinct[0]) / (distinct.size - 1))
+
+
+def knot_stiffness(specs: Iterable[Any]) -> float:
+    """Largest factor by which uneven knots inflate a derivative smoothing penalty, or 1.0.
+
+    An interval of width ``h`` scales an order-``m`` derivative penalty in mean intervals ``hbar``
+    by ``(hbar / h) ** (2 * m - 1)``. The largest factor is rounded to a power of two. Uniform
+    knots and difference penalties are skipped. Any uneven derivative penalty above order two
+    returns 1.0 for the whole fit, because a lower search box floor can lose a penalty direction.
+    """
+    stiffest = 0.0
+    for spec in specs:
+        spline = getattr(spec, "_basis_spline", spec)
+        if getattr(spline, "_knot_strategy_actual", "uniform") == "uniform":
+            continue
+        if spline._penalty_semantics == "difference":
+            continue
+        order = max(spline._m_orders)
+        if order > 2:
+            return 1.0
+        widths = np.diff(np.unique([spline._lo, *spline.fitted_base_knots, spline._hi]))
+        if widths.size:
+            stiffest = max(stiffest, (2 * order - 1) * np.log2(widths.mean() / widths.min()))
+    return 2.0 ** round(stiffest)
 
 
 def _collapsed(knots: NDArray, degree: int) -> bool:

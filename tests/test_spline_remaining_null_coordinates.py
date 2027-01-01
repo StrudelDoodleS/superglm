@@ -20,6 +20,7 @@ from superglm.group_matrix import (
     SplineCategoricalGroupMatrix,
     SupportCompressedSplineCategoricalGroupMatrix,
 )
+from superglm.model import reml_ops
 from superglm.model.reml_setup import collect_reml_groups
 from superglm.reml.convergence import newton_step_stop_bar
 from superglm.reml.penalty_algebra import build_penalty_components
@@ -725,6 +726,12 @@ def test_distributional_centering_keeps_a_selected_smooths_penalty_roots(monkeyp
         np.testing.assert_array_equal(got.omega_ssp, want.omega_ssp)
 
 
+@pytest.fixture
+def standard_floor(monkeypatch):
+    """Hold the search box floor where uniform knots have it, so that a fit meets it."""
+    monkeypatch.setattr(reml_ops, "knot_stiffness", lambda specs: 1.0)
+
+
 def _green_silverman_cardinal_root(knots: np.ndarray) -> np.ndarray:
     """Independent Green & Silverman (1994, ch. 2) natural cubic spline penalty root E (E' E = S)."""
     k = np.asarray(knots, dtype=np.float64)
@@ -745,6 +752,7 @@ def _green_silverman_cardinal_root(knots: np.ndarray) -> np.ndarray:
     return scipy.linalg.solve_triangular(L, Q.T, lower=True)
 
 
+@pytest.mark.usefixtures("standard_floor")
 @pytest.mark.parametrize(
     ("repeats", "discrete", "expected_cls"),
     [
@@ -939,6 +947,7 @@ def _by_level_dense_reml(model, y):
     return criterion
 
 
+@pytest.mark.usefixtures("standard_floor")
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
 @pytest.mark.parametrize("side", ["floor", "ceiling"])
 def test_reml_finds_a_levels_optimum_beside_a_main_effect_its_bound_holds(
@@ -1014,6 +1023,7 @@ def test_reml_finds_a_levels_optimum_beside_a_main_effect_its_bound_holds(
 
 
 @pytest.mark.pins_behaviour
+@pytest.mark.usefixtures("standard_floor")
 @pytest.mark.parametrize("discrete", [False, True], ids=["exact", "binned"])
 def test_reml_started_beside_the_floor_steps_onto_it(discrete):
     """Pin a start inside the stop's window of the floor ending on the floor (#735).
