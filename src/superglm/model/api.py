@@ -8,7 +8,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-import numpy as _numpy  # Initialize NumPy before importing numpy.typing.
+import numpy as _numpy  # noqa: F401  # Initialize NumPy before importing numpy.typing.
 import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 
@@ -2316,9 +2316,11 @@ class SuperGLM:
         responses).
 
         NEON: On a link where a term adds (any but a log, floored log or logit link),
-        read ``log_relativity``: it is the effect, the amount added to the linear
-        predictor. ``relativity`` is ``exp`` of it on every link, which there
-        multiplies nothing unless the response is itself a logarithm.
+        read the column whose name starts with ``log_``: it is the effect, the amount
+        added to the linear predictor. It is ``log_relativity`` for most terms,
+        ``log_relativity_per_unit`` for a slope by factor, and ``log_total_relativity``
+        for a slope along a curve. The column beside it is ``exp`` of it on every link,
+        which there multiplies nothing unless the response is itself a logarithm.
 
         Parameters
         ----------
@@ -2404,7 +2406,10 @@ class SuperGLM:
         NEON: On a link where a term adds (any but a log, floored log or logit link),
         read ``log_relativity``, the amount added to the linear predictor, with
         ``se_log_relativity``. ``relativity``, ``ci_lower`` and ``ci_upper`` are
-        exponentials on every link.
+        exponentials on every link. An interaction has other names for the amount:
+        ``log_relativities_per_unit`` for a slope by factor, ``coef`` for two numbers,
+        ``pair_log_relativity`` for two factors, and ``log_total_relativity`` for a slope
+        along a curve.
 
         Parameters
         ----------
@@ -2958,9 +2963,7 @@ class SuperGLM:
         >>> fig.show()                      # interactive main-effect explorer
         >>> fig.write_html("effects.html") # standalone HTML export
         """
-        # NEON: an amount above 709 has no float64 exponential, and only "response" draws one
-        over = None if scale == "response" else "ignore"
-        with self._parallel_scope(), _numpy.errstate(over=over):
+        with self._parallel_scope():
             return plot_ops.plot(
                 self,
                 terms,

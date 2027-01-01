@@ -224,6 +224,7 @@ def test_a_refit_of_a_clone_saved_without_curves_names_every_held_term(offset_mo
 def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(scale):
     """Held terms read under the model's link: an identity link adds, so each renderer draws
     the held amounts themselves on a linear axis, as it does the caller's offset.
+    NEON: ``scale="response"`` draws their factors, as it does every other term's.
 
     At amounts past 700, ``plot_data``'s factor stays finite, read relative to the middle
     of the held range, as the offset's panel is.
@@ -247,6 +248,11 @@ def test_an_identity_link_clone_draws_its_held_terms_as_the_amounts_they_add(sca
     assert locked.get_yscale() == "linear"
     (points,) = [line for line in locked.lines if len(line.get_xdata()) == 3]
     np.testing.assert_array_equal(points.get_ydata(), by_level)
+    factors = next(ax for ax in clone.plot(scale="response").axes if ax.get_title() == "g (locked)")
+    middle = 0.0 if scale == 1.0 else 0.5 * (by_level.min() + by_level.max())
+    (points,) = [line for line in factors.lines if len(line.get_xdata()) == 3]
+    np.testing.assert_array_equal(points.get_ydata(), np.exp(by_level - middle))
+    assert factors.get_yscale() == "log"
 
     held = {term["name"]: term for term in clone.plot_data()["terms"]}["g"]
     effect = held["effect"]

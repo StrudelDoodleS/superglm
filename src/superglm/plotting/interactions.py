@@ -13,6 +13,7 @@ from superglm._frame import FrameLike, as_eager_frame
 from superglm.features._spline_runtime import on_axis
 from superglm.features.interaction import SplineNumeric, interaction_cells
 from superglm.features.missing import paired
+from superglm.inference._term_types import _safe_exp
 from superglm.plotting.common import (
     _LINE_WIDTH,
     _NEUTRAL_FILL,
@@ -161,12 +162,15 @@ def plot_interaction(
             )
 
     shown = shown_as(model._link, scale)
-    if isinstance(ispec, SplineNumeric):
-        weight = None if sample_weight is None else density_weight
-        raw = {"slope": slope_panel(model, name, n_points, with_ci, alpha, frame, weight, shown)}
-    else:
-        raw = _reconstruct_interaction(model, name, n_points=n_points, alpha=alpha)
-        raw = shown_interaction(raw, shown)
+    weight = None if sample_weight is None else density_weight
+    # NEON: the exponential of an amount above 709 overflows, and no panel of amounts draws it
+    with np.errstate(over=None if shown.multiplies else "ignore"):
+        if isinstance(ispec, SplineNumeric):
+            raw = slope_panel(model, name, n_points, with_ci, alpha, frame, weight, shown)
+            raw = {"slope": raw}
+        else:
+            raw = _reconstruct_interaction(model, name, n_points=n_points, alpha=alpha)
+            raw = shown_interaction(raw, shown)
 
     if engine == "matplotlib":
         return _dispatch_mpl(
@@ -324,17 +328,17 @@ def _factor_smooth_curves(model, name: str, *, n_points: int, alpha: float = 0.0
 
     ispec = model._interaction_specs[name]
     curves = factor_smooth_result(model, name, grid=n_points, confidence_level=1.0 - alpha).curves
-    per_level: dict[Any, dict[str, NDArray]] = {}
+    per_level: dict[Any, dict[str, Any]] = {}
     x = np.empty(0, dtype=np.float64)
     for level, rows in curves.groupby("level", sort=False):
         x = rows[ispec.variable].to_numpy(dtype=np.float64)
         effect, low, high = rows[["effect", "lower", "upper"]].to_numpy(dtype=np.float64).T
         per_level[level] = {
             "log_relativity": effect,
-            "relativity": np.exp(effect),
+            "relativity": _safe_exp(effect),
             "se_log_relativity": rows["posterior_se"].to_numpy(dtype=np.float64),
-            "ci_lower": np.exp(low),
-            "ci_upper": np.exp(high),
+            "ci_lower": _safe_exp(low),
+            "ci_upper": _safe_exp(high),
             "log_ci_lower": low,
             "log_ci_upper": high,
         }
@@ -423,12 +427,12 @@ def _plot_categorical_heatmap_mpl(raw, name, parent_names, figsize, colormap):
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 
     grid = np.zeros((len(levels1), len(levels2)))
-    text_grid = np.full_like(grid, f"{shown.no_effect:.2f}", dtype=object)
+    text_grid = np.full_like(grid, shown.write(shown.no_effect, ".2f"), dtype=object)
     for key, log_rel in log_rels.items():
         i = levels1.index(key[0])
         j = levels2.index(key[1])
         grid[i, j] = log_rel
-        text_grid[i, j] = f"{rels[key]:.2f}"
+        text_grid[i, j] = shown.write(rels[key], ".2f")
 
     if figsize is None:
         figsize = (max(5, len(levels2) * 1.2), max(4, len(levels1) * 0.8))
@@ -578,7 +582,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
                 line=dict(color=colors[0], dash="dash", width=2.2),
                 hovertemplate=(
                     f"{parent_names[1]}: {base}<br>{parent_names[0]}: %{{x:.3f}}"
-                    f"<br>{shown.name}: {shown.no_effect:.4f}<extra></extra>"
+                    f"<br>{shown.name}: {shown.write(shown.no_effect, '.4f')}<extra></extra>"
                 ),
             )
         )
@@ -589,7 +593,7 @@ def _plot_varying_coefficient_plotly(raw, name, parent_names, with_ci, colormap)
         own = level_data.get("own_range", np.ones(len(x), dtype=bool))
         hover = (
             f"{parent_names[1]}: {level}<br>{parent_names[0]}: %{{x:.3f}}"
-            f"<br>{shown.name}: %{{y:.4f}}<extra></extra>"
+            f"<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>"
         )
         fig.add_trace(
             go.Scatter(
@@ -654,12 +658,13 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
     levels2 = raw.get("levels2") or list(dict.fromkeys(p[1] for p in pairs))
 
     z = np.zeros((len(levels1), len(levels2)))
-    text = np.full_like(z, f"{shown.no_effect:.3f}", dtype=object)
+    text = np.full_like(z, shown.write(shown.no_effect, ".3f"), dtype=object)
+    amount = f"{shown.name}: %{{z:{shown.hover}}}"
     for key, log_rel in log_rels.items():
         i = levels1.index(key[0])
         j = levels2.index(key[1])
         z[i, j] = log_rel
-        text[i, j] = f"{rels[key]:.3f}"
+        text[i, j] = shown.write(rels[key], ".3f")
 
     fig = go.Figure(
         go.Heatmap(
@@ -675,8 +680,12 @@ def _plot_categorical_heatmap_plotly(raw, name, parent_names, colormap):
             hovertemplate=(
                 f"{parent_names[0]}: %{{y}}<br>"
                 f"{parent_names[1]}: %{{x}}<br>"
-                + ("Log-relativity: %{z:.4f}<br>" if shown.multiplies else "")
-                + f"{shown.name}: %{{text}}<extra></extra>"
+                + (
+                    "Log-relativity: %{z:.4f}<br>Relativity: %{text}"
+                    if shown.multiplies
+                    else amount
+                )
+                + "<extra></extra>"
             ),
             colorbar=dict(title="Log-Relativity" if shown.multiplies else shown.name),
         )
@@ -711,9 +720,9 @@ def _plot_numeric_categorical_bars_plotly(raw, name, parent_names):
             x=levels,
             y=rels,
             marker=dict(color=colors, line=dict(color="rgba(24, 33, 43, 0.22)", width=1)),
-            text=[f"{r:.3f}" for r in rels],
+            text=[shown.write(r, ".3f") for r in rels],
             textposition="outside",
-            hovertemplate=f"%{{x}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
+            hovertemplate=f"%{{x}}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>",
         )
     )
     fig.add_hline(y=shown.no_effect, line_dash="dash", line_color="grey")
@@ -737,9 +746,9 @@ def _plot_numeric_interaction_bar_plotly(raw, name, parent_names):
             x=[label],
             y=[rel],
             marker=dict(color=_LINE_COLOR, line=dict(color="rgba(24, 33, 43, 0.22)", width=1)),
-            text=[f"{rel:.3f}"],
+            text=[shown.write(rel, ".3f")],
             textposition="outside",
-            hovertemplate=f"{label}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
+            hovertemplate=f"{label}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>",
         )
     )
     fig.add_hline(y=shown.no_effect, line_dash="dash", line_color="grey")
@@ -803,7 +812,7 @@ def _plot_surface_plotly(
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                f"{shown.name}: %{{z:.4f}}<extra></extra>"
+                f"{shown.name}: %{{z:{shown.hover}}}<extra></extra>"
             ),
         )
     )
@@ -889,7 +898,7 @@ def _plot_surface_contour_plotly(raw, name, parent_names, colormap):
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                f"{shown.name}: %{{z:.4f}}<extra></extra>"
+                f"{shown.name}: %{{z:{shown.hover}}}<extra></extra>"
             ),
         )
     )
@@ -951,7 +960,7 @@ def _plot_surface_contour_pair_plotly(raw, name, parent_names, colormap, density
             hovertemplate=(
                 f"{parent_names[0]}: %{{x:.3f}}<br>"
                 f"{parent_names[1]}: %{{y:.3f}}<br>"
-                f"{shown.name}: %{{z:.4f}}<extra></extra>"
+                f"{shown.name}: %{{z:{shown.hover}}}<extra></extra>"
             ),
         ),
         row=1,
@@ -1106,7 +1115,7 @@ def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_poi
                     showlegend=False,
                     line=dict(color="#1E67D8", width=6),
                     hovertemplate=(
-                        f"{parent}: %{{x:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:.4f}}<extra></extra>"
+                        f"{parent}: %{{x:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:{shown.hover}}}<extra></extra>"
                     ),
                 )
             )
@@ -1121,7 +1130,7 @@ def _surface_main_effect_wall_traces(model, parent_names, x1, x2, z_floor, n_poi
                     showlegend=False,
                     line=dict(color="#D61F2C", width=6),
                     hovertemplate=(
-                        f"{parent}: %{{y:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:.4f}}<extra></extra>"
+                        f"{parent}: %{{y:.3f}}<br>Main-effect {shown.name.lower()}: %{{z:{shown.hover}}}<extra></extra>"
                     ),
                 )
             )

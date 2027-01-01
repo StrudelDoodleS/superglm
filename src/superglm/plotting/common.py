@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
@@ -185,11 +185,11 @@ def blank_place(x: NDArray) -> tuple[float, float]:
     return high + 2.0 * step, high + step
 
 
-def blank_name(name: str, level: MissingLevel, value: float | None = None, what: str = "") -> str:
-    """Format the legend label for a term's blank-row level."""
+def blank_name(name: str, level: MissingLevel, value: str | None = None, what: str = "") -> str:
+    """Format the legend label for a term's blank-row level, NEON: with its ``value`` as written."""
     if level.held_by is not None:
         return f"{name}[{LEVEL}]: level in {level.held_by!r}"
-    return LEVEL if value is None else f"{name}[{LEVEL}]: {value:.4g}, {what}"
+    return LEVEL if value is None else f"{name}[{LEVEL}]: {value}, {what}"
 
 
 def link_interval(level: MissingLevel, alpha: float) -> tuple[float | None, float | None]:
@@ -227,12 +227,18 @@ class BlankMark:
 
 
 def mark_blank(
-    name: str, level: MissingLevel, drawn: Sequence[float], value: float, *ends: float | None
+    name: str,
+    level: MissingLevel,
+    drawn: Sequence[float],
+    value: float,
+    *ends: float | None,
+    write: Callable[[float], str] = "{:.4g}".format,
 ) -> BlankMark:
     """Compute a ``BlankMark`` for ``value`` and its optional interval ``ends`` beside ``drawn``.
 
     Extends the y-axis by at most the curve's own span so the curve keeps at least
     half the height, clipping further values to the edge (a flat curve expands freely).
+    NEON: ``write`` turns the value of a clipped mark into the text of its legend.
     """
     held = [value, *(end for end in ends if end is not None and np.isfinite(end))]
     low, high = drawn
@@ -254,7 +260,7 @@ def mark_blank(
         at=at,
         arms=[[max(at - max(below, lower), 0.0)], [max(min(above, upper) - at, 0.0)]],
         shape=_BLANK_SHAPES[1 if value > at else 2 if value < at else 0],
-        name=blank_name(name, level, None if at == value else value, "off the axis"),
+        name=blank_name(name, level, None if at == value else write(value), "off the axis"),
     )
 
 

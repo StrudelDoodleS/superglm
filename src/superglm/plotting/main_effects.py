@@ -45,16 +45,11 @@ from superglm.plotting.common import (
     change_point_marks,
     mark_blank,
     parted_at_jumps,
-    piecewise_display_term,
     value_range,
 )
-from superglm.plotting.group_display import (
-    GroupedTermDisplay,
-    grouped_level_exposure,
-    project_grouped_term_for_display,
-)
+from superglm.plotting.group_display import GroupedTermDisplay, grouped_level_exposure
 from superglm.plotting.offset_panel import LockedPanel, draw_locked_panel
-from superglm.plotting.shown import FACTOR, Shown, shown_term
+from superglm.plotting.shown import FACTOR, Shown, panel_term
 
 if TYPE_CHECKING:
     from superglm.distributional.terms import ParameterTermEffect
@@ -85,13 +80,14 @@ def _mark_change_points(ax, ti: TermInference | ParameterTermEffect, levels=None
         )
 
 
-def _mark_blank(ax, ti: TermInference, interval: str | None, place: float) -> None:
+def _mark_blank(ax, ti: TermInference, interval: str | None, place: float, shown: Shown) -> None:
     """Draw the blank-row marker and interval at ``place`` after the main curve is plotted."""
     level = ti.missing
     if level is None or level.relativity is None:
         return
     ends = (None, None) if interval is None else (level.ci_lower, level.ci_upper)
-    mark = mark_blank(ti.name, level, ax.dataLim.intervaly, level.relativity, *ends)
+    drawn = ax.dataLim.intervaly
+    mark = mark_blank(ti.name, level, drawn, level.relativity, *ends, write=shown.write)
     if np.any(mark.arms):
         ax.errorbar(
             [place],
@@ -197,9 +193,9 @@ def _plot_spline_panel(
     if any(getattr(t, "_own_rows", None) is not None and t.variable == ti.name for t in terms):
         low, high = ax.get_ylim()
         if shown.multiplies:
-            ax.set_ylim(top=min(high, 3.0 * np.max(rel)))
-        elif reach := np.ptp(rel):  # NEON: the line keeps a third of the height
-            ax.set_ylim(max(low, np.min(rel) - reach), min(high, np.max(rel) + reach))
+            ax.set_ylim(top=min(high, 3.0 * np.nanmax(rel)))
+        elif reach := np.nanmax(rel) - np.nanmin(rel):  # NEON: the line keeps a third of the height
+            ax.set_ylim(max(low, np.nanmin(rel) - reach), min(high, np.nanmax(rel) + reach))
 
     if show_knots and ti.spline is not None and ti.spline.interior_knots.size > 0:
         knots = ti.spline.interior_knots
@@ -217,7 +213,7 @@ def _plot_spline_panel(
     if ti.missing is not None:  # Draw blank level past the upper axis limit behind a dotted line.
         place, line = blank_place(x)
         ax.axvline(line, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
-        _mark_blank(ax, ti, interval, place)
+        _mark_blank(ax, ti, interval, place, shown)
     _style_matplotlib_axis(ax, title=ti.name)
 
 
@@ -307,7 +303,7 @@ def _plot_numeric_panel_continuous(
     # Flat relativity line
     ax.plot(x, np.full_like(x, rel), color=_LINE_COLOR, linewidth=_LINE_WIDTH, label=shown.name)
     if ti.missing is not None:  # Whole factor against 0: show in legend rather than per-unit axis.
-        value = ti.missing.relativity
+        value = shown.write(ti.missing.relativity)
         ax.plot([], [], " ", label=blank_name(ti.name, ti.missing, value, "against a value of 0"))
 
     ax.set_ylabel(shown.name)
@@ -376,16 +372,7 @@ def plot_term(
     weight_label = "Weight" if weighted else "Count"
     has_density = show_exposure and frame is not None and sample_weight is not None
 
-    display: GroupedTermDisplay | None = None
-    if ti.kind == "categorical":
-        display = project_grouped_term_for_display(model, ti, grouped_level_display)
-        ti = display.term
-    elif ti.kind == "piecewise":
-        # Bands and density both need a display grid: the knot grid draws a
-        # CI band whose interior linearly interpolates the knot limits, which
-        # the covariance says is wrong between knots.
-        ti = piecewise_display_term(ti)
-    ti = shown_term(ti, shown)
+    ti, display = panel_term(ti, shown, model, grouped_level_display)
 
     if ti.kind in ("spline", "polynomial", "piecewise"):
         needs_strip = has_density and ti.name in frame.columns
@@ -609,7 +596,7 @@ def _plot_ordered_spline_panel(
                 label=label,
             )
 
-    _mark_blank(ax, ti, interval, float(x_pos[-1]))
+    _mark_blank(ax, ti, interval, float(x_pos[-1]), shown)
     if is_special.any() and (~is_special).any():
         divider = 0.5 * (float(x_pos[~is_special].max()) + float(x_pos[is_special].min()))
         ax.axvline(divider, linestyle=":", linewidth=_REF_LW, color=_REF_COLOR, zorder=1)
@@ -803,20 +790,11 @@ def plot_relativities(
         ax_den = density_axes[idx]
         if isinstance(ti, LockedPanel):
             draw_locked_panel(ax, ax_den, ti)
-            added = "Added amount" if shown.multiplies else shown.name
-            label = "Relativity" if ti.multiplies else added
-            ax.set_ylabel(label if idx % ncols == 0 else "")
+            ax.set_ylabel(shown.name if idx % ncols == 0 else "")
             if ax_den is not None:
                 ax_den.set_ylabel(density_label if idx % ncols == 0 else "", fontsize=8)
             continue
-        display: GroupedTermDisplay | None = None
-        display_ti = ti
-        if ti.kind == "categorical":
-            display = project_grouped_term_for_display(model, ti, grouped_level_display)
-            display_ti = display.term
-        elif ti.kind == "piecewise":
-            display_ti = piecewise_display_term(ti)
-        display_ti = shown_term(display_ti, shown)
+        display_ti, display = panel_term(ti, shown, model, grouped_level_display)
 
         if display_ti.kind in ("spline", "polynomial", "piecewise"):
             _plot_spline_panel(ax, display_ti, interval, show_knots, model, shown)

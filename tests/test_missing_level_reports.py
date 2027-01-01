@@ -131,6 +131,27 @@ def test_a_slopes_level_is_not_tested_and_stands_beside_its_average_value():
     assert not any("*" in line for line in lines if f"age[{LEVEL}]  " in line)
 
 
+def test_a_slopes_blank_level_is_noted_as_it_acts_on_the_link():
+    """NEON: Without this the note of an identity link prints the exponential of the amount a blank
+    row adds, 8.916 for 2.188. On a logit link it stays the odds ratio."""
+    rng = np.random.default_rng(3)
+    age = np.where(np.arange(900) % 7, rng.uniform(0.0, 4.0, 900), np.nan)
+    eta = np.where(np.isnan(age), 1.5, 0.4 * age - 0.5)
+    drawn = {
+        "gaussian": (eta + rng.normal(0.0, 0.1, 900), float),
+        "binomial": ((rng.uniform(size=900) < 1.0 / (1.0 + np.exp(-eta))).astype(float), np.exp),
+    }
+    for family, (y, acts) in drawn.items():
+        term = sg.term("age", sg.Numeric(missing="level"))
+        fitted = sg.SuperGLM(family=family, selection_penalty=0.0, terms=[term])
+        fitted.fit(pd.DataFrame({"age": age}), y)
+        level = fitted.term_inference("age").missing
+        own, half = level.log_against_average, 1.959964 * level.se_against_average
+        low, high = acts(own - half), acts(own + half)
+        (note,) = notes(fitted)
+        assert f"{level.average:.6g}: {acts(own):.4g} ({low:.4g} to {high:.4g})" in note
+
+
 FACTORS = [("curve", "level"), ("free level", "level"), ("factor", "level"), ("factor", "average")]
 
 

@@ -1052,10 +1052,10 @@ class TestPlotlyMainEffects:
         fig_no_bases = fitted_model.plot(engine="plotly", scale="response", show_bases=False)
         fig_bases = fitted_model.plot(engine="plotly", scale="response", show_bases=True)
 
-        # Basis traces exist but are invisible on response scale
+        # NEON: Basis traces exist without points on the response scale, so nothing is drawn
         basis = [t for t in fig_bases.data if t.name == "Basis contributions"]
         assert len(basis) >= 1
-        assert all(t.visible is False for t in basis)
+        assert all(len(t.y) == 0 for t in basis)
 
         # Y-axis autorange should be identical with and without bases
         range_no = fig_no_bases.layout.yaxis.range
@@ -1071,13 +1071,12 @@ class TestPlotlyMainEffects:
         assert toggles
         link_btn = next(b for b in toggles[0].buttons if b.label == "Link")
         restyle = link_btn.args[0]
-        # The Link restyle must include visible entries that restore basis traces
-        assert "visible" in restyle
-        vis = restyle["visible"]
+        # NEON: The Link button gives the basis traces their points and leaves visibility alone
+        assert "visible" not in restyle
         basis_indices = [i for i, t in enumerate(fig.data) if t.name == "Basis contributions"]
         assert basis_indices
         for idx in basis_indices:
-            assert vis[idx] is not False, f"Basis trace {idx} not restored by Link toggle"
+            assert fig.data[idx].visible is True and len(restyle["y"][idx]) > 0
 
     def test_scale_link_knots_on_link_curve(self, fitted_model):
         """Link-scale knots are markers on the η curve."""

@@ -240,7 +240,7 @@ NEON: In a Gaussian model where level B is 2.0 above the base, the plot shows B 
 model.plot("x", scale="response")
 ```
 
-NEON: `relativities()` and `term_inference()` keep the same columns on every link. Where a term adds, read `log_relativity`, which is the amount, and not `relativity`, which is `exp` of it.
+NEON: `relativities()` and `term_inference()` keep the same columns on every link. Where a term adds, read `log_relativity`, which is the amount, and not `relativity`, which is `exp` of it. For a slope by factor the amount is called `log_relativity_per_unit` in the table of `relativities()` and `log_relativities_per_unit` in `term_inference()`.
 
 For terms that opt in to blank values, both `matplotlib` and `plotly` (in `SuperGLM` and `SuperLSS`) draw a numeric term's blank level past the upper end of the axis behind a dotted divider, and draw a factor's or ordered term's `(missing)` with its other levels. The vertical axis expands to include the marker and its interval while the curve keeps at least half the height (or expands freely beside a flat curve), clipping wider intervals and placing out-of-range values at the axis edge with their value in the legend. On a `Numeric` slope, `SuperGLM` reports the blank's whole factor in the legend (`against a value of 0`), while `SuperLSS` draws both the line and the blank marker against the column's median; where another term holds the level, the legend names it. Model-comparison plots include `(missing)` on factors and ordered terms and draw numeric curves over non-blank values alone (see [Rate policies with a blank value](rate-blank-values.md)).
 

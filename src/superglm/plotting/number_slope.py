@@ -73,7 +73,7 @@ def slope_panel(
         average, over = average_slope(name, specs, model._groups, model.result.beta)
         average = float(np.exp(average) if shown.multiplies else average)
         label = f"{shown.name} for {step}"
-        caption = f"Dashed line: {average:.4f}, averaged over training rows"
+        caption = f"Dashed line: {shown.write(average, '.4f')}, averaged over training rows"
     if over:
         caption += f"; slope also averages over {', '.join(map(str, over))}"
         for factor, out in ispec._levels_out.items():

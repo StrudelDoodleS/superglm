@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -32,6 +32,7 @@ from superglm.plotting.common import (
     _SIM_ALPHA,
     _SIM_EDGE_ALPHA,
     _SIM_EDGE_LW,
+    BlankMark,
     _apply_plotly_theme,
     _exposure_kde,
     _hex_to_rgba,
@@ -45,15 +46,11 @@ from superglm.plotting.common import (
     link_interval,
     mark_blank,
     parted_at_jumps,
-    piecewise_display_term,
     value_range,
 )
-from superglm.plotting.group_display import (
-    grouped_level_exposure,
-    project_grouped_term_for_display,
-)
+from superglm.plotting.group_display import grouped_level_exposure
 from superglm.plotting.offset_panel import LockedPanel
-from superglm.plotting.shown import FACTOR, Shown, shown_term
+from superglm.plotting.shown import FACTOR, Shown, panel_term
 
 _LINE_COLOR = _PLOTLY_LINE_COLOR
 _PW_FILL = _PLOTLY_PW_FILL
@@ -133,6 +130,7 @@ class _LinkVariant:
     base: Any = None
     text: Any = None
     hovertemplate: str | None = None
+    name: str | None = None
     error_y_array: Any = None
     error_y_arrayminus: Any = None
 
@@ -295,8 +293,6 @@ def plot_main_effects_plotly(
                 shown=shown,
             )
         )
-    if not shown.multiplies:  # NEON: the amounts are bounded, so the axis fits itself to them
-        x_configs = [replace(cfg, resp_y_range=None) for cfg in x_configs]
 
     # NEON: Reference line — no effect on the first view, or 0.0 (link), moved by toggle
     fig.add_hline(
@@ -310,18 +306,10 @@ def plot_main_effects_plotly(
 
     # ── Initial visibility ────────────────────────────────────
     initial_term = 0
-    for i, entry in enumerate(entries):
-        if entry.is_basis and scale == "response":
-            # Basis traces are link-scale diagnostics — fully hide on response scale
-            # so they don't distort autorange or appear visually.
-            fig.data[i].visible = False
-        elif entry.term_idx == initial_term:
-            fig.data[i].visible = entry.default_visibility
-        else:
-            fig.data[i].visible = False
+    for trace, entry in zip(fig.data, entries):
+        trace.visible = entry.default_visibility if entry.term_idx == initial_term else False
 
     # ── Build scale toggle restyle / relayout ─────────────────
-    n_traces = len(fig.data)
     response_ys: list[Any] = []
     link_ys: list[Any] = []
     response_hovers: list[Any] = []
@@ -341,10 +329,11 @@ def plot_main_effects_plotly(
         r_y = _ensure_list(trace.y)
 
         if entries[i].is_basis:
-            # Basis traces are link-scale diagnostics — null out response y-data
-            # so they don't contribute to autorange on response scale.
-            response_ys.append([None] * len(r_y))
-            link_ys.append(r_y)  # real basis data shown on link scale
+            # NEON: Bases are amounts of the link scale. Without points Plotly draws nothing, in the
+            # panel or the legend, so the buttons leave each trace's visibility to the dropdown.
+            response_ys.append([])
+            link_ys.append(r_y)
+            trace.y = []
         else:
             response_ys.append(r_y)
             link_ys.append(_ensure_list(lv.y) if lv.y is not None else r_y)
@@ -377,30 +366,15 @@ def plot_main_effects_plotly(
         if r_ea is not None or l_ea is not None:
             has_errors = True
 
-    # Build visible lists for the scale toggle.  Non-basis traces use their
-    # current visibility (the dropdown controls that independently).  Basis
-    # traces are hidden on response scale and restored on link scale.
-    any_basis = any(e.is_basis for e in entries)
-    if any_basis:
-        response_vis: list[bool | str | None] = []
-        link_vis: list[bool | str | None] = []
-        for entry in entries:
-            if entry.is_basis:
-                response_vis.append(False)
-                link_vis.append(entry.default_visibility)
-            else:
-                # None means "leave this trace's visibility unchanged" in
-                # Plotly restyle — the dropdown controls non-basis visibility.
-                response_vis.append(None)
-                link_vis.append(None)
-
     response_restyle: dict[str, Any] = {
         "y": response_ys,
         "hovertemplate": response_hovers,
+        "name": [trace.name for trace in fig.data],
     }
     link_restyle: dict[str, Any] = {
         "y": link_ys,
         "hovertemplate": link_hovers,
+        "name": [lv.name or trace.name for lv, trace in zip(link_variants, fig.data)],
     }
     if any(base is not None for base in response_bases + link_bases):
         response_restyle["base"] = response_bases
@@ -408,9 +382,6 @@ def plot_main_effects_plotly(
     if any(text is not None for text in response_texts + link_texts):
         response_restyle["text"] = response_texts
         link_restyle["text"] = link_texts
-    if any_basis:
-        response_restyle["visible"] = response_vis
-        link_restyle["visible"] = link_vis
     if has_errors:
         response_restyle["error_y.array"] = resp_err_arr
         response_restyle["error_y.arrayminus"] = resp_err_minus
@@ -534,23 +505,10 @@ def plot_main_effects_plotly(
         buttons = []
         for term_idx, ti in enumerate(terms):
             visibility = [
-                (
-                    False
-                    if entry.is_basis
-                    else (entry.default_visibility if entry.term_idx == term_idx else False)
-                )
+                entry.default_visibility if entry.term_idx == term_idx else False
                 for entry in entries
             ]
-            restyle = {
-                "visible": visibility,
-                "y": response_ys,
-                "hovertemplate": response_hovers,
-            }
-            if "base" in response_restyle:
-                restyle["base"] = response_bases
-            if has_errors:
-                restyle["error_y.array"] = resp_err_arr
-                restyle["error_y.arrayminus"] = resp_err_minus
+            restyle = {**response_restyle, "visible": visibility}
             relayout = _layout_update(
                 x_configs[term_idx],
                 needs_lower_panel=needs_lower_panel,
@@ -625,25 +583,9 @@ def plot_main_effects_plotly(
     fig.update_layout(updatemenus=updatemenus, annotations=annotations)
 
     # ── Apply initial scale if link ───────────────────────────
-    if scale == "link":
-        for i in range(n_traces):
-            lv = link_variants[i]
-            if lv.y is not None:
-                fig.data[i].y = _ensure_list(lv.y)
-            if lv.base is not None:
-                fig.data[i].base = _ensure_list(lv.base)
-            if lv.text is not None:
-                fig.data[i].text = _ensure_list(lv.text)
-            if lv.hovertemplate is not None:
-                fig.data[i].hovertemplate = lv.hovertemplate
-            if lv.error_y_array is not None:
-                fig.data[i].error_y.array = _ensure_list(lv.error_y_array)
-                fig.data[i].error_y.arrayminus = _ensure_list(lv.error_y_arrayminus)
-        if fig.layout.shapes:
-            fig.layout.shapes[0].y0 = 0.0
-            fig.layout.shapes[0].y1 = 0.0
-        fig.update_yaxes(title_text="η (link scale)", row=1, col=1)
-        fig.update_yaxes(type="linear", autorange=True, range=None, row=1, col=1)
+    if scale == "link":  # NEON: open as the Link button leaves it
+        fig.plotly_update(link_restyle, link_relayout)
+        fig.layout.yaxis.range = None
 
     return fig
 
@@ -685,15 +627,10 @@ def _add_term_traces(
             needs_lower_panel=needs_lower_panel,
             density_visible=density_visible,
             style_cfg=style_cfg,
+            shown=shown,
         )
 
-    if ti.kind == "piecewise":
-        # Same display policy as the matplotlib route: the CI band between
-        # knots is the exact quadratic form of the adjacent hats, not a
-        # linear interpolation of the knot limits, and the density strip
-        # needs a dense grid rather than the knot vector.
-        ti = piecewise_display_term(ti)
-    ti = shown_term(ti, shown)
+    ti, display = panel_term(ti, shown, model, grouped_level_display)
 
     if ti.kind in ("spline", "polynomial", "piecewise"):
         _add_continuous_term_traces(
@@ -731,19 +668,10 @@ def _add_term_traces(
                 density_visible=density_visible,
                 style_cfg=style_cfg,
             )
-        resp_y_range = _first_view_range(np.asarray(ti.relativity), shown)
-        if ti.missing is not None:
-            resp_y_range = _add_blank_trace(
-                fig,
-                ti,
-                term_idx,
-                entries,
-                link_variants,
-                resp_y_range,
-                style_cfg=style_cfg,
-                shown=shown,
-            )
-        _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
+        place = None if ti.missing is None else blank_place(np.asarray(ti.x))[0]
+        resp_y_range = _add_marks(
+            fig, ti, term_idx, entries, link_variants, place, style_cfg=style_cfg, shown=shown
+        )
         return _XAxisConfig(
             top_x_title=ti.name,
             top_x_type="linear",
@@ -770,26 +698,21 @@ def _add_term_traces(
                 style_cfg=style_cfg,
             )
         if ti.missing is not None:  # Whole factor against 0: show in legend, not per-unit axis.
-            value = ti.missing.relativity
-            name = blank_name(ti.name, ti.missing, value, "against a value of 0")
-            _add_legend_entry(fig, name, term_idx, entries, link_variants)
+            names = [
+                blank_name(ti.name, ti.missing, shown.write(value), "against a value of 0")
+                for value in (ti.missing.relativity, ti.missing.log_relativity)
+            ]
+            _add_legend_entry(fig, term_idx, entries, link_variants, *names)
         return _XAxisConfig(
             top_x_title="Effect",
             top_x_type="category",
             bottom_x_title=ti.name,
             bottom_y_title=density_y_title,
             bottom_x_type="linear",
-            resp_y_range=_first_view_range(np.asarray(ti.relativity), shown, flat=0.1),
+            resp_y_range=_first_view_range(
+                _drawn_heights(fig, ti, term_idx, entries, shown), shown, flat=0.1
+            ),
         )
-
-    display = project_grouped_term_for_display(model, ti, grouped_level_display)
-    ti = shown_term(display.term, shown)
-
-    # Compute y-axis range from relativity values (markers/curve, not CIs)
-    resp_vals = np.asarray(ti.relativity)
-    if ti.smooth_curve is not None:
-        resp_vals = np.concatenate([resp_vals, np.asarray(ti.smooth_curve.relativity)])
-    resp_y_range = _first_view_range(resp_vals, shown)
 
     # categorical — density bars added BEFORE term traces for z-order (behind)
     _add_categorical_density_trace(
@@ -815,10 +738,16 @@ def _add_term_traces(
         categorical_display=categorical_display,
         shown=shown,
     )
-    if ti.missing is not None and ti.missing.held_by is not None:
+    places = place = None
+    if ti.smooth_curve is not None and ti.smooth_curve.level_x is not None:
+        level_x = np.asarray(ti.smooth_curve.level_x, dtype=np.float64)
+        places = _level_positions_with_specials(level_x, ti.level_is_special, len(ti.levels))
+        if ti.missing is not None and not shown.multiplies:
+            place = places[-1]  # NEON: an amount's blank level is marked beside the curve's range
+    if ti.missing is not None and ti.missing.held_by is not None and place is None:
         # Categorical blanks plot with the other levels; add a legend entry naming the holder.
         name = blank_name(ti.name, ti.missing)
-        _add_legend_entry(fig, name, term_idx, entries, link_variants)
+        _add_legend_entry(fig, term_idx, entries, link_variants, name)
     # show_knots for OrderedCategorical spline terms
     if show_knots and ti.spline is not None:
         _add_spline_diagnostic_traces(
@@ -832,13 +761,11 @@ def _add_term_traces(
             show_bases=False,  # basis contributions not shown for categoricals
             shown=shown,
         )
-    _add_change_point_traces(fig, ti, term_idx, entries, link_variants, resp_y_range)
-    if ti.smooth_curve is not None and ti.smooth_curve.level_x is not None:
-        tickvals = _level_positions_with_specials(
-            np.asarray(ti.smooth_curve.level_x, dtype=np.float64),
-            ti.level_is_special,
-            len(ti.levels),
-        ).tolist()
+    resp_y_range = _add_marks(
+        fig, ti, term_idx, entries, link_variants, place, style_cfg=style_cfg, shown=shown
+    )
+    if places is not None:
+        tickvals = places.tolist()
         ticktext = [str(level) for level in ti.levels]
         return _XAxisConfig(
             top_x_title=ti.name,
@@ -869,20 +796,64 @@ def _add_term_traces(
 def _first_view_range(values: NDArray, shown: Shown, flat: float = 0.0) -> list[float]:
     """NEON: The first view's y-axis: ``values`` with a 15% margin (``flat`` where they are all
     one), which for a factor stops at 0."""
-    low, high = float(values.min()), float(values.max())
+    low, high = value_range(values)
     pad = (high - low) * 0.15 or flat
     return [max(0, low - pad) if shown.multiplies else low - pad, high + pad]
 
 
+def _drawn_heights(
+    fig, ti: TermInference, term_idx: int, entries: list[_TraceEntry], shown: Shown
+) -> NDArray:
+    """NEON: Return the heights the first view's axis must hold: of factors, the term's values
+    without their intervals; of amounts, everything its traces draw so far, bands and error bars
+    included, and the line of no effect."""
+    if shown.multiplies:
+        curve = [] if ti.smooth_curve is None else [ti.smooth_curve.relativity]
+        return np.concatenate([np.asarray(ti.relativity), *curve])
+    heights = [np.array([shown.no_effect])]
+    for trace, entry in zip(fig.data, entries):
+        if entry.term_idx == term_idx and trace.yaxis == "y":
+            y, bars = np.asarray(trace.y, dtype=np.float64), trace.error_y
+            heights.append(y)
+            if bars.array is not None:
+                heights += [y + np.asarray(bars.array), y - np.asarray(bars.arrayminus)]
+    return np.concatenate(heights)
+
+
+def _add_marks(
+    fig,
+    ti: TermInference,
+    term_idx: int,
+    entries: list[_TraceEntry],
+    link_variants: list[_LinkVariant],
+    place: float | None,
+    *,
+    style_cfg: dict[str, Any],
+    shown: Shown,
+) -> list[float]:
+    """NEON: Add a term's blank level at ``place`` (``None`` draws none) and its change points, and
+    return the first view's y-range, by which both are placed."""
+    heights = _drawn_heights(fig, ti, term_idx, entries, shown)
+    y_range = _first_view_range(heights, shown)
+    if place is not None:
+        mark = _add_blank_trace(
+            fig, ti, term_idx, entries, link_variants, heights, place, style_cfg, shown
+        )
+        low, high = min(y_range[0], mark.axis[0]), max(y_range[1], mark.axis[1])
+        y_range = [max(0.0, low) if shown.multiplies else low, high]
+    _add_change_point_traces(fig, ti, term_idx, entries, link_variants, y_range)
+    return y_range
+
+
 def _add_legend_entry(
-    fig, name: str, term_idx: int, entries: list[_TraceEntry], link_variants: list[_LinkVariant]
+    fig, term_idx: int, entries, link_variants, name: str, link_name: str | None = None
 ) -> None:
     """Add a text-only legend entry for ``term_idx`` without plotting a marker."""
     import plotly.graph_objects as go
 
     fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=name), row=1, col=1)
     entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
-    link_variants.append(_LinkVariant())
+    link_variants.append(_LinkVariant(name=link_name))
 
 
 def _add_blank_trace(
@@ -891,14 +862,15 @@ def _add_blank_trace(
     term_idx: int,
     entries: list[_TraceEntry],
     link_variants: list[_LinkVariant],
-    y_range: list[float],
-    *,
+    heights: NDArray,
+    place: float,
     style_cfg: dict[str, Any],
     shown: Shown,
-) -> list[float]:
-    """Add a numeric term's blank-row trace on both scales and return the extended response y-range.
+) -> BlankMark:
+    """Add a term's blank-row trace at ``place`` on both scales and return the first view's mark.
 
-    Hover text reports the confidence interval; the y-range expands via ``mark_blank``.
+    Hover text reports the confidence interval. NEON: ``heights`` is what the first view's axis
+    holds without the blank level, which ``mark_blank`` extends.
     """
     import plotly.graph_objects as go
 
@@ -907,22 +879,23 @@ def _add_blank_trace(
     drawn = [v.y for v, e in zip(link_variants, entries) if e.term_idx == term_idx and v.y]
 
     def on(label: str, curve: Any, value: float, *ends: float | None):
-        mark = mark_blank(ti.name, level, value_range(curve), value, *ends)
-        text = f"{ti.name}: {LEVEL}<br>{label}: {value:.4f}"
+        mark = mark_blank(ti.name, level, value_range(curve), value, *ends, write=shown.write)
+        text = f"{ti.name}: {LEVEL}<br>{label}: {shown.write(value, '.4f', 4)}"
         if ends[0] is not None and not np.isnan(ends[0]):
-            text += f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [{ends[0]:.4f}, {ends[1]:.4f}]"
+            low, high = (shown.write(end, ".4f", 4) for end in ends)
+            text += f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [{low}, {high}]"
         text += "<extra></extra>"
         below, above = mark.arms
         whiskers = {"error_y_array": above, "error_y_arrayminus": below}
-        return mark, _LinkVariant([mark.at], hovertemplate=text, **whiskers)
+        return mark, _LinkVariant([mark.at], hovertemplate=text, name=mark.name, **whiskers)
 
     ends = level.ci_lower, level.ci_upper
-    mark, response = on(shown.name, ti.relativity, level.relativity, *ends)
+    mark, response = on(shown.name, heights, level.relativity, *ends)
     ends = link_interval(level, ti.alpha)
     _, variant = on("η", np.concatenate(drawn).astype(float), level.log_relativity, *ends)
     fig.add_trace(
         go.Scatter(
-            x=[blank_place(np.asarray(ti.x))[0]],
+            x=[place],
             y=response.y,
             mode="markers",
             marker=dict(symbol=mark.shape[1], size=9, color=style_cfg["special_color"]),
@@ -944,8 +917,7 @@ def _add_blank_trace(
     )
     entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
     link_variants.append(variant)
-    low, high = min(y_range[0], mark.axis[0]), max(y_range[1], mark.axis[1])
-    return [max(0.0, low) if shown.multiplies else low, high]
+    return mark
 
 
 def _add_change_point_traces(
@@ -997,13 +969,14 @@ def _add_locked_traces(
     needs_lower_panel: bool,
     density_visible: bool,
     style_cfg: dict[str, Any],
+    shown: Shown,
 ) -> _XAxisConfig:
     """A locked panel at its fixed values: no interval, and its own weight density below.
 
     On the link scale the offset's trace is the line ``eta = offset``; on the
     response scale it is the factor ``exp(offset)`` on a log axis, the same
-    straight line, as the matplotlib panel draws it, or under a link that adds
-    the link-scale line on a linear axis. The density is drawn when the lower
+    straight line, as the matplotlib panel draws it. NEON: Where the figure
+    draws amounts, the link-scale line on a linear axis is the only view. The density is drawn when the lower
     panel exists (X was passed) and shown when ``show_exposure`` is set.
     """
     import plotly.graph_objects as go
@@ -1022,8 +995,8 @@ def _add_locked_traces(
             marker=dict(color=style_cfg["line_color"], size=9),
             legendgroup=f"{panel.name}:locked",
             hovertemplate=(
-                f"{panel.name}: {point}<br>{'Relativity' if panel.multiplies else 'Added'}: "
-                f"%{{y:.4f}}, {panel.label}<extra></extra>"
+                f"{panel.name}: {point}<br>{shown.name}: "
+                f"%{{y:{shown.hover}}}, {panel.label}<extra></extra>"
             ),
         ),
         row=1,
@@ -1231,7 +1204,7 @@ def _add_continuous_term_traces(
             name=shown.name,
             line=dict(color=style_cfg["line_color"], width=style_cfg["line_width"]),
             legendgroup=f"{ti.name}:line",
-            hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
+            hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>",
         ),
         row=1,
         col=1,
@@ -1299,6 +1272,7 @@ def _add_numeric_term_trace(
             legendgroup=f"{ti.name}:line",
             hovertemplate=_numeric_hovertemplate(
                 ti.name,
+                shown,
                 shown.name,
                 ci_low=ci_lo_resp if ti.ci_lower is not None and ti.ci_upper is not None else None,
                 ci_high=ci_hi_resp if ti.ci_lower is not None and ti.ci_upper is not None else None,
@@ -1314,6 +1288,7 @@ def _add_numeric_term_trace(
             y=[link_val],
             hovertemplate=_numeric_hovertemplate(
                 ti.name,
+                shown,
                 "η",
                 ci_low=(link_val - link_err_down[0]) if link_err_down is not None else None,
                 ci_high=(link_val + link_err_up[0]) if link_err_up is not None else None,
@@ -1407,8 +1382,6 @@ def _add_categorical_term_trace(
             ends = link_interval(ti.missing, ti.alpha)
             mark = mark_blank(ti.name, ti.missing, axis, link_y[-1], *ends)
             (link_err_down[-1],), (link_err_up[-1],) = mark.arms
-            if not shown.multiplies:  # NEON: the amounts are the only view, so clip them too
-                resp_err_down[-1], resp_err_up[-1] = link_err_down[-1], link_err_up[-1]
 
     if is_ordered:
         # OrderedCategorical: markers with error bars + smooth curve overlay.
@@ -1429,8 +1402,8 @@ def _add_categorical_term_trace(
         if ci_lo_resp is not None and ci_hi_resp is not None:
             customdata = np.column_stack([resp_y, ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover_marker = (
-                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:.4f}}"
-                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[1]:.4f}}, %{{customdata[2]:.4f}}]"
+                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:{shown.hover}}}"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[1]:{shown.hover}}}, %{{customdata[2]:{shown.hover}}}]"
                 "<extra></extra>"
             )
             link_hover = (
@@ -1441,14 +1414,16 @@ def _add_categorical_term_trace(
         else:
             customdata = np.column_stack([resp_y])
             resp_hover_marker = (
-                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:.4f}}<extra></extra>"
+                f"{ti.name}: %{{hovertext}}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>"
             )
             link_hover = f"{ti.name}: %{{hovertext}}<br>η: %{{y:.4f}}<extra></extra>"
 
         # Marker traces with error bars — ordered levels, then free levels
+        # NEON: of amounts, the blank level (the last) is ``_add_marks``'s to draw
+        here = ti.missing is None or shown.multiplies or np.arange(len(x_all)) < len(x_all) - 1
         marker_specs = (
             (shown.name, ~is_special, "circle", style_cfg["line_color"]),
-            ("Free levels", is_special, "diamond", style_cfg["special_color"]),
+            ("Free levels", is_special & here, "diamond", style_cfg["special_color"]),
         )
         for trace_name, mask, symbol, marker_color in marker_specs:
             if not mask.any():
@@ -1508,25 +1483,26 @@ def _add_categorical_term_trace(
                 name="Smooth curve",
                 line=dict(color=style_cfg["line_color"], width=style_cfg["curve_line_width"]),
                 legendgroup=f"{ti.name}:curve",
-                hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:.4f}}<extra></extra>",
+                hovertemplate=f"{ti.name}: %{{x:.3f}}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>",
             ),
             row=1,
             col=1,
         )
         entries.append(_TraceEntry(term_idx=term_idx, default_visibility=True))
-        link_variants.append(_LinkVariant(y=link_curve_y.tolist()))
+        link_hover = f"{ti.name}: %{{x:.3f}}<br>η: %{{y:.4f}}<extra></extra>"
+        link_variants.append(_LinkVariant(y=link_curve_y.tolist(), hovertemplate=link_hover))
     else:
         # Unordered Categorical: lines+markers with error bars
         if ci_lo_resp is not None and ci_hi_resp is not None:
             customdata = np.column_stack([ci_lo_resp, ci_hi_resp, ci_lo_link, ci_hi_link])
             resp_hover = (
-                f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:.4f}}"
-                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[0]:.4f}}, %{{customdata[1]:.4f}}]"
+                f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:{shown.hover}}}"
+                f"<br>{100.0 * (1.0 - ti.alpha):g}% CI: [%{{customdata[0]:{shown.hover}}}, %{{customdata[1]:{shown.hover}}}]"
                 "<extra></extra>"
             )
         else:
             customdata = None
-            resp_hover = f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:.4f}}<extra></extra>"
+            resp_hover = f"{ti.name}: %{{x}}<br>{shown.name}: %{{y:{shown.hover}}}<extra></extra>"
         link_hover = (
             f"{ti.name}: %{{x}}<br>η: %{{y:.4f}}"
             + (
@@ -1805,7 +1781,7 @@ def _add_spline_diagnostic_traces(
                     line=dict(color=_KNOT_COLOR, width=1.5),
                 ),
                 hovertemplate=(
-                    f"{ti.name}: %{{x:.2f}}<br>{shown.name}: %{{y:.4f}}<extra>knot</extra>"
+                    f"{ti.name}: %{{x:.2f}}<br>{shown.name}: %{{y:{shown.hover}}}<extra>knot</extra>"
                 ),
             ),
             row=1,
@@ -2025,6 +2001,7 @@ def _resolve_categorical_display(mode: str, n_levels: int) -> str:
 
 def _numeric_hovertemplate(
     name: str,
+    shown: Shown,
     y_label: str,
     *,
     ci_low: float | None,
@@ -2032,9 +2009,10 @@ def _numeric_hovertemplate(
     alpha: float,
 ) -> str:
     """Hovertemplate for one-point numeric summaries with optional CI text."""
-    template = f"{name}: per unit<br>{y_label}: %{{y:.4f}}"
+    template = f"{name}: per unit<br>{y_label}: %{{y:{shown.hover}}}"
     if ci_low is not None and ci_high is not None and not (np.isnan(ci_low) or np.isnan(ci_high)):
-        template += f"<br>{100.0 * (1.0 - alpha):g}% CI: [{ci_low:.4f}, {ci_high:.4f}]"
+        low, high = (shown.write(end, ".4f", 4) for end in (ci_low, ci_high))
+        template += f"<br>{100.0 * (1.0 - alpha):g}% CI: [{low}, {high}]"
     return template + "<extra></extra>"
 
 

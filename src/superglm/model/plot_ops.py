@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from superglm._frame import as_eager_frame
 from superglm._row_arrays import holds_dates
 from superglm._warn import warn_caller
@@ -48,17 +50,17 @@ def _resolved_selector(model, terms):
     return [resolve_label(term, labels) for term in terms]
 
 
-def _locked_selection(model, terms, n_points, factors=True):
+def _locked_selection(model, terms, n_points, multiplies=None):
     """Split ``terms`` into the model's own terms and its locked panels, which come last.
 
     Left unset, every locked panel is drawn: the terms a "Refit offsets" clone
     holds, then the offset. A locked panel can also be named, unless a model
     term has the same name (a smooth of the offset is named like the offset),
-    in which case the name selects that term. NEON: ``factors=False`` draws none as a factor.
+    in which case the name selects that term. NEON: ``multiplies`` is ``locked_panels``'s.
     """
     from superglm.plotting.offset_panel import locked_panels
 
-    panels = locked_panels(model, n_points, factors=factors)
+    panels = locked_panels(model, n_points, multiplies=multiplies)
     if not panels:
         return terms, []
     if terms is TERMS_UNSET or (
@@ -147,7 +149,7 @@ def plot(
     shown = first = shown_as(model._link, scale)
     if engine == "plotly" and shown_as(model._link, None).multiplies:
         first = FACTOR  # NEON: the explorer holds both scales, and ``scale`` says which opens
-    terms, locked = _locked_selection(model, terms, n_points, factors=first.multiplies)
+    terms, locked = _locked_selection(model, terms, n_points, first.multiplies)
 
     if terms is TERMS_UNSET or (
         terms is None and None not in model._specs and None not in model._interaction_specs
@@ -251,19 +253,21 @@ def plot(
         )
 
     need_simultaneous = interval in ("simultaneous", "both")
-    term_inferences = [
-        model.term_inference(
-            name,
-            with_se=(interval is not None),
-            simultaneous=need_simultaneous,
-            n_points=n_points,
-            alpha=alpha,
-            n_sim=n_sim,
-            seed=seed,
-            centering=centering,
-        )
-        for name in names
-    ]
+    # NEON: the exponential of an amount above 709 overflows, and no panel of amounts draws it
+    with np.errstate(over=None if first.multiplies else "ignore"):
+        term_inferences = [
+            model.term_inference(
+                name,
+                with_se=(interval is not None),
+                simultaneous=need_simultaneous,
+                n_points=n_points,
+                alpha=alpha,
+                n_sim=n_sim,
+                seed=seed,
+                centering=centering,
+            )
+            for name in names
+        ]
 
     if engine == "plotly":
         from superglm.plotting.main_effects_plotly import plot_main_effects_plotly

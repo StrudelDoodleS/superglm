@@ -3,8 +3,8 @@
 An offset is a term whose coefficient is fixed at 1, so its panel is the line
 ``log relativity = offset``: a factor ``exp(offset)`` drawn on a log axis
 against the offset itself, with no interval because nothing is estimated.
-Under a link that adds rather than multiplies, the panel draws the line on the
-link scale instead, the amount the offset adds.
+NEON: Where the figure draws amounts added, the panel draws the line on the link
+scale instead, the amount the offset adds.
 A clone returned by ``EditorSession.refit_with_edited_offset`` also holds the
 edited terms at their edited curves; each is drawn as a locked panel from the
 curves stored on the clone, and its ``"(offset)"`` panel shows the caller's
@@ -243,16 +243,18 @@ def _held_panel(entry: dict[str, Any], n_points: int, multiplies: bool) -> Locke
     )
 
 
-def locked_panels(model, n_points: int = 200, *, factors: bool = True) -> list[LockedPanel]:
+def locked_panels(
+    model, n_points: int = 200, *, multiplies: bool | None = None
+) -> list[LockedPanel]:
     """The model's locked panels in drawing order: held terms, then the offset last.
 
-    NEON: Each reads as a factor under a link that multiplies, and as the amount it adds
-    otherwise, or on every link where the figure draws no factors (``factors=False``).
+    NEON: A figure says by ``multiplies`` whether they read as factors or as the amounts they
+    add, as its other panels do. ``None`` reads a factor under a link that multiplies the mean.
     """
     from superglm.links import is_multiplicative
 
     tag = _editor_tag(model)
-    multiplies = factors and is_multiplicative(model._link)
+    multiplies = is_multiplicative(model._link) if multiplies is None else multiplies
     held = (
         [_held_panel(entry, n_points, multiplies) for entry in tag.get("held", [])]
         if tag is not None and tag.get("format") == EDITOR_OFFSET_V2
@@ -306,8 +308,8 @@ def locked_payload(panel: LockedPanel, *, show_density: bool) -> dict[str, Any]:
 
 
 def draw_locked_panel(ax, ax_density, panel: LockedPanel) -> None:
-    """Draw a locked panel: its factor on a log axis (its link-scale line under a link that
-    adds), the label, and the density strip."""
+    """NEON: Draw a locked panel: its factor on a log axis or the amount it adds on a linear one,
+    the label, and the density strip."""
     from superglm.plotting.common import (
         _EXP_EDGE,
         _EXP_EDGE_LW,
