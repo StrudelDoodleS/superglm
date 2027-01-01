@@ -69,6 +69,7 @@ from superglm.features.missing import (
     cap_on_level,
     check_numbers,
     check_values,
+    claimless_stretches,
     coded_support,
     has_level,
     labelled,
@@ -77,6 +78,7 @@ from superglm.features.missing import (
     mark_dates,
     naming_blanks,
     numbers_of,
+    off_stretches,
     placed,
     refuse_blanks,
     require_pair,
@@ -756,6 +758,31 @@ def _say_level_is_free(spec: Any) -> None:
         "that level remains unconstrained.",
         None,
     )
+
+
+def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
+    """NEON: The ``Blank`` fields of the average a term's blank rows read, less claimless stretches."""
+    spec, x, weight, stretches = term.spec, term.x_col, term.weight, ()
+    here = slice(None) if term.kept is None else term.kept
+    known, out = [at_end[here] for at_end in build.informative], np.zeros(len(x), dtype=bool)
+    if build.response_ends and spec._term_kind != "numeric" and not spec._blank.fitted:
+        if spec._term_kind == "ordered":  # NEON: special levels are NaN here, off the curve.
+            places, distinct = pd.factorize(x)
+            axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
+        else:
+            axis = numbers_of(spec, x)
+        cover = build.sample_weight[here]
+        if build.separation_offset is not None:
+            offset = build.separation_offset[here]
+            cover = cover * np.exp(offset - offset.max())
+        stretches = claimless_stretches(axis, cover, known)
+        out = ~off_stretches(axis, stretches)
+    on = ~out if stretches else slice(None)
+    row = _average_row(
+        spec, x[on], None if weight is None else weight[on], [at_end[on] for at_end in known]
+    )
+    left_out = int(np.count_nonzero(out & (build.sample_weight[here] > 0.0)))
+    return {"row": row, "claimless": stretches, "left_out": left_out}
 
 
 def _average_row(
@@ -1780,13 +1807,11 @@ def compile_predictor_design(
                 term.points = points_block(term.spec, term.x_col, rows.sample_weight)
             blank = getattr(term.spec, "_blank", None)
             if blank is not None and term.spec._term_kind != "categorical":
-                kept = slice(None) if term.kept is None else term.kept
-                known = [at_end[kept] for at_end in build.informative]
-                row, ends = _average_row(term.spec, term.x_col, term.weight, known), None
+                average, ends = _average(build, term), None
                 if isinstance(term.spec, Numeric):
                     x = numbers_of(term.spec, term.x_col)
                     ends = float(x.min()), float(x.max())
-                term.spec._blank = replace(blank, row=row, ends=ends)
+                term.spec._blank = replace(blank, ends=ends, **average)
         _place_main_effect(build, assembly, term, sz_groups.get(name, ()))
 
     # Resolve pending interactions from constructor

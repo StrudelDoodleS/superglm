@@ -1,0 +1,279 @@
+"""NEON: Tests of what a blank row reads beside a stretch of a curve on which nobody claimed.
+
+NEON: Reference: the rate of every other row, which the simulated blank rows share.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import superglm as sg
+from superglm.distributional import NegativeBinomialLS
+
+from .test_missing_level import model, warned
+
+C = sg.Constraint
+LEVELS = list("abcde")
+CURVES = {
+    "smooth": lambda **o: sg.s("v", kind="ps", k=20, **o),
+    "line": lambda **o: sg.term("v", sg.Piecewise([0.4, 0.8], **o)),
+    "ordered": lambda **o: sg.term("v", sg.OrderedCategorical(order=LEVELS, **o)),
+}
+
+
+def book(kind="smooth", *, blanks, rate=1.0, low=0.8, high=1.0, n=4000, seed=1):
+    """NEON: Counts at ``rate``, without a claim from ``low`` to ``high``; ``blanks`` is the share of blank rows."""
+    rng = np.random.default_rng(seed)
+    v, gone = rng.random(n), rng.random(n) < blanks
+    y = rng.poisson(np.where(~gone & (v >= low) & (v <= high), 0.0, rate)).astype(float)
+    if kind == "ordered":
+        label = np.array(LEVELS)[(v * 5).astype(int)]
+        return pd.DataFrame({"v": pd.Series(np.where(gone, None, label), dtype=object)}), y
+    return pd.DataFrame({"v": np.where(gone, np.nan, v)}), y
+
+
+def blank_row(fitted, X):
+    row = X.head(1).copy()
+    row["v"] = pd.Series([None if X.v.dtype == object else np.nan], dtype=X.v.dtype)
+    return float(fitted.predict(row)[0])
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+@pytest.mark.parametrize("kind", CURVES)
+def test_a_blank_row_reads_the_average_of_the_rows_off_a_claimless_end(kind, blanks):
+    """NEON: Without the rule the end's run to nothing drags the average down to 0.6 of the rate or less."""
+    X, y = book(kind, blanks=blanks)
+    fitted, said, _ = warned(lambda: model(CURVES[kind](missing="average")).fit_reml(X, y))
+    assert blank_row(fitted, X) == pytest.approx(1.0, abs=0.08)
+    assert any("every response is 0" in text or "responses are all 0" in text for text in said)
+    assert fitted._specs["v"]._blank.left_out == pytest.approx(800 * (1.0 - blanks), abs=80)
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+def test_a_claimless_stretch_in_the_middle_leaves_the_average_too(blanks):
+    X, y = book(blanks=blanks, low=0.4, high=0.6)
+    fitted = warned(lambda: model(CURVES["smooth"](missing="average")).fit_reml(X, y))[0]
+    assert blank_row(fitted, X) == pytest.approx(1.0, abs=0.08)
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+@pytest.mark.parametrize("kind", ["smooth", "line"])
+def test_a_blank_row_reads_it_in_a_distributional_fit(kind, blanks):
+    X, y = book(kind, blanks=blanks, rate=2.0)
+    family = NegativeBinomialLS()
+    mean = family.mean(CURVES[kind](missing="average"))
+    fitted = warned(lambda: sg.SuperLSS(family, mean, family.theta()).fit_reml(X, y))[0]
+    row = X.head(1).assign(v=np.nan)
+    assert float(np.ravel(fitted.predict(row))[0]) == pytest.approx(2.0, abs=0.12)
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+def test_a_blank_row_reads_the_dispersion_off_a_claimless_end(blanks):
+    """NEON: A run of zeros drives theta to 0, and the average of its curve with it."""
+    X, _ = book(blanks=blanks, n=8000)
+    rng, family = np.random.default_rng(4), NegativeBinomialLS()
+    y = np.where(X.v > 0.9, 0.0, rng.negative_binomial(2.0, 0.5, len(X))).astype(float)
+    terms = family.mean(), family.theta(sg.s("v", kind="ps", k=8, missing="average"))
+    fitted = warned(lambda: sg.SuperLSS(family, *terms).fit_reml(X, y))[0]
+    theta = fitted.predict_parameters(pd.DataFrame({"v": [np.nan, 0.5]}))
+    theta = np.asarray(theta, dtype=float).reshape(2, -1)[:, -1]
+    assert theta[0] == pytest.approx(theta[1], rel=0.15)
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_a_blank_row_reads_the_odds_off_an_end_that_is_all_no_or_all_yes(value, blanks):
+    X, _ = book(blanks=blanks)
+    yes = np.random.default_rng(4).random(len(X)) < 0.3
+    y = np.where(X.v > 0.8, value, yes).astype(float)
+    term = CURVES["smooth"](missing="average")
+    fitted = warned(lambda: sg.SuperGLM(family="binomial", terms=[term]).fit_reml(X, y))[0]
+    assert blank_row(fitted, X) == pytest.approx(0.3, abs=0.03)
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+def test_a_blank_row_reads_it_when_cross_validation_chooses_the_smoothing(blanks):
+    X, y = book(blanks=blanks, n=900)
+    fitted = warned(lambda: model(CURVES["smooth"](missing="average")).fit_ncv(X, y))[0]
+    assert blank_row(fitted, X) == pytest.approx(1.0, abs=0.12)
+
+
+def test_blank_rows_without_a_claim_that_asked_for_a_level_read_it_too():
+    X, y = book(blanks=0.1)
+    y[X.v.isna()] = 0.0
+    fitted = warned(lambda: model(CURVES["smooth"](missing="level")).fit_reml(X, y))[0]
+    assert blank_row(fitted, X) > 0.7
+
+
+def test_a_silenced_warning_leaves_the_average_as_it_is():
+    """NEON: ``separation="ignore"`` silences the warning, never what a blank row reads."""
+    X, y = book(blanks=0.0)
+    told = warned(lambda: model(CURVES["smooth"](missing="average")).fit_reml(X, y))[0]
+    quiet = model(CURVES["smooth"](missing="average"), separation="ignore").fit_reml(X, y)
+    assert blank_row(quiet, X) == blank_row(told, X) == pytest.approx(1.0, abs=0.08)
+    assert not getattr(quiet._specs["v"], "_separated_curves", ())
+
+
+def test_a_table_with_one_row_for_each_age_reads_it():
+    """NEON: 60 ages of 200 policies each, the last 12 without a claim, and one row with a blank age."""
+    age, policies = np.append(np.arange(18.0, 78.0), np.nan), np.append(np.full(60, 200.0), 400.0)
+    claims = np.append(
+        np.random.default_rng(1).poisson(np.where(np.arange(60) < 48, 20.0, 0.0)), 40
+    )
+    X, term = pd.DataFrame({"v": age}), sg.s("v", kind="ps", k=10, missing="average")
+    fitted = warned(lambda: model(term).fit_reml(X, claims / policies, sample_weight=policies))[0]
+    assert blank_row(fitted, X) == pytest.approx(0.1, abs=0.008)
+
+
+def test_a_term_whose_level_another_holds_reads_it_on_a_row_blank_there_alone():
+    X, y = book(blanks=0.1)
+    X["w"] = np.where(X.v.isna(), np.nan, np.random.default_rng(3).random(len(X)))
+    terms = sg.s("w", k=6, missing="level"), CURVES["smooth"](missing="level")
+    fitted = warned(lambda: model(*terms).fit_reml(X, y))[0]
+    assert fitted._specs["v"]._blank.held_by == "w"
+    assert fitted.predict(pd.DataFrame({"v": [np.nan], "w": [0.5]}))[0] == pytest.approx(
+        1.0, abs=0.08
+    )
+
+
+@pytest.mark.parametrize("blanks", [0.0, 0.1])
+def test_a_blank_row_reads_it_at_the_end_of_a_path(blanks):
+    X, y = book(blanks=blanks)
+    built = sg.SuperGLM(
+        family="poisson", terms=[CURVES["smooth"](missing="average")], selection_penalty=0.01
+    )
+    warned(lambda: built.fit_path(X, y, n_lambda=4))
+    assert blank_row(built, X) == pytest.approx(1.0, abs=0.08)
+
+
+@pytest.mark.parametrize("kind", ["smooth", "line"])
+def test_an_end_that_a_cap_holds_leaves_the_average_too(kind):
+    """NEON: The cap holds the end at half the average; its rows still say nothing about the rate."""
+    X, y = book(kind, blanks=0.0)
+    term = CURVES[kind](missing="average", constraint=C.fit.cap(0.5, 2.0))
+    fitted = warned(lambda: model(term).fit_reml(X, y))[0]
+    ((low, _),) = fitted._specs["v"]._blank.claimless
+    assert low == pytest.approx(0.8, abs=0.01)
+    others = np.log(fitted.predict(X[X.v < low])).mean()
+    assert np.log(blank_row(fitted, X)) == pytest.approx(others, abs=1e-9)
+
+
+def test_the_note_counts_the_rows_left_out():
+    X, y = book(blanks=0.1)
+    fitted = warned(lambda: model(CURVES["smooth"](missing="average")).fit_reml(X, y))[0]
+    out = fitted._specs["v"]._blank.left_out
+    assert out == pytest.approx(np.count_nonzero(X.v >= 0.8), abs=20)
+    note = " ".join(str(fitted.summary()).replace("║", " ").split())
+    assert f"without {out} rows" in note
+
+
+@pytest.mark.parametrize(
+    "direction, rates",
+    [("increasing", [0.3, 0.3, 0.3, 0.3, 1.0]), ("decreasing", [0.9, 0.75, 0.25, 0.1, 1.0])],
+)
+def test_a_blank_row_reads_the_zero_probability_off_an_end_of_zeros(direction, rates):
+    """NEON: Zeros drive this parameter up; the rule holds the end or lets it run, and it leaves either way."""
+    rng = np.random.default_rng(42)
+    X = pd.DataFrame({"v": np.repeat(np.arange(5.0), 500)})
+    y = np.where(rng.random(2500) < np.repeat(rates, 500), 0.0, rng.poisson(2.0, 2500) + 1.0)
+    line = sg.Piecewise([1.0, 2.0, 3.0], missing="average", constraint=getattr(C.fit, direction))
+    family = sg.Hurdle(sg.PoissonLS(), parametrisation="base")
+    terms = family.mean(), family.zero(sg.term("v", line))
+    fitted = warned(lambda: sg.SuperLSS(family, *terms).fit(X, y))[0]
+    zero = fitted.predict_parameters(pd.DataFrame({"v": [0.0, 1.0, 2.0, 3.0, np.nan]}))
+    zero = zero.iloc[:, -1].to_numpy()
+    odds = np.log(zero / (1.0 - zero))
+    assert odds[4] == pytest.approx(odds[:4].mean(), abs=1e-6)
+
+
+@pytest.mark.parametrize("engine", ["glm", "lss"])
+@pytest.mark.parametrize("kind", ["break", "jump"])
+def test_a_search_for_a_change_point_leaves_out_the_rows_a_direct_fit_does(kind, engine):
+    """NEON: The deviance the search gives a place is that of the model with the place typed."""
+    X = pd.DataFrame({"v": np.random.default_rng(42).integers(1, 101, 3000).astype(float)})
+    X.loc[::10, "v"] = np.nan
+    y = np.random.default_rng(43).poisson(np.where(X.v > 80, 0.0, 1.0)).astype(float)
+
+    def fit(at):
+        term = sg.s("v", kind="ps", k=8, missing="average").jump(at=at)
+        if kind == "break":
+            term = sg.term("v", sg.Piecewise([at], base=1.0, missing="average"))
+        if engine == "glm":
+            return warned(lambda: model(term, tol=1e-10).fit(X, y))[0]
+        return warned(lambda: sg.SuperLSS(sg.PoissonLS(), mean=[term]).fit(X, y, lambdas=0.1))[0]
+
+    point = sg.change_point(within=(65.0, 90.0))
+    place = 80.0 if kind == "break" else 81.0
+    found, typed = fit(point).change_point(point), fit(place)
+    deviance = typed.result.deviance if engine == "glm" else -2.0 * typed.result_.log_likelihood
+    searched = found.deviance[found.candidates.index(place)]
+    assert searched == pytest.approx(deviance, abs=1e-3)
+    assert blank_row(typed, X) == pytest.approx(1.0, abs=0.08)
+
+
+def test_a_refit_on_claims_everywhere_reads_every_row():
+    """NEON: The stretches are read from the rows of each fit; a refit inherits none."""
+    X, y = book(blanks=0.1)
+    fitted = warned(lambda: model(CURVES["smooth"](missing="average")).fit_reml(X, y))[0]
+    assert fitted._specs["v"]._blank.left_out
+    y = np.random.default_rng(6).poisson(1.0, len(X)).astype(float)
+    warned(lambda: fitted.fit_reml(X, y))
+    assert fitted._specs["v"]._blank.left_out == 0
+
+
+def stretches(x, cover, *informative):
+    from superglm.features.missing import claimless_stretches
+
+    return claimless_stretches(x, cover, informative)
+
+
+@pytest.mark.parametrize("low", [18000, 9000], ids=["end", "middle"])
+@pytest.mark.parametrize(
+    "every, rate, leaves",
+    [(100, 0, True), (1500, 0, False), (100, 1 / 7, False)],
+    ids=["enough claims beside it", "too few claims beside it", "a seventh of the claims"],
+)
+def test_a_run_leaves_where_chance_does_not_explain_it(low, every, rate, leaves):
+    """NEON: 20,000 rows with a claim on every ``every``-th, but on 2,000 of them at ``rate`` of that."""
+    x = np.arange(20000.0)
+    inside = (x >= low) & (x < low + 2000)
+    claims = np.where(inside, rate > 0 and x % round(every / (rate or 1)) == 0, x % every == 0)
+    found = stretches(x[::-1], np.ones(20000), x >= 0.0, claims[::-1])
+    assert len(found) == leaves
+    for start, end in found:
+        assert low - every < start <= low
+        assert low + 1999 <= end < low + 2000 + every
+
+
+def test_short_cover_explains_a_run():
+    """NEON: 600 rows with a month of cover beside full years; the same run with a year each does not pass."""
+    x, year = np.arange(6000.0), np.arange(6000) < 5400
+    claims = year & (x % 50 == 0)
+    assert stretches(x, np.ones(6000), claims) == ((5351.0, 5999.0),)
+    assert stretches(x, np.where(year, 1.0, 1.0 / 12.0), claims) == ()
+
+
+def test_rows_repeated_by_weights_are_no_more_evidence():
+    x = np.arange(400.0)
+    claims = (x % 60 == 0) & (x < 300)
+    for weight in (1.0, 50.0):
+        assert stretches(x, np.full(400, weight), claims) == ()
+
+
+def test_every_row_stays_if_every_row_would_leave():
+    """NEON: A binary response that is all 0 below 200 and all 1 from there on."""
+    x = np.arange(400.0)
+    assert stretches(x, np.ones(400), x < 200) == ((200.0, 399.0),)
+    assert stretches(x, np.ones(400), x < 200, x >= 200) == ()
+
+
+def test_a_special_level_of_an_ordered_term_keeps_its_own_share():
+    """NEON: Only the curve's levels lie in a run; a special level's rows read their own number."""
+    X, y = book("ordered", blanks=0.0)
+    other = np.random.default_rng(5).random(len(X)) < 0.2
+    X["v"], y = X.v.mask(other, "other"), np.where(other, 1.0 * (np.arange(len(X)) % 2), y)
+    term = sg.OrderedCategorical(order=LEVELS, specials=["other"], missing="average")
+    fitted = warned(lambda: model(sg.term("v", term)).fit_reml(X, y))[0]
+    rows = X.v != "e"
+    others = np.log(fitted.predict(X[rows])).mean()
+    assert np.log(blank_row(fitted, X)) == pytest.approx(others, abs=1e-9)

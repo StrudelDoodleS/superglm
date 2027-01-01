@@ -23,6 +23,9 @@ One rule governs every term and both model classes:
 - The term's average is taken over non-blank rows using the term's own geometry
   weights, excluding levels or values that separate unless held by a relativity
   cap or a curve (``shares``).
+  NEON: A run of rows along a curve without an informative response, too long for chance, leaves
+  it too (``claimless_stretches``): it says nothing about the rate, whether or not a cap, a
+  shape rule or the smoothing holds the curve there. If every row would leave, all stay.
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -124,8 +127,9 @@ class Blank:
     averaged categorical term), ``claims`` (weighted observed and fitted response
     totals on blank rows when no level is held), ``apart`` (counts of blank rows
     outside the holder and non-blank rows inside it), ``parameter`` (``SuperLSS``
-    parameter name after the first, else ``None``), and ``ends`` (min/max training
-    values for a linear numeric term).
+    parameter name after the first, else ``None``), ``ends`` (min/max training
+    values for a linear numeric term), ``claimless`` (NEON: the stretches of a curve's axis that
+    ``row`` leaves out, both ends included), and ``left_out`` (NEON: the training rows on them).
     """
 
     fitted: bool
@@ -136,6 +140,17 @@ class Blank:
     apart: tuple[int, int] = (0, 0)
     parameter: str | None = None
     ends: tuple[float, float] | None = None
+    claimless: tuple[tuple[float, float], ...] = ()
+    left_out: int = 0
+
+
+#: NEON: Cover read on either side of a run without an informative row, as a multiple of the run's.
+#: Of 1,189 simulated ordinary books, 1, 2, 4 and 10 moved a blank row by over 3% in 1.3%, 1.5%,
+#: 2.4% and 3.4%; of 770 with a claimless stretch they left 19%, 16%, 16% and 15% over 10% off.
+BESIDE = 2.0
+#: NEON: Chance of such a run anywhere on the axis below which it leaves the average. In the same
+#: books 0.05, 0.01 and 0.001 moved 3.6%, 1.5% and 1.0%, and left 14%, 16% and 21% over 10% off.
+CHANCE = 0.01
 
 
 def has_level(spec: Any) -> bool:
@@ -166,6 +181,53 @@ def shares(
     share = np.where(np.any(runs_off, axis=0) & np.logical_not(held), 0.0, counts)
     share = share if share.any() else counts
     return share / share.sum()
+
+
+def claimless_stretches(
+    x: NDArray, cover: NDArray, informative: Iterable[NDArray[np.bool_]]
+) -> tuple[tuple[float, float], ...]:
+    """NEON: The stretches of the axis ``x`` without an informative row, each too long for chance.
+
+    NEON: If a run had the rate beside it, all ``seen`` informative rows there would miss it with
+    chance ``(near / (near + run)) ** seen`` (two Poisson rates compared given their total). The
+    chance is the larger of the two sides', as the rate may change at the run, times the number of
+    runs. ``cover`` is weight times exposure; ``seen`` counts a row once whatever its weight, as
+    rows that a bootstrap repeats are no more evidence. ``()`` if every row would leave.
+    """
+    from superglm.features._spline_build import value_counts
+
+    on, found = np.isfinite(x) & (cover > 0.0), []
+    values, mass = value_counts(x[on], cover[on])
+    mass, last = np.append(0.0, np.cumsum(mass)), len(values)
+    for says in informative:
+        full, count = np.unique(x[on & says], return_counts=True)
+        full, rows = np.searchsorted(values, full), np.zeros(last + 1)
+        rows[full + 1] = count
+        rows = np.cumsum(rows)
+        low, high = np.append(0, full + 1), np.append(full, last)
+        low, high = low[high > low], high[high > low]
+        run, chance = mass[high] - mass[low], np.zeros(len(low))
+        left = np.searchsorted(mass, mass[low] - BESIDE * run, "right") - 1
+        right = np.searchsorted(mass, mass[high] + BESIDE * run)
+        for start, end in (np.maximum(left, 0), low), (high, np.minimum(right, last)):
+            near, seen = mass[end] - mass[start], rows[end] - rows[start]
+            chance = np.maximum(chance, np.where(end > start, (near / (near + run)) ** seen, 0.0))
+        long = chance * len(low) < CHANCE
+        found += zip(values[low[long]].tolist(), values[high[long] - 1].tolist(), strict=True)
+    return tuple(found) if off_stretches(values, found).any() else ()
+
+
+def off_stretches(x: NDArray, stretches: Iterable[tuple[float, float]]) -> NDArray[np.bool_]:
+    """NEON: Mask of the values of ``x`` on none of ``stretches``."""
+    return ~np.any([np.zeros(len(x), bool), *((x >= a) & (x <= b) for a, b in stretches)], axis=0)
+
+
+def average_text(spec: Any) -> str:
+    """NEON: "the term's average", with the count of rows on claimless stretches it leaves out."""
+    if not (out := spec._blank.left_out):
+        return "the term's average"
+    # NEON: wording of the message.
+    return f"the term's average (without {counted_rows(out)} where every response is at a limit)"
 
 
 def centred_on(spec: Any, n_levels: int) -> NDArray[np.bool_] | None:
