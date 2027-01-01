@@ -707,15 +707,15 @@ def test_rows_without_weight_do_not_change_the_route(kind):
     weights = np.r_[np.ones(rows), np.zeros(24_000)]
     small = PairKernel(pair_columns(codes, levels))
     large = PairKernel(pair_columns(more, levels, weights=weights))
-    assert (
-        large.work(weights > 0) == small.work(np.ones(rows, bool)) == (small.entries, small.visited)
-    )
     design = DenseColumns(np.ones((rows, 1))), DenseColumns(np.ones((len(more), 1)))
     plain = fit_pairs(design[0], [], small, y)
     padded = fit_pairs(design[1], [], large, np.r_[y, np.zeros(24_000)], weights=weights)
     assert padded.route == plain.route
     assert padded.shrinkage == pytest.approx(plain.shrinkage, rel=1e-6)
     np.testing.assert_allclose(padded.fitted[:rows], plain.fitted, atol=1e-6)
+    assert (
+        large.work(weights > 0) == small.work(np.ones(rows, bool)) == (small.entries, small.visited)
+    )
 
 
 def test_columns_in_no_pair_cost_the_exact_route_nothing():

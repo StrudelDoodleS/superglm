@@ -37,11 +37,12 @@ _CURVATURE_FLOOR, _LONGEST = 0.1, 4.0
 #: took up to 3 factorisations more.
 _FAR, _SMALL_GAIN = 0.01, 0.1
 _LEARNT = 0.01  # a log parameter that moved by less says nothing of its curvature
-#: NEON: a penalty whose energy over the scale is less than this share of its effective coefficients has
-#: effects of next to nothing. Its likelihood rises all the way to infinity, though no step there
-#: moves a fitted value, so it goes there at once. On eight tables with a smoothing value a column
-#: this took the 83 factorisations of a share of zero; 0.001 took 86 and 0.1 took 90.
-_NO_EFFECT = 1e-4
+#: NEON: a penalty whose energy over the scale is less than this share of its effective coefficients
+#: has next to no effect: the steps that take the coefficients off move no fitted value, and the
+#: average information makes them short. It takes the longest step until it holds fewer than ``_FAR``,
+#: or, at a share of rounding, goes to the top of its range at once. Doing that from 1e-4 on ended up
+#: to 34 worse in twice the log likelihood.
+_NO_EFFECT, _ROUNDING = 1e-4, float(np.finfo(np.float64).eps)
 MOST_STEPS = 100  # in one climb; ``PairsFit.converged`` says when it was met
 
 
@@ -59,10 +60,10 @@ class Climb:
 
         They have settled when the next step would move the fitted values by less than
         ``tolerance`` times their typical statistical error, or than ``lacking`` (a weighted root
-        sum of squares), no penalty without an effect is short of the top of its range, and no
-        other shrinkage is better there. A fit that leaves no noise to estimate, its shrinkage at the
-        lower end of its range or its loss mere rounding, has not. Steps in between follow one maximum of the shrinkage; the first and
-        the last compare them all.
+        sum of squares), no other shrinkage is better there, and (NEON:) no penalty with next to no
+        effect still holds coefficients. A fit that leaves no noise to estimate, its
+        shrinkage at the lower end of its range or its loss mere rounding, has not. Steps in between
+        follow one maximum of the shrinkage; the first and the last compare them all.
         """
         data, problem = self._data, self.problem
         low, high = np.full(len(lambdas), -np.inf), np.full(len(lambdas), np.inf)
@@ -74,7 +75,7 @@ class Climb:
             move = _step(data, point, self._stiffer)
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
-            leaving = np.any(_without_effect(point) & (move[:-1] > 0.0))
+            leaving = np.any(_idle(point) & (move[:-1] > 0.0))
             settled = _change(point, move) <= allowed and not leaving
             if (settled or taken == most) and not compared:
                 best, compared = best_shrinkage(profile), True
@@ -110,14 +111,16 @@ def _step(data: Data, point: Point, stiffer: NDArray) -> NDArray:
     move = -np.log(np.maximum(1.0 - weight * move, np.exp(-_LONGEST)))
     move = np.maximum(move, -_LONGEST)
     move[:-1] = _from_infinity(data, point, move[:-1])
-    move[:-1][_without_effect(point)] = np.inf
+    move[:-1][_idle(point)] = _LONGEST
+    move[:-1][point.energy[:-1] < _ROUNDING * point.scale * point.edf[:-1]] = np.inf
     move[:-1] = np.log(data.smoothing.clip(point.lambdas * np.exp(move[:-1])) / point.lambdas)
     return move
 
 
-def _without_effect(point: Point) -> NDArray:
+def _idle(point: Point) -> NDArray:
     """NEON: which named penalties hold effective coefficients but next to no effect."""
-    return point.energy[:-1] < _NO_EFFECT * point.scale * point.edf[:-1]
+    weak = point.energy[:-1] < _NO_EFFECT * point.scale * point.edf[:-1]
+    return weak & (point.edf[:-1] > _FAR)
 
 
 def _from_infinity(data: Data, point: Point, move: NDArray) -> NDArray:
