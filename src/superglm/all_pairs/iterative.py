@@ -40,9 +40,6 @@ _BLOCKS = 24
 #: is still short of. On those tables 1 saved a factorisation at most and left a log smoothing value
 #: 0.2 short; 0.03 took up to 5 more.
 _WORTH_A_STEP = 0.1
-#: From this shortfall on, in units of what is allowed, a turn settles the smoothing. 1 and 20 took
-#: the same factorisations; settling in every turn took up to 4 more with a smoothing value a column.
-_NEARLY = 4.0
 # Limits that only a fit in trouble meets; ``PairsFit.converged`` then says so.
 _MOST_BLOCKS = 200  # blocks in one solve
 _RESTARTS, _MOST_CORRECTIONS = 3, 50  # of the final conjugate gradients
@@ -87,7 +84,7 @@ class _Search:
         self.space = PairSpace(data, kernel, targets, _BLOCKS * (probes + 1))
         self.stored = Stored(data, self.space)
         self.stored.profile(lambdas)
-        self.climb, self.near = Climb(self.stored), False
+        self.climb, self.ready = Climb(self.stored), False  # whether the space was good enough last
         reach = float(np.mean(self.stored.squares[1:]))  # the trace of C, from the probes
         self.trace = float(np.mean(self.space.target_squares[1:]))  # of M
         self.empty = reach <= data.rows * _EPS * self.trace
@@ -99,7 +96,7 @@ class _Search:
     def choose(self, tolerance: float, max_rounds: int) -> _Turn:
         """Re-choose the parameters inside the space, up to ``max_rounds`` times in all.
 
-        One smoothing step a turn until the space is nearly good enough, and none that would
+        One smoothing step a turn until the space is good enough, and none that would
         change the fit by much less than the space still does; then as many as it takes to settle.
         """
         stored, off = self.stored, self.off
@@ -110,7 +107,7 @@ class _Search:
             lacking = 0.0 if off or not np.isfinite(left) else _WORTH_A_STEP * np.sqrt(left)
             chosen, settled = self.climb.top(
                 self.lambdas, FINER * tolerance, lacking=lacking,
-                most=MOST_STEPS if off or self.near else 1,
+                most=MOST_STEPS if off or self.ready else 1,
             )  # fmt: skip
             self.lambdas, self.rounds = chosen.lambdas, self.rounds + 1
             off = not np.isfinite(chosen.shrinkage)
@@ -159,7 +156,7 @@ class _Search:
             allowed[1:] = self.working * FINER * error
             allowed[0] = self.data.rows * (tolerance * self.data.typical_error(turn.at)) ** 2
         shortfall = left / np.maximum(allowed, np.finfo(float).tiny)
-        self.near = bool(shortfall.max() <= _NEARLY)
+        self.ready = bool(np.all(shortfall <= 1.0))
         return shortfall
 
     def grow(self, turn: _Turn | None, shortfall: NDArray, check: bool = False) -> TrueFit | None:
@@ -301,16 +298,15 @@ def solve_space(
         if checked is not None and still and checked[1].error <= error:
             return search.finish(*checked, turn.settled)
         shortfall = search.shortfall(turn, tolerance)
-        if search.near and not turn.settled and search.rounds < max_rounds:
+        if search.ready and not turn.settled and search.rounds < max_rounds:
             turn = search.choose(tolerance, max_rounds)  # settled before it is checked
             shortfall = search.shortfall(turn, tolerance)
-        ready = bool(np.all(shortfall <= 1.0))
-        if search.off and (ready and still or not left):
+        if search.off and (search.ready and still or not left):
             return search.finish(turn, None, turn.settled and left > 0)
         if checked is not None and checked[1].error > max(error, 0.5 * best) or not left:
             break  # blocks no longer help, or there are no more
         best = np.inf if checked is None else checked[1].error
-        true = search.grow(turn, shortfall, check=ready and not search.off)
+        true = search.grow(turn, shortfall, check=search.ready and not search.off)
         checked = None if true is None else (turn, true)
     if checked is None:
         checked = turn, search.recompute(turn, search.space.combine(turn.pairs)[0])

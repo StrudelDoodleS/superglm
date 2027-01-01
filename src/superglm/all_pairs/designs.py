@@ -40,7 +40,7 @@ class _Rows:
     def multiply(self, coefficients: NDArray) -> NDArray:
         """NEON: ``X B``."""
         out, add = np.zeros((self.rows, coefficients.shape[1])), self.adder(coefficients)
-        self.threads.over_rows(lambda at: add(at, out) or (), self.rows, passes.PIECE)
+        self.threads.over_rows(lambda at: add(at, out) or (), self.rows)
         return out
 
 
@@ -75,7 +75,6 @@ class LevelEffects(_Rows):
         )
 
     def adder(self, coefficients: NDArray) -> Callable[[slice, NDArray], None]:
-        """A function that adds ``X B`` to an array on a slice of the rows."""
         tables = []
         for first in range(0, coefficients.shape[1], BLOCK):
             part = np.zeros((self.size, BLOCK))
@@ -110,7 +109,7 @@ class LevelEffects(_Rows):
                 )
                 return (table,)
 
-            (table,) = self.threads.over_rows(add, self.rows, passes.PIECE)
+            (table,) = self.threads.over_rows(add, self.rows)
             out[:, first : first + width] = self._by_level(table)[:, :width]
         return out
 
@@ -118,9 +117,8 @@ class LevelEffects(_Rows):
         """NEON: ``X' W X``: the summed weight of the rows at each pair of levels."""
         raw = np.zeros((self._first[-1] + 1,) * 2)
         weights = np.ascontiguousarray(weights, dtype=np.float64)
-        runs = (
-            1 if self.threads.count == 1 else 4 * self.threads.count
-        )  # each run looks at every row
+        # Every run of columns looks at all rows first, so one thread takes them in one.
+        runs = 4 * self.threads.count if self.threads.count > 1 else 1
         edges = np.linspace(0, len(self._common), runs + 1).astype(int)
 
         def count(run):
@@ -136,7 +134,8 @@ class LevelEffects(_Rows):
     def _by_level(self, table: NDArray) -> NDArray:
         """Sums by slot, and over all rows in the last block, turned into sums by level."""
         out = table[self._slot]
-        out[self._common] -= [table[slice(*ends)].sum(axis=0) for ends in pairwise(self._first)]
+        others = [table[slice(*ends)].sum(axis=0) for ends in pairwise(self._first)]
+        out[self._common] -= np.reshape(others, (-1, table.shape[1]))
         return out
 
 
@@ -148,12 +147,10 @@ class DenseColumns(_Rows):
         self.rows, self.size = self._matrix.shape
 
     def gram(self, weights: NDArray) -> NDArray:
-        """NEON: ``X' W X``."""
         gram = self._sum(lambda at: self._matrix[at].T @ (weights[at, None] * self._matrix[at]))
         return (gram + gram.T) / 2.0
 
     def adder(self, coefficients: NDArray) -> Callable[[slice, NDArray], None]:
-        """A function that adds ``X B`` to an array on a slice of the rows."""
 
         def add(at, out):
             out[at] += self._matrix[at] @ coefficients
@@ -161,12 +158,11 @@ class DenseColumns(_Rows):
         return add
 
     def gather(self, rows: NDArray) -> NDArray:
-        """NEON: ``X' R``."""
         rows = np.ascontiguousarray(rows)
         return self._sum(lambda at: self._matrix[at].T @ rows[at])
 
     def _sum(self, part: Callable[[slice], NDArray]) -> NDArray:
-        return self.threads.over_rows(lambda at: (part(at),), self.rows, passes.PIECE)[0]
+        return self.threads.over_rows(lambda at: (part(at),), self.rows)[0]
 
 
 class StackedDesign(_Rows):
@@ -185,7 +181,6 @@ class StackedDesign(_Rows):
         self.size, self._at = ends[-1], [slice(*at) for at in pairwise(ends)]
 
     def gram(self, weights: NDArray) -> NDArray:
-        """NEON: ``X' W X``."""
         out = np.empty((self.size, self.size))
         for i, one in enumerate(self._at):
             out[one, one] = self._parts[i].gram(weights)
@@ -195,7 +190,6 @@ class StackedDesign(_Rows):
         return out
 
     def adder(self, coefficients: NDArray) -> Callable[[slice, NDArray], None]:
-        """A function that adds ``X B`` to an array on a slice of the rows."""
         adders = [part.adder(coefficients[at]) for part, at in zip(self._parts, self._at)]
 
         def add(at, out):
@@ -205,7 +199,6 @@ class StackedDesign(_Rows):
         return add
 
     def gather(self, rows: NDArray) -> NDArray:
-        """NEON: ``X' R``."""
         return np.vstack([part.gather(rows) for part in self._parts])
 
 

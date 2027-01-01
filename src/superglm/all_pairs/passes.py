@@ -10,7 +10,6 @@ the same order whatever the number of threads.
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -40,17 +39,7 @@ class Threads:
     """The threads a kernel runs its passes on."""
 
     def __init__(self, count: int):
-        self.count, self._kept = count, threading.local()
-
-    def room(self, use: str, count: int) -> NDArray:
-        """``count`` uninitialised blocks, which this thread's next product has again for the same ``use``.
-
-        It then finds their memory mapped: on 2 threads a product took 34 ms and not 39.
-        """
-        kept = vars(self._kept)
-        if use not in kept or len(kept[use]) < count:
-            kept[use] = aligned_blocks(count)
-        return kept[use][:count]
+        self.count = count
 
     @contextmanager
     def pool(self) -> Iterator[None]:
@@ -65,15 +54,16 @@ class Threads:
             return [job(item) for item in items]
         return pooled_for(job, list(items), 0, long_items=True)
 
-    def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int) -> list:
+    def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int | None = None) -> list:
         """The sums, in order, of the arrays that ``job`` gives for every ``chunk`` of the rows.
 
-        Each thread takes :data:`PIECE` rows at a time, so the sums do not depend on their number.
+        Each thread takes :data:`PIECE` rows at a time, in one chunk unless told otherwise, so the
+        sums do not depend on the threads.
         """
 
         def piece(start):
-            stop = min(start + PIECE, rows)
-            return _summed(job(slice(i, min(i + chunk, stop))) for i in range(start, stop, chunk))
+            stop, step = min(start + PIECE, rows), chunk or PIECE
+            return _summed(job(slice(i, min(i + step, stop))) for i in range(start, stop, step))
 
         with self.pool():
             return _summed(self.each(piece, range(0, rows, PIECE)))
@@ -123,7 +113,7 @@ def add_up(source, n: int, keys: RowKeys, levels: LevelTable, threads: Threads) 
     blocks = [slice(*ends) for ends in pairwise(np.linspace(0, n, threads.count + 1).astype(int))]
     margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
     batches = table_batches(levels, threads)
-    room = threads.room("tables", largest_run(levels.tables, batches))
+    room = aligned_blocks(largest_run(levels.tables, batches))
     threads.each(lambda rows: out[rows].fill(0.0), blocks)
     for first, last in batches:
         places = pairwise(levels.tables[first : last + 1] - levels.tables[first])
@@ -166,7 +156,7 @@ def _read_in_rounds(read, keys: RowKeys, bundles, out, blocks: list[slice], thre
         return  # every row is at the commonest level of all these columns
     starts = keys.row_start[[first for _, first, _ in pieces] + [pieces[-1][2]]]
     rounds = _runs(np.diff(starts), VALUE_BLOCKS)
-    values = threads.room("values", largest_run(starts, rounds))
+    values = aligned_blocks(largest_run(starts, rounds))
     for start, stop in rounds:
         ends = pieces[start][1], pieces[stop - 1][2]
         threads.each(partial(read, values, starts[start]), pieces[start:stop])

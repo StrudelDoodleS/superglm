@@ -20,6 +20,8 @@ changes for smoothing values that the data barely determine.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -78,7 +80,7 @@ class Climb:
             settled = _change(point, move) <= allowed and not np.any(idle & (move[:-1] > 0.0))
             if (settled or taken == most) and not compared:
                 best, compared = best_shrinkage(profile), True
-                if not _same(best, point.shrinkage):
+                if not math.isclose(best, point.shrinkage):  # else one root, found twice
                     other = profile.at(best)
                     if np.sqrt(problem.distance(other, point)) > allowed:
                         point = other
@@ -89,11 +91,6 @@ class Climb:
             trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
             self._stiffer = _stiffer(point, trial, self._stiffer)
             point, compared, taken = trial, False, taken + 1
-
-
-def _same(one: float, two: float) -> bool:
-    """Whether two searches found one root, each to its own rounding."""
-    return one == two or abs(one - two) <= 1e-9 * two < np.inf
 
 
 def _step(data: Data, point: Point, stiffer: NDArray) -> tuple[NDArray, NDArray]:
@@ -107,19 +104,18 @@ def _step(data: Data, point: Point, stiffer: NDArray) -> tuple[NDArray, NDArray]
     move = np.zeros(len(ratio))
     move[on] = vectors @ (turned / np.maximum(values, _CURVATURE_FLOOR)) / root
     weight = np.divide(ratio, edf, where=edf > 0.0, out=np.ones(len(ratio)))
-    move = -np.log(np.maximum(1.0 - weight * move, np.exp(-_LONGEST)))
-    move = np.maximum(move, -_LONGEST)
+    move = np.maximum(-np.log(np.maximum(1.0 - weight * move, np.exp(-_LONGEST))), -_LONGEST)
     own, ratio, edf = move[:-1], ratio[:-1], edf[:-1]
     idle = (ratio < _NO_EFFECT * edf) & (edf > _FAR)
-    own[:] = _from_infinity(data, point, own)
+    _come_back(data, point, own)
     own[idle] = _LONGEST
     own[ratio < _ROUNDING * edf] = np.inf
     own[:] = np.log(data.smoothing.clip(point.lambdas * np.exp(own)) / point.lambdas)
     return move, idle
 
 
-def _from_infinity(data: Data, point: Point, move: NDArray) -> NDArray:
-    """``move`` with the way back of penalties that leave almost nothing of their coefficients.
+def _come_back(data: Data, point: Point, move: NDArray) -> None:
+    """Set the ``move`` of penalties that leave almost nothing of their coefficients: the way back.
 
     Out there a term is apart from all others, and the one-direction formulas of the module give
     its maximum and what the likelihood gains by it, ``z^2 - 1 - log z^2`` a direction.
@@ -129,9 +125,7 @@ def _from_infinity(data: Data, point: Point, move: NDArray) -> NDArray:
     back = (share < _FAR) & (share > 0.0) & (point.edf[:-1] < ratio * (1.0 - share))
     signal = ratio[back] / point.edf[:-1][back] / (1.0 - share[back])
     gain = rank[back] * (signal - 1.0 - np.log(signal))
-    move = move.copy()
     move[back] = np.where(gain > _SMALL_GAIN, np.log(share[back] / (signal - 1.0)), 0.0)
-    return move
 
 
 def _inside(at: NDArray, move: NDArray, low: NDArray, high: NDArray):

@@ -130,18 +130,6 @@ def _add_scaled(typingctx, target, weight, source):
 
 
 @intrinsic
-def _scaled_difference(typingctx, target, scale, source, first, second):
-    """``target = scale * (source - first - second)`` for the blocks at four addresses."""
-
-    def body(builder, target, scale, source, first, second):
-        value = builder.fsub(_load_block(builder, source), _load_block(builder, first))
-        value = builder.fsub(value, _load_block(builder, second))
-        _store_block(builder, builder.fmul(_spread(builder, scale), value), target)
-
-    return _emitted((types.int64, types.float64, *[types.int64] * 3), body)
-
-
-@intrinsic
 def _copy(typingctx, target, source):
     """``target = source`` for the blocks at two addresses."""
 
@@ -229,19 +217,6 @@ def copy(target, i, source, j):
 def add_scaled(target, i, weight, source, j):
     """``target[i] += weight * source[j]``."""
     _add_scaled(target.ctypes.data + i * BLOCK_BYTES, weight, source.ctypes.data + j * BLOCK_BYTES)  # ty: ignore[missing-argument]
-
-
-@register_jitable
-def scaled_difference(target, i, scale, source, j, first, second):
-    """``target[i] = scale * (source[j] - source[first] - source[second])``."""
-    address = source.ctypes.data
-    _scaled_difference(  # ty: ignore[missing-argument]
-        target.ctypes.data + i * BLOCK_BYTES,
-        scale,
-        address + j * BLOCK_BYTES,
-        address + first * BLOCK_BYTES,
-        address + second * BLOCK_BYTES,
-    )
 
 
 @register_jitable

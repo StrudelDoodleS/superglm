@@ -34,7 +34,6 @@ from superglm.all_pairs.block_ops import (
     copy,
     fetch,
     gather,
-    scaled_difference,
     scatter,
 )
 
@@ -277,7 +276,10 @@ def _split_values(at, scale, p, q, ones, pair, tables, margins, constant):
         add_scaled(margins, at.low + i, scale, pair, last)
         for k in range(at.cells):
             below = corner - at.cells + k
-            scaled_difference(tables, entry + k, scale, pair, here + k, last, below)
+            add_scaled(pair, here + k, -1.0, pair, last)
+            add_scaled(pair, here + k, -1.0, pair, below)
+            clear(tables, entry + k, entry + k + 1)
+            add_scaled(tables, entry + k, scale, pair, here + k)
 
 
 @njit(cache=True, nogil=True)
