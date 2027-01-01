@@ -26,7 +26,7 @@ from superglm.features.constraint import (
     _fmt,
     rules_of,
 )
-from superglm.features.missing import numbers_of
+from superglm.features.missing import numbers_of, off_stretches, where_read
 from superglm.types import GroupInfo, LinearConstraintSet
 
 # The spline degree at which the curve has a step, or a corner, at no knot of its own.
@@ -107,11 +107,14 @@ def with_places(spec: Any, positions: Mapping[ChangePoint, Any]) -> Any:
     spec._points = (*typed, *found)
     if found and not (spec._training_basis_mean is None and spec._blank is None):
         values, count = spec._support
-        means = np.average(columns(spec, values), axis=0, weights=count)[len(typed) :]
+        at = columns(spec, values)[:, len(typed) :]
         if spec._training_basis_mean is not None:
+            means = np.average(at, axis=0, weights=count)
             spec._training_basis_mean = np.append(spec._training_basis_mean, means)
-        if spec._blank is not None:
-            spec._blank = replace(spec._blank, row=np.append(spec._blank.row, means))
+        if (blank := spec._blank) is not None:
+            count = count * off_stretches(where_read(spec, values), blank.claimless)
+            means = np.average(at, axis=0, weights=count)
+            spec._blank = replace(blank, row=np.append(blank.row, means))
     return spec
 
 

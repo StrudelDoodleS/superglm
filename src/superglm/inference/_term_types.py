@@ -219,21 +219,28 @@ def blank_note(
     the blank-row level.
     """
     blank, rows = spec._blank, counted_rows(spec._blank.n_rows, "blank ")
+    average = "average"
+    if blank.left_out:
+        average += (
+            f" (without {counted_rows(blank.left_out)} on stretches where "
+            "responses are all 0, all 1, never 0, or all right-censored)"
+        )
     if not blank.n_rows:
         return (
             "no row was blank with positive weight at fit time (codes such as 999 are read as "
-            "values); blank rows read the term's average"
+            f"values); blank rows read the term's {average}"
         )
     if blank.held_by is not None:
         missed, more = blank.apart
         but = f" (differing on {missed} blank, {more} non-blank)" if missed or more else ""
         return (
             f"{rows}: level is in {blank.held_by!r}, which marks the same rows{but}; "
-            "this term reads its average"
+            f"this term reads its {average}"
         )
     if not blank.fitted:
         why = f"no level fitted, {TOO_FEW}; " if spec.missing == "level" else ""
-        said = f"{rows}: {why}{'it reads' if blank.n_rows == 1 else 'they read'} the term's average"
+        reads = "it reads" if blank.n_rows == 1 else "they read"
+        said = f"{rows}: {why}{reads} the term's {average}"
         if blank.claims is None or not 0.0 < blank.claims[1] < np.inf:
             return said
         seen, expected = blank.claims

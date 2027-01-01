@@ -45,6 +45,7 @@ from superglm.features.missing import (
     Blank,
     curve_alone,
     numbers_of,
+    off_stretches,
     option_text,
     own_columns,
     rows_at,
@@ -539,6 +540,7 @@ class Piecewise(RuledTerm):
         if self._blank is not None:
             # Blank rows carry zeros in the break columns when they have a fitted level, regardless of base.
             values, counts = self._support
+            counts = counts * off_stretches(values, self._blank.claimless)
             row = np.average(columns(line, values), axis=0, weights=counts)
             line._blank = replace(
                 self._blank, row=np.zeros_like(row) if self._blank.fitted else row

@@ -1367,6 +1367,7 @@ def build_design_matrix(
         term_coordinates=eigenbasis_turn,
         centre_held_as_scored=True,
         separation_offset=offset if is_multiplicative(link) else None,
+        offset_unread=bool(offset is not None and not is_multiplicative(link) and np.ptp(offset)),
         claims=_level_claims(
             distribution, link, y, sample_weight, offset, weight_semantics, response_ends
         )

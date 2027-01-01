@@ -23,6 +23,10 @@ One rule governs every term and both model classes:
 - The term's average is taken over non-blank rows using the term's own geometry
   weights, excluding levels or values that separate unless held by a relativity
   cap or a curve (``shares``).
+  A run of rows along a curve with no informative response that is too long for
+  chance is excluded too (``claimless_stretches``), even when smoothing, a
+  relativity cap, or a shape rule fixes the fitted curve there. If every row
+  would be excluded, all stay.
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -124,8 +128,10 @@ class Blank:
     averaged categorical term), ``claims`` (weighted observed and fitted response
     totals on blank rows when no level is held), ``apart`` (counts of blank rows
     outside the holder and non-blank rows inside it), ``parameter`` (``SuperLSS``
-    parameter name after the first, else ``None``), and ``ends`` (min/max training
-    values for a linear numeric term).
+    parameter name after the first, else ``None``), ``ends`` (min/max training
+    values for a linear numeric term), ``claimless`` (inclusive ``(low, high)``
+    stretches of a curve's axis excluded from ``row``), and ``left_out`` (count of
+    positive-weight non-blank training rows on those stretches).
     """
 
     fitted: bool
@@ -136,6 +142,18 @@ class Blank:
     apart: tuple[int, int] = (0, 0)
     parameter: str | None = None
     ends: tuple[float, float] | None = None
+    claimless: tuple[tuple[float, float], ...] = ()
+    left_out: int = 0
+
+
+#: Neighbouring cover read on each side of an uninformative run, as a multiple of the run's.
+#: In 1,189 ordinary simulated books, 1, 2, 4 and 10 moved a blank row by >3% in 1.3%, 1.5%, 2.4%
+#: and 3.4%. In 770 books with a claimless stretch, 19%, 16%, 16% and 15% stayed >10% off.
+BESIDE = 2.0
+#: Familywise chance threshold below which a run is excluded from the blank-row average.
+#: In the same books, 0.05, 0.01 and 0.001 moved 3.6%, 1.5% and 1.0% of ordinary books by >3%,
+#: and left 14%, 16% and 21% of claimless-stretch books >10% off.
+CHANCE = 0.01
 
 
 def has_level(spec: Any) -> bool:
@@ -166,6 +184,73 @@ def shares(
     share = np.where(np.any(runs_off, axis=0) & np.logical_not(held), 0.0, counts)
     share = share if share.any() else counts
     return share / share.sum()
+
+
+def where_read(spec: Any, axis: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return ``axis`` mapped to where built curve ``spec`` evaluates it.
+
+    Wraps values into one turn for a closed curve and clips out-of-range values
+    to ``[_lo, _hi]`` when ``extrapolation="clip"``.
+    """
+    from superglm.features._spline_runtime import on_axis
+
+    axis, clipped = on_axis(spec, axis), getattr(spec, "extrapolation", None) == "clip"
+    return np.clip(axis, spec._lo, spec._hi) if clipped else axis
+
+
+def claimless_stretches(
+    x: NDArray, cover: NDArray, informative: Iterable[NDArray]
+) -> tuple[tuple[float, float], ...]:
+    """Return inclusive ``(low, high)`` stretches of ``x`` with no informative rows beyond chance.
+
+    Under equal Poisson rates on a run of cover ``run`` and its neighbouring side of cover
+    ``near`` (up to ``BESIDE * run``), all ``seen`` informative responses fall outside the run
+    with conditional probability ``(near / (near + run)) ** seen``. Each run takes the larger
+    side's probability (allowing the rate to change across the run) multiplied by the number of
+    runs, and is excluded when that falls below ``CHANCE``.
+
+    ``cover`` gives per-row exposure cover (sample weight times exposure), and ``informative``
+    yields one non-negative informative-response count array per boundary. ``NaN`` values in
+    ``x`` lie off the curve (such as ordered special levels), and ``()`` is returned if excluding
+    the stretches would leave no row of the curve.
+    """
+    from superglm.features._spline_build import value_counts
+
+    on, found = np.isfinite(x), []
+    values, mass = value_counts(x[on], cover[on])
+    mass, last = np.append(0.0, np.cumsum(mass)), len(values)
+    for held in informative:
+        says = on & (held > 0.0)
+        full, count = value_counts(x[says], held[says])
+        full, rows = np.searchsorted(values, full), np.zeros(last + 1)
+        rows[full + 1] = count
+        rows = np.cumsum(rows)
+        low, high = np.append(0, full + 1), np.append(full, last)
+        some = mass[high] > mass[low]
+        low, high = low[some], high[some]
+        # Slightly below BESIDE * run so float summation rounding cannot decide an exact tie.
+        run, chance = mass[high] - mass[low], np.zeros(len(low))
+        reach = BESIDE * run * (1.0 - 1e-9)
+        left = np.searchsorted(mass, mass[low] - reach, "right") - 1
+        right = np.searchsorted(mass, mass[high] + reach)
+        for start, end in (np.maximum(left, 0), low), (high, np.minimum(right, last)):
+            near, seen = mass[end] - mass[start], rows[end] - rows[start]
+            chance = np.maximum(chance, np.where(end > start, (near / (near + run)) ** seen, 0.0))
+        long = chance * len(low) < CHANCE
+        found += zip(values[low[long]].tolist(), values[high[long] - 1].tolist(), strict=True)
+    return tuple(found) if off_stretches(values, found).any() else ()
+
+
+def off_stretches(x: NDArray, stretches: Sequence[tuple[float, float]]) -> NDArray[np.bool_]:
+    """Return a boolean mask of values in ``x`` outside every inclusive ``(low, high)`` stretch.
+
+    ``NaN`` entries are treated as outside all stretches.
+    """
+    if not stretches:
+        return np.ones(len(x), dtype=bool)
+    low, high = np.array(sorted(stretches)).T
+    at = np.searchsorted(low, x, "right") - 1
+    return (at < 0) | ~(x <= np.maximum.accumulate(high)[at])
 
 
 def centred_on(spec: Any, n_levels: int) -> NDArray[np.bool_] | None:

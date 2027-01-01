@@ -323,3 +323,62 @@ def test_a_term_effect_with_a_level_is_plain_json():
     payload = json.loads(json.dumps(found.to_json(), allow_nan=False))
     assert payload["missing"]["log_relativity"] == found.missing.log_relativity
     assert payload["missing"]["n_rows"] == int(X.age.isna().sum())
+
+
+@pytest.mark.parametrize("lss", [True, False])
+def test_a_blank_level_beside_its_own_slope_is_reported_where_the_others_are(lss):
+    """Pin that a fitted blank level with a per-level numeric slope reports at the numeric average.
+
+    Without the fix, ``SuperLSS`` evaluated ``missing`` at 0 (flipping its sign here) and both
+    classes compared levels at 0 in the summary note.
+    """
+    rng, count = np.random.default_rng(42), 900
+    blank, number = np.arange(count) % 3 == 0, rng.choice([-1.0, 1.0], count)
+    kind = np.where(blank, None, rng.choice(list("abc"), count))
+    y = rng.normal(size=count) + blank * (1 + 2 * number)
+    slopes = sg.interaction(sg.NumericCategorical("number", "kind"))
+    terms = [sg.cat("kind", base="a", missing="level"), sg.term("number", sg.Numeric()), slopes]
+    frame = pd.DataFrame({"kind": kind, "number": number + 5.0})
+    if lss:
+        model = sg.SuperLSS(GaussianLS(), location=terms).fit(frame, y)
+        its = model.term_inference("location", "kind", simultaneous=False)
+        effect, error = its.effect, its.se
+        said = " ".join(model.summary()["note"])
+    else:
+        model = sg.SuperGLM(family="gaussian", terms=terms).fit(frame, y)
+        its = model.term_inference("kind")
+        effect, error = its.log_relativity, its.se_log_relativity
+        said = " ".join(str(model.summary()).split())
+    at, found = list(its.levels).index(LEVEL), its.missing
+    assert effect[at] == pytest.approx(1.0, abs=0.3)
+    np.testing.assert_allclose(found.log_relativity, effect[at], rtol=1e-9)
+    np.testing.assert_allclose(found.se_log_relativity, error[at], rtol=1e-9)
+    assert "below every value" not in said
+
+
+@pytest.mark.parametrize("lss", [True, False])
+def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
+    """Pin that an averaged blank row beside per-level slopes matches ``predict()`` with no slope.
+
+    With one zero-claim blank row too few for a level, its slope-free prediction lies above both
+    levels' rates and does not trigger the provenance note.
+    """
+    number = np.append(np.tile([4.0, 6.0], 2000), 5.0)
+    kind = np.append(np.repeat(["a", "b"], 2000).astype(object), None)
+    y = np.r_[np.ones(2000), np.tile([2.0, 0.0, 2.0, 1.0], 500), 0.0]
+    slopes = sg.interaction(sg.NumericCategorical("number", "kind"))
+    terms = [sg.cat("kind", base="a", missing="level"), sg.term("number", sg.Numeric()), slopes]
+    frame = pd.DataFrame({"kind": kind, "number": number})
+    if lss:
+        fitted = sg.SuperLSS(sg.PoissonLS(), mean=terms).fit(frame, y)
+        its = fitted.term_inference("mean", "kind", simultaneous=False)
+        effect, said = its.effect, " ".join(fitted.summary()["note"])
+    else:
+        fitted = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0).fit(frame, y)
+        its = fitted.term_inference("kind")
+        effect, said = its.log_relativity, " ".join(str(fitted.summary()).replace("║", " ").split())
+    assert "1 blank row" in said and "How did these rows come to be blank" not in said
+    blank, base = np.log(fitted.predict(pd.DataFrame({"kind": [None, "a"], "number": 5.0})))
+    wanted = [blank - base] * 2
+    shown = [effect[list(its.levels).index(LEVEL)], its.missing.log_relativity]
+    np.testing.assert_allclose(shown, wanted, rtol=1e-6)

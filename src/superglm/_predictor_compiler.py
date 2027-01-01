@@ -69,6 +69,7 @@ from superglm.features.missing import (
     cap_on_level,
     check_numbers,
     check_values,
+    claimless_stretches,
     coded_support,
     has_level,
     labelled,
@@ -77,12 +78,14 @@ from superglm.features.missing import (
     mark_dates,
     naming_blanks,
     numbers_of,
+    off_stretches,
     placed,
     refuse_blanks,
     require_pair,
     require_value,
     takes_blanks,
     unpaired,
+    where_read,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale, value_with_claims
 from superglm.features.ordered_categorical import (
@@ -481,6 +484,7 @@ class _Build:
     intercept: bool = True
     centre_held_as_scored: bool = False
     separation_offset: NDArray | None = None
+    offset_unread: bool = False
     parameter: str = "mean"
     claims: LevelClaims | None = None
     response_ends: tuple = ()
@@ -496,6 +500,25 @@ class _Build:
         limits = {"zero": 0.0, "one": 1.0, "right-censored": np.inf}
         # Exclude NaN entries (multinomial rows belonging to neither class in the pair) at every boundary.
         return [live & ~((y == limits[end]) | (y != y)) for end in self.response_ends] or [live]
+
+    @cached_property
+    def evidence(self) -> tuple[NDArray, list[NDArray]] | None:
+        """Return ``(cover, seen)`` for claimless-stretch detection, or ``None`` when unavailable.
+
+        ``cover`` is per-row exposure cover (sample weight times exposure, zero where the
+        response is ``NaN``). ``seen`` holds one informative-response count array per boundary.
+        """
+        if not self.response_ends or self.offset_unread:
+            return None
+        cover, y = self.sample_weight, np.asarray(self.separation_response)
+        each = np.ones(1) if self.physical_rows else cover
+        seen = [each * at_end for at_end in self.informative]
+        # An all-positive stretch is also uninformative for a zero-probability predictor.
+        if self.parameter in ("zero", "extra_zero"):
+            seen.append(each * ((cover > 0.0) & ~self.informative[0]))
+        if (offset := self.separation_offset) is not None:
+            cover = cover * np.exp(offset - np.max(offset))
+        return np.where(y == y, cover, 0.0), seen
 
     @property
     def scan_curves(self) -> bool:
@@ -756,6 +779,30 @@ def _say_level_is_free(spec: Any) -> None:
         "that level remains unconstrained.",
         None,
     )
+
+
+def _average(build: _Build, term: _MainEffect) -> dict[str, Any]:
+    """Return the ``Blank`` averaging fields for ``term``, excluding claimless stretches.
+
+    Returns ``{"row", "claimless", "left_out"}``. Stretches are checked only for
+    non-numeric terms without a fitted blank level when ``build.evidence`` is available.
+    """
+    spec, x, weight, stretches = term.spec, term.x_col, term.weight, ()
+    here, on, left_out = slice(None) if term.kept is None else term.kept, slice(None), 0
+    if not spec._blank.fitted and spec._term_kind != "numeric" and build.evidence:
+        (cover, seen), live = build.evidence, build.sample_weight[here] > 0.0
+        if spec._term_kind == "ordered":  # Special levels map to NaN, off the curve.
+            places, distinct = pd.factorize(x)
+            axis = spec._map_to_numeric(spec._resolved_labels(np.asarray(distinct)))[places]
+        else:
+            axis = where_read(spec, numbers_of(spec, x))
+        seen = [held[here][live] for held in seen]
+        if stretches := claimless_stretches(axis[live], cover[here][live], seen):
+            on = off_stretches(axis, stretches)
+            left_out = int(np.count_nonzero(~on & live))
+    known = [at_end[here][on] for at_end in build.informative]
+    row = _average_row(spec, x[on], None if weight is None else weight[on], known)
+    return {"row": row, "claimless": stretches, "left_out": left_out}
 
 
 def _average_row(
@@ -1643,6 +1690,7 @@ def compile_predictor_design(
     intercept: bool = True,
     centre_held_as_scored: bool = False,
     separation_offset: NDArray | None = None,
+    offset_unread: bool = False,
     parameter: str = "mean",
     claims: LevelClaims | None = None,
     response_ends: tuple = (),
@@ -1686,7 +1734,11 @@ def compile_predictor_design(
     regardless of the separation policy (``separation_boundaries`` is empty under
     ``"ignore"``). Together with ``separation_response`` and ``least_blank_rows``,
     it determines whether blank rows carry enough evidence for a level
-    (``_level_holders``).
+    (``_level_holders``). ``offset_unread`` signals a varying offset that shifts
+    the chance of an informative response without acting as a log-link exposure
+    in ``separation_offset`` (such as on a non-log link, a later parameter, or a
+    multinomial class-odds predictor), disabling claimless-stretch exclusion in
+    ``_average``.
 
     ``first_tensor_id`` numbers this design's discrete tensors from that
     value; equal ids share marginals, so a caller pairing two compiled designs
@@ -1747,6 +1799,7 @@ def compile_predictor_design(
         intercept=intercept,
         centre_held_as_scored=centre_held_as_scored,
         separation_offset=separation_offset,
+        offset_unread=offset_unread,
         parameter=parameter,
         claims=claims,
         response_ends=response_ends,
@@ -1780,13 +1833,11 @@ def compile_predictor_design(
                 term.points = points_block(term.spec, term.x_col, rows.sample_weight)
             blank = getattr(term.spec, "_blank", None)
             if blank is not None and term.spec._term_kind != "categorical":
-                kept = slice(None) if term.kept is None else term.kept
-                known = [at_end[kept] for at_end in build.informative]
-                row, ends = _average_row(term.spec, term.x_col, term.weight, known), None
+                average, ends = _average(build, term), None
                 if isinstance(term.spec, Numeric):
                     x = numbers_of(term.spec, term.x_col)
                     ends = float(x.min()), float(x.max())
-                term.spec._blank = replace(blank, row=row, ends=ends)
+                term.spec._blank = replace(blank, ends=ends, **average)
         _place_main_effect(build, assembly, term, sz_groups.get(name, ()))
 
     # Resolve pending interactions from constructor

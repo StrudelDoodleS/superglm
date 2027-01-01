@@ -815,6 +815,10 @@ def compile_predictors(
     # A row's exposure is in the mean's offset, whichever parameter's responses may stop by chance.
     mean, exposed = parameter_tuple[0], predictor_tuple[0]
     log_link = is_multiplicative(resolve_predictor_link(mean, exposed))
+    # A multinomial class-odds offset shifts one class against the reference rather than exposure.
+    by_class = getattr(separation_response, "ndim", 1) == 2
+    read = mean.name if log_link and not by_class else None
+    offset_unread = any(np.ptp(own) > 0.0 for name, own in resolved_offsets.items() if name != read)
     built: list[CompiledPredictor] = []
     without: dict[Hashable, set] = {}
     # The mean x scale curvature pairs groups of two predictors, so their
@@ -846,6 +850,7 @@ def compile_predictors(
                     separation_boundaries=boundary_tuple[parameter_index],
                     separation_response=of_predictor(separation_response, parameter_index),
                     separation_offset=resolved_offsets[mean.name] if log_link else None,
+                    offset_unread=offset_unread,
                     first_tensor_id=first_tensor_id,
                     # SuperLSS fitted an interaction on a ranged parent before declared
                     # interactions met the pair refusals, and keeps fitting it.

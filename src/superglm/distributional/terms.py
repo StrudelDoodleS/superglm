@@ -153,7 +153,7 @@ from superglm.features.factor_smooth import (
 )
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
-from superglm.features.missing import BLOCK, LEVEL, numbers_of
+from superglm.features.missing import BLOCK, LEVEL, numbers_of, reads_average
 from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -1117,7 +1117,11 @@ def _reference_design(
 def _blank_contrast(
     fitted: Any, parameter: str, term: str, state: Any, spec: Any, robust: bool = False
 ) -> _BlankContrast:
-    """Build the contrast giving ``term``'s blank-row effect on its reporting scale."""
+    """Build the contrast giving ``term``'s blank-row effect on its reporting scale.
+
+    For a factor with per-level numeric slopes, evaluates the fitted blank level at
+    the numeric partners' training averages alongside the other levels.
+    """
     from superglm.model.separated_levels import separated_labels
 
     names = _all_blocks(fitted, parameter, term)
@@ -1132,6 +1136,10 @@ def _blank_contrast(
         base = np.array(_level_inputs([spec], [spec._base_level], np.empty(0, dtype=object)))
         row = row - _own_columns(fitted, state, column, base, *blocks)[0]
         runs_off = spec._base_level in held
+    for average, block in average_slopes(fitted, parameter, term):
+        for at in np.flatnonzero([level == LEVEL for level in spec._non_base]):
+            # Prepend so the blank level's own column stays last for downstream ``own`` checks.
+            columns, row = np.append(block.start + at, columns), np.append(average[at], row)
     rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])
     rows = DesignRows(rows, np.arange(len(row)), (), len(row))
     shown, own = ~_opened(fitted, columns, rows, robust=robust)
@@ -1450,6 +1458,9 @@ def _prepare_term_effect(
     at_blank = None
     if getattr(spec, "_blank", None) is not None:
         at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec, robust)
+        if contrasts is not None and reads_average(spec):
+            # Averaged blank rows receive no interaction slope, so match ``predict()`` directly.
+            effect[-1] = at_blank[1].value(beta)
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:
         added, parts = beside_it
@@ -2372,7 +2383,11 @@ def _blank_notes(fitted: Any, matrix: Matrix, robust: bool) -> dict[str, str]:
                     level = replace(level, se_log_relativity=None)
                 if _all_blocks(fitted, state.name, name)[-1] != name:
                     row = f"{row}[{LEVEL}]"
-            read[name], rows[name] = (spec, level, beta[contrast.columns]), row
+            own = beta[contrast.columns]
+            slopes = average_slopes(fitted, state.name, name) if spec._blank.fitted else ()
+            for average, block in slopes:
+                own = own[-len(average) :] + average * beta[block]
+            read[name], rows[name] = (spec, level, own), row
             alone += [name] if contrast.alone else []
         said = blank_notes(read, reach, counted=counted, alone=alone)
         notes |= {rows[name]: note for name, note in said.items()}
