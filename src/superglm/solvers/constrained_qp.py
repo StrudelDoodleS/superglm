@@ -28,7 +28,6 @@ from superglm._roundoff import TINY, UNIT_ROUNDOFF, gamma
 from superglm.solvers.rank import (
     SHARED_RANK_POLICY,
     RankDecomposition,
-    _eigensolver_relative_bar,
     _symmetric_part,
     decompose_factor,
     decompose_gram,
@@ -1803,16 +1802,12 @@ def _solve_qp(
         # get their own floors; see _null_space_mass.
         structural_mass, spectral_mass = _null_space_mass(decomposition, g)
         spectral_floor = _consistency_floor(decomposition)
-        # For H = X'X and g = X'z, a dropped direction v has ||Xv||^2 up to the relative rank
-        # cutoff times ||H||, so by Cauchy-Schwarz |v'g| <= ||Xv|| ||z|| scales as sqrt(cutoff).
-        cut = math.sqrt(_eigensolver_relative_bar(decomposition.width))
-        dropped_floor = max(spectral_floor, _NULL_BASIS_ACCURACY_SLACK * cut)
         structural_breach = structural_mass > _STRUCTURAL_CONSISTENCY_FLOOR
-        if structural_breach or spectral_mass > dropped_floor:
+        if structural_breach or spectral_mass > spectral_floor:
             kind, mass, floor = (
                 ("a structurally aliased column", structural_mass, _STRUCTURAL_CONSISTENCY_FLOOR)
                 if structural_breach
-                else ("a truncated spectral direction", spectral_mass, dropped_floor)
+                else ("a truncated spectral direction", spectral_mass, spectral_floor)
             )
             raise NullSpaceDescentError(
                 "solve_constrained_qp: H is rank-deficient (rank "
@@ -1827,11 +1822,10 @@ def _solve_qp(
                 "exists that this solver cannot reach: doing so needs a "
                 "null-space descent direction, which is a filed follow-up "
                 "rather than a capability it has today. Regularize H (for "
-                "example add a ridge term) or drop the aliased columns."
+                "example add a ridge term) or drop the aliased columns. A column "
+                "almost equal to another, such as the same values kept at 32-bit "
+                "and 64-bit precision, causes this: leave one of the two out."
             )
-        if spectral_mass > spectral_floor:
-            # Remove the truncated-direction gradient so beta_unc solves H_sym @ beta = g.
-            g = H_sym @ beta_unc
 
     abs_A = None if _structure is None else _structure.abs_entries
     # No constraints, or none the unconstrained solve breaks: it is the answer.

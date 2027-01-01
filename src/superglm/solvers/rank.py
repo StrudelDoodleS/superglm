@@ -127,7 +127,11 @@ SHARED_RANK_POLICY = RankPolicy(
     # supplies no bound, such as every scalar ``SuperGLM`` fit, decides as under
     # version 4 and records version 5. A stored decomposition keeps the version
     # that decided it; nothing compares it with this one on load.
-    version=5,
+    # NEON: Version 6. ``decompose_gram_if_authoritative(rows=...)`` leaves a Gram whose smallest
+    # eigenvalue is within the rounding of summing its rows to the row factor. Every scalar
+    # ``SuperGLM`` fit gives its row count, so a multiple of a column that the sums lifted over
+    # the cut is now dropped. The thresholds are unchanged.
+    version=6,
     factor_rcond=float(np.sqrt(_EPS)),
     gram_rcond=float(_EPS),
     certification_band=32.0,
