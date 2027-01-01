@@ -1,0 +1,199 @@
+"""One product's passes over the bundles, and how threads share them.
+
+:func:`add_up` takes a source of centred tables, :class:`RowSums` (``Z' rows``) or :func:`signs`
+(random coefficients), and adds what the tables give to every row.
+
+Threads never split a sum. One thread fills and centres a bundle's tables, one reads a key's
+values, and one adds them to a block of rows, taking the keys in order; so every sum is formed in
+the same order whatever the number of threads.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from itertools import pairwise
+
+import numpy as np
+from numpy.typing import NDArray
+
+from superglm._blas_threads import pooled_blas_threads
+from superglm._parallel import fit_pool, parallel_config, pooled_for
+from superglm.all_pairs import pair_tables
+from superglm.all_pairs.block_ops import BLOCK, BLOCK_BYTES
+from superglm.all_pairs.level_table import LevelTable
+from superglm.all_pairs.row_keys import RowKeys
+
+# Multi-thread buffer caps (in 16-double blocks): tables held concurrently and read-back values
+# buffered before row accumulation. Oversized bundles or keys run alone.
+TABLE_BLOCKS, VALUE_BLOCKS = 1 << 20, 1 << 18
+_LINE = 64  # cache-line bytes
+#: Row-piece size per thread; summation order follows this, so it is fixed rather than a setting.
+PIECE = 1 << 13
+
+
+class Threads:
+    """The threads a kernel runs its passes on."""
+
+    def __init__(self, count: int):
+        self.count = count
+
+    @contextmanager
+    def pool(self) -> Iterator[None]:
+        """Keep the threads until the end of the block, and BLAS on one thread meanwhile."""
+        # Each section holds BLAS at one thread; held here too, that costs them nothing.
+        with parallel_config(n_jobs=self.count), fit_pool(), pooled_blas_threads():
+            yield
+
+    def each(self, job: Callable, items) -> list:
+        """``[job(item), ...]``, the items started in order, inside :meth:`pool`."""
+        return pooled_for(job, list(items), 0, long_items=True)
+
+    def over_rows(self, job: Callable[[slice], tuple], rows: int, chunk: int | None = None) -> list:
+        """Sum the tuple of arrays returned by ``job`` over fixed :data:`PIECE`-row blocks in order."""
+
+        def piece(start):
+            stop, step = min(start + PIECE, rows), chunk or PIECE
+            return _summed(job(slice(i, min(i + step, stop))) for i in range(start, stop, step))
+
+        with self.pool():
+            return _summed(self.each(piece, range(0, rows, PIECE)))
+
+
+def _summed(parts) -> list:
+    return [sum(arrays) for arrays in zip(*parts, strict=True)]
+
+
+class RowSums:
+    """A source of pair tables summed from sixteen row vectors, ``rows[:, first : first + 16]``."""
+
+    def __init__(self, rows, first: int, keys: RowKeys, levels: LevelTable, threads: Threads):
+        self._keys, self._levels = keys, levels
+        self._blocks, self._key_sums = _on_lines(rows, first), np.empty((keys.keys[-1], BLOCK))
+
+        def sum_bundle(ends):
+            pair_tables.sum_rows(self._blocks, keys, ends[0], ends[1], self._key_sums)
+
+        threads.each(sum_bundle, pairwise(keys.keys))
+        self._sums = np.empty((levels.first[-1], BLOCK))
+        pair_tables.sum_levels(self._key_sums, keys, self._sums)
+        self._total = np.ones((1, len(rows))) @ self._blocks
+
+    def __call__(self, bundle: int, tables: NDArray) -> tuple[NDArray, NDArray]:
+        """Fill ``tables`` with values; returns the margins and the constant that go with them."""
+        work = aligned_blocks(self._levels.first[-1] + self._keys.joints[-1])
+        pair_tables.fill_tables(
+            self._blocks, self._key_sums, self._keys, self._levels, bundle, tables, work
+        )
+        given = self._levels, self._sums, self._total
+        return _centred(pair_tables.centre_tables, given, bundle, tables)
+
+
+def signs(seed: int, commonest: NDArray, levels: LevelTable, first: int) -> Callable:
+    """A source, as :class:`RowSums`, of random signs for probes ``first`` to ``first + 15``."""
+    return partial(_centred, pair_tables.sign_tables, (levels, commonest, seed, first))
+
+
+def _centred(compiled, given: tuple, bundle: int, tables: NDArray) -> tuple[NDArray, NDArray]:
+    levels = given[0]
+    margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
+    compiled(*given, bundle, tables, margins, constant, aligned_blocks(levels.largest + 1))
+    return margins, constant
+
+
+def add_up(source, keys: RowKeys, levels: LevelTable, threads: Threads) -> NDArray:
+    """``(rows, 16)``: the sum of all pairs' values for each of the rows that ``keys`` lists."""
+    out, blocks = aligned_blocks(keys.edges[-1]), [slice(*ends) for ends in pairwise(keys.edges)]
+    margins, constant = np.zeros((levels.first[-1], BLOCK)), np.zeros((1, BLOCK))
+    batches = table_batches(levels, threads)
+    room = aligned_blocks(largest_run(levels.tables, batches))
+    threads.each(lambda rows: out[rows].fill(0.0), blocks)
+    for first, last in batches:
+        places = pairwise(levels.tables[first : last + 1] - levels.tables[first])
+        tables = {first + i: room[slice(*ends)] for i, ends in enumerate(places)}
+        for own in threads.each(lambda bundle: source(bundle, tables[bundle]), tables):  # noqa: B023
+            margins += own[0]
+            constant += own[1]
+        read = partial(_read, keys, levels, margins, tables)
+        if threads.count == 1:
+            for bundle in tables:
+                read(out, None, (bundle, *keys.keys[bundle : bundle + 2]))
+        else:
+            _read_in_rounds(read, keys, range(first, last), out, threads)
+    threads.each(lambda rows: np.add(out[rows], constant, out=out[rows]), blocks)
+    return out
+
+
+def _read(keys, levels, margins, tables: dict, out, base, piece: tuple[int, int, int]) -> None:
+    """Read ``piece`` ``(bundle, first_key, last_key)`` into ``out``.
+
+    When ``base`` is ``None``, adds directly onto rows of ``out``. Otherwise writes values in
+    key-row order into ``out`` relative to row-list offset ``base``.
+    """
+    bundle, first, last = piece
+    if base is not None:
+        out = out[keys.row_start[first] - base :]
+    work = aligned_blocks(levels.first[-1] + keys.joints[-1])
+    pair_tables.read_tables(
+        out, base is None, margins, first, last, keys, levels, bundle, tables[bundle], work
+    )
+
+
+def _read_in_rounds(read, keys: RowKeys, bundles: range, out, threads: Threads) -> None:
+    """Multi-thread read-back in rounds capped by :data:`VALUE_BLOCKS`, then per-thread row addition."""
+    pieces = keys.pieces(bundles, VALUE_BLOCKS // (4 * threads.count))
+    if not pieces:
+        return  # every row is at the commonest level of all these columns
+    starts = keys.row_start[[first for _, first, _ in pieces] + [pieces[-1][2]]]
+    rounds = _runs(np.diff(starts), VALUE_BLOCKS)
+    values = aligned_blocks(largest_run(starts, rounds))
+    for start, stop in rounds:
+        first, last = pieces[start][1], pieces[stop - 1][2]
+        threads.each(partial(read, values, starts[start]), pieces[start:stop])
+        add = partial(pair_tables.add_values, out, values, keys, first, last)
+        threads.each(add, range(threads.count))
+
+
+def table_batches(levels: LevelTable, threads: Threads) -> list[tuple[int, int]]:
+    """Consecutive bundles whose tables are held at once: one alone when one thread runs."""
+    return _runs(np.diff(levels.tables), TABLE_BLOCKS if threads.count > 1 else 0)
+
+
+def _runs(sizes, most: int) -> list[tuple[int, int]]:
+    """Split a list into runs ``(start, stop)`` whose sizes add to ``most`` or less, one item at least."""
+    runs, start, total = [], 0, 0
+    for i, size in enumerate(sizes):
+        if i > start and total + size > most:
+            runs.append((start, i))
+            start, total = i, 0
+        total += int(size)
+    return [*runs, (start, len(sizes))] if len(sizes) else []
+
+
+def largest_run(starts, runs: list[tuple[int, int]]) -> int:
+    """The most places any run covers, where item ``i`` covers ``starts[i]`` to ``starts[i + 1]``."""
+    return max((int(starts[stop] - starts[start]) for start, stop in runs), default=0)
+
+
+def aligned_blocks(count: int) -> NDArray[np.float64]:
+    """Return uninitialised ``(count, 16)`` float64 array aligned to a 64-byte cache line.
+
+    NumPy's default 16-byte alignment makes a 128-byte block span three cache lines instead of two,
+    defeating two-line prefetching.
+    """
+    size = int(count) * BLOCK_BYTES
+    raw = np.empty(size + _LINE, np.uint8)
+    start = -raw.ctypes.data % _LINE
+    return raw[start : start + size].view(np.float64).reshape(-1, BLOCK)
+
+
+def _on_lines(rows, first: int) -> NDArray[np.float64]:
+    """Sixteen columns of ``rows`` from ``first`` on cache lines, zero past the last; a copy unless they are."""
+    if rows.shape[1] == BLOCK and rows.flags.c_contiguous and rows.ctypes.data % _LINE == 0:
+        return rows
+    blocks = aligned_blocks(len(rows))
+    taken = rows[:, first : first + BLOCK]
+    blocks[:, : taken.shape[1]] = taken
+    blocks[:, taken.shape[1] :] = 0.0
+    return blocks

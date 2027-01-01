@@ -38,7 +38,7 @@ ENTRY_POINTS = frozenset(
     }
 )
 DISPATCHER_ENTRY_POINTS = frozenset({"njit", "jit"})
-TYPED_HELPER_ENTRY_POINTS = frozenset({"overload", "register_jitable"})
+TYPED_HELPER_ENTRY_POINTS = frozenset({"overload", "register_jitable", "intrinsic"})
 
 
 def _numba_bindings(tree: ast.Module) -> tuple[dict[str, str], set[str]]:

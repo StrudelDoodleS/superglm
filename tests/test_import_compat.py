@@ -1319,10 +1319,42 @@ _FIRST_USE: dict[str, str] = {
         ),
         "generated with the declaration; the family writes its own, minus the log response, in NumPy",
     ),
+    **dict.fromkeys(
+        (
+            *(
+                "superglm.all_pairs.pair_tables." + name
+                for name in (
+                    "sum_rows",
+                    "sum_levels",
+                    "fill_tables",
+                    "_exchange",
+                    "read_tables",
+                    "add_values",
+                    "centre_tables",
+                    "_copy_whole",
+                    "_drop_unseen",
+                    "_take_off",
+                    "_split_values",
+                    "sign_tables",
+                    "_mix",
+                    "_join",
+                    "_code",
+                )
+            ),
+            *(
+                "superglm.all_pairs.designs." + name
+                for name in ("add_levels", "sum_levels", "count_pairs")
+            ),
+            *("superglm.all_pairs.row_keys." + name for name in ("_list_rows", "_list_partners")),
+        ),
+        "the all-pairs term's kernels: private so far, and nothing in the package imports them",
+    ),
     "superglm.distributional.kernels._severity_primitives.invexpm1": (
         "a generator primitive no shipped kernel calls: Lomax's log-CDF differentiates in log "
         "cumulative hazard instead, and only the test fixtures' log-sum-exp engine reads it"
     ),
+    "superglm.all_pairs.direct._add_rows": "the all-pairs term's exact route, which no public model "
+    "reaches yet: only superglm.all_pairs.reml.fit_pairs calls it",
 }
 
 _WARMUP_CENSUS = r"""

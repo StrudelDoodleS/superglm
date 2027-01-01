@@ -468,6 +468,12 @@ def test_the_factor_smooth_moment_operators_read_every_chunk(discrete):
 # Each named test fails when the loop drops the rows after its first chunk (checked by
 # mutation); a new chunked loop fails the test below until its boundary test is named.
 BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
+    "all_pairs/kernel.py::PairKernel._add_up": (
+        "test_all_pairs_kernel.py::test_product_matches_explicit_columns"
+    ),
+    "all_pairs/kernel.py::PairKernel.tables": (
+        "test_all_pairs_kernel.py::test_tables_add_up_to_the_product"
+    ),
     "_family_rows.py::_run": (
         "test_family_rows.py::test_a_compiled_state_has_the_bits_of_the_reference",
         "test_family_rows.py::test_compiled_working_rows_have_the_bits_of_the_reference",
@@ -557,6 +563,25 @@ BOUNDARY_TESTS: dict[str, str | tuple[str, ...]] = {
     ),
     "_parallel.py::pooled_row_blocks": (
         "test_chunk_boundaries_design.py::test_pooled_row_blocks_partition_the_rows"
+    ),
+    "all_pairs/direct.py::DirectPairs.__init__": (
+        "test_all_pairs_solver.py::test_chunks_of_rows_and_named_columns_change_nothing"
+    ),
+    "all_pairs/designs.py::LevelEffects.__init__": (
+        "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns"
+    ),
+    "all_pairs/designs.py::LevelEffects.gather": (
+        "test_all_pairs_designs.py::test_level_effects_match_indicators"
+    ),
+    "all_pairs/designs.py::LevelEffects.adder": (
+        "test_all_pairs_designs.py::test_level_effects_match_indicators"
+    ),
+    "all_pairs/designs.py::_cross": (
+        "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns"
+    ),
+    "all_pairs/passes.py::Threads.over_rows": (
+        "test_all_pairs_designs.py::test_stacked_blocks_match_their_explicit_columns",
+        "test_all_pairs_solver.py::test_chunks_of_rows_and_named_columns_change_nothing",
     ),
     "curve_diagnostics.py::_read": (
         "test_curve_check.py::test_rows_read_in_blocks_give_the_table_one_reading_gives"
