@@ -395,10 +395,10 @@ def test_a_total_carries_the_rounding_of_its_own_sum(from_rows):
         inverse = solved.pseudo_inverse()
         if from_rows:
             free = np.zeros(40, dtype=bool)
-            read = _influence_from_rows(rows, root, free, ~free, solved.growth(40))
+            read = _influence_from_rows(rows, root, free, ~free, 40)
             total, rounding = read.total, read.rounding
         else:
-            total = influence_diagonals(solved, inverse, data, penalty, 40).total
+            total = influence_diagonals(solved, data, penalty, 40, inverse=inverse).total
             rounding = solved.rounding(np.diag(inverse @ penalty @ inverse), 40)
         squares = [[Fraction(value) ** 2 for value in part] for part in roots]
         exact = sum(d / (d + s) for d, s in zip(*squares, strict=True))
@@ -701,7 +701,7 @@ def test_an_edf_read_through_the_penalty_is_exact_beside_free_copies(on_face):
     Mutation: skipping ``_influence_through_penalty`` in ``influence_diagonals`` or
     ``influence_on_face``, or leaving ``edf1`` as ``None``, fails this test.
     """
-    from superglm.solvers.rank import influence_diagonals, influence_on_face
+    from superglm.solvers.rank import influence_diagonals
 
     rng = np.random.default_rng(0)
     rows = np.linalg.qr(rng.normal(size=(50, 4)))[0]
@@ -723,12 +723,10 @@ def test_an_edf_read_through_the_penalty_is_exact_beside_free_copies(on_face):
             np.r_[0.0, 1.0, 1.0, np.diag(2.0 * influence - influence @ influence)],
         )
         on_face = root @ np.linalg.pinv(face)
-        read = influence_on_face(
-            solved, data, penalty, face, 2000, None, lambda: on_face, np.ones(5)
-        )
+        data, penalty = (face @ part @ face.T for part in (data, penalty))
+        read = influence_diagonals(solved, data, penalty, 2000, None, lambda: on_face, face=face)
     else:
-        inverse = solved.pseudo_inverse()
-        read = influence_diagonals(solved, inverse, data, penalty, 2000, None, lambda: root)
+        read = influence_diagonals(solved, data, penalty, 2000, None, lambda: root)
     assert solved.rounding(np.diag(solved.pseudo_inverse()), 2000) > 1e-5
     np.testing.assert_allclose(read.edf, exact[0], atol=1e-10)
     np.testing.assert_allclose(read.edf1, exact[1], atol=1e-10)
@@ -776,8 +774,7 @@ def test_an_edf_read_through_a_coupled_penalty_carries_its_error():
         root = 30.0 * np.hstack((np.zeros((4, 1)), np.diff(np.eye(5), axis=0)))
         data, penalty = rows.T @ rows, root.T @ root
         solved = decompose_gram(data + penalty)
-        inverse = solved.pseudo_inverse()
-        read = influence_diagonals(solved, inverse, data, penalty, 2000, None, lambda: root)
+        read = influence_diagonals(solved, data, penalty, 2000, None, lambda: root)
         assert read.edf1 is not None  # read through the penalty
         assert abs(read.total - _exact_total(rows, root)) <= read.rounding < 1e-5
 
@@ -815,7 +812,7 @@ def test_an_error_read_from_the_rows_grows_with_their_number(on_basis):
     Mutation: leaving ``growth`` out of ``_influence_from_rows`` or ``influence_on_basis`` fails
     its case.
     """
-    from superglm.solvers.rank import _growth, _influence_from_rows, influence_on_basis
+    from superglm.solvers.rank import _influence_from_rows, influence_on_basis
 
     rows, root = np.random.default_rng(0).normal(size=(6, 3)), np.diag([1.0, 2.0, 3.0])
     scale = np.linalg.norm(np.vstack((rows, root)), axis=0)
@@ -824,7 +821,7 @@ def test_an_error_read_from_the_rows_grows_with_their_number(on_basis):
         if on_basis:
             return influence_on_basis(rows, root, np.eye(3), scale, n).rounding
         free = np.zeros(3, dtype=bool)
-        return _influence_from_rows(rows, root, free, ~free, _growth(3, n)).rounding
+        return _influence_from_rows(rows, root, free, ~free, n).rounding
 
     # past the spacing of the total, a thousand times the rows carry a thousand times the error
     assert rounding(10**9) / rounding(10**6) == pytest.approx(1e3, rel=1e-2)
@@ -1367,12 +1364,13 @@ def test_an_unpenalised_face_needs_no_inverse(monkeypatch):
 
     Mutation: dropping the early return for an unpenalised face in ``influence_on_face`` raises.
     """
-    from superglm.solvers.rank import RankDecomposition, influence_on_face
+    from superglm.solvers.rank import RankDecomposition, influence_diagonals
 
     face, data = np.eye(4)[:, 1:], np.eye(3) + 0.5
     solved = decompose_gram(data)
     monkeypatch.setattr(RankDecomposition, "pseudo_inverse", lambda _: pytest.fail("inverted"))
-    read = influence_on_face(solved, data, np.zeros((3, 3)), face, 10, None, None, np.ones(4))
+    data = face @ data @ face.T
+    read = influence_diagonals(solved, data, np.zeros((4, 4)), 10, face=face)
     assert (list(read.edf), read.total, read.rounding) == ([0.0, 1.0, 1.0, 1.0], 3.0, 0.0)
 
 
@@ -1520,17 +1518,18 @@ def test_each_edf_is_read_off_the_smaller_of_data_and_penalty(on_face):
     Mutation: always reading ``D`` or always reading ``S`` in ``influence_diagonals`` or
     ``influence_on_face`` fails its case.
     """
-    from superglm.solvers.rank import influence_diagonals, influence_on_face
+    from superglm.solvers.rank import influence_diagonals
 
     data = np.array([[1.0, 1.0, 0.0], [1.0, 1.0 + 1e-6 / 3.0, 0.0], [0.0, 0.0, 1.0]])
     penalty = np.diag([0.0, 0.0, 2.0**40])
     split = decompose_gram(data + penalty)
     if on_face:
         face = np.eye(4)[:, 1:]
-        held, *edf = influence_on_face(split, data, penalty, face, 2000, None, None, np.ones(4)).edf
+        data, penalty = (face @ part @ face.T for part in (data, penalty))
+        held, *edf = influence_diagonals(split, data, penalty, 2000, face=face).edf
         assert held == 0.0
     else:
-        edf, *_ = influence_diagonals(split, split.pseudo_inverse(), data, penalty, 2000)
+        edf, *_ = influence_diagonals(split, data, penalty, 2000)
     np.testing.assert_array_equal(edf[:2], 1.0)
     assert edf[2] == pytest.approx(1.0 / (1.0 + 2.0**40), rel=8 * U, abs=0)
 
@@ -1962,8 +1961,7 @@ def test_copies_solved_together_keep_their_coupling_to_the_penalty(monkeypatch):
     solved = decompose_factor(np.vstack((rows, root)))
     assert (solved.rank, np.count_nonzero(solved.structural_aliases)) == (2, 0)
     data, penalty = rows.T @ rows, root.T @ root
-    inverse = solved.pseudo_inverse()
-    read = influence_diagonals(solved, inverse, data, penalty, 6, lambda: rows, lambda: root)
+    read = influence_diagonals(solved, data, penalty, 6, lambda: rows, lambda: root)
 
     basis, scale = solved.equilibrated_basis(), solved.column_scale
     stacked = np.vstack((rows, root)) / scale @ basis
@@ -2001,7 +1999,7 @@ def test_copies_solved_together_are_not_read_through_the_penalty(monkeypatch):
         together += 1
         data, penalty, inverse = rows.T @ rows, root.T @ root, solved.pseudo_inverse()
         assert 1e-5 < solved.rounding(np.diag(inverse), 30) < 1.0
-        read = influence_diagonals(solved, inverse, data, penalty, 30, lambda: rows, lambda: root)
+        read = influence_diagonals(solved, data, penalty, 30, lambda: rows, lambda: root)
 
         basis, scale = solved.equilibrated_basis(), solved.column_scale
         stacked = np.vstack((rows, root)) / scale @ basis

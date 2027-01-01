@@ -334,12 +334,12 @@ def _legacy_active_state(model, solver, W: NDArray):
         profile_inverse,
         lambda sharp=False: influence_diagonals(
             profile_rank,
-            profile_inverse,
             centered.data_gram,
             centered.penalty,
             design.n,
             lambda: grouped_weighted_factor(design, W, center=centre, center_lo=centre_lo),
             partial(centered_penalty_factor, centered),
+            inverse=profile_inverse,
             sharp=sharp,
         ),
         data_rank,

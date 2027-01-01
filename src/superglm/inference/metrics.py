@@ -115,7 +115,6 @@ from superglm.solvers.rank import (
     diagonal_of_square,
     face_pseudo_inverse,
     influence_diagonals,
-    influence_on_face,
     selected_group_name_set,
     streamed_weighted_factor,
 )
@@ -289,30 +288,6 @@ def _centred_rows(design: MetricsDesign, W: NDArray) -> NDArray:
     center, center_lo = _centre_pair(design, W)
     return streamed_weighted_factor(
         iter_dense_chunks(design), W, center=center, center_lo=center_lo
-    )
-
-
-def _face_influence(profile: tuple, root: NDArray, W: NDArray, scale: NDArray):
-    """Return :class:`Influence` on an active constraint face for a re-formed face profile.
-
-    ``profile`` is ``(rows, face, decomposition, data_gram)`` from
-    ``ModelMetrics._reformed_ranks``, with full-coordinate quadratic penalty root ``root``
-    (``P'P = S``), working weights ``W`` and full-coordinate column scale ``scale``
-    (``sqrt(diag(D + S))``). Projects ``root`` onto the face and calls :func:`influence_on_face`
-    with lazy projected rows from :func:`_centred_rows`. Evaluated while re-forming covariance
-    so ``ModelMetrics`` stores no unpicklable closure.
-    """
-    rows, face, decomposition, data_gram = profile
-    projected = root @ face
-    return influence_on_face(
-        decomposition,
-        data_gram,
-        projected.T @ projected,
-        face,
-        len(W),
-        partial(_centred_rows, rows, W),
-        lambda: root,
-        scale,
     )
 
 
@@ -1794,7 +1769,6 @@ class ModelMetrics:
             profile_rank,
             partial(_coefficient_estimability, data_rank, self._groups, active_groups, len(beta)),
         )
-
         self.__dict__["_intercept_centre"] = centre = _active_centre(
             XtW1, W, self._groups, active_groups, len(beta), centre_shift
         )
@@ -1815,23 +1789,16 @@ class ModelMetrics:
                 X_a, W, centered_data_gram, XtW1, S_active, data_rank, profile_rank, face, root
             ),
         )
-        self.__dict__["_reformed_influence"] = (
-            influence_diagonals(
-                profile_rank,
-                augmented[1:, 1:],
-                centered_data_gram,
-                S_active,
-                len(W),
-                partial(_centred_rows, X_a, W),
-                root,
-            )
-            if face is None
-            else _face_influence(
-                self.__dict__["_face_profile"],
-                root(),
-                W,
-                np.sqrt(np.diag(centered_data_gram) + np.diag(S_active)),
-            )
+        rows = X_a if face is None else self.__dict__["_face_profile"][0]
+        self.__dict__["_reformed_influence"] = influence_diagonals(
+            profile_rank,
+            centered_data_gram,
+            S_active,
+            len(W),
+            partial(_centred_rows, rows, W),
+            root,
+            face=face,
+            inverse=augmented[1:, 1:] if face is None else None,
         )
         return inverse, augmented
 

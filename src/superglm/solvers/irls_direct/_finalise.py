@@ -15,7 +15,6 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
-import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from superglm._roundoff import EPS as _EPS_FLOAT
@@ -44,7 +43,6 @@ from superglm.solvers.rank import (
     face_pseudo_inverse,
     influence_diagonals,
     influence_on_basis,
-    influence_on_face,
     weights_fingerprint,
 )
 
@@ -254,30 +252,18 @@ def _feature_edf(
     """Return per-coefficient EDF, optional ``edf1``, slope total and rounding for ``centered``.
 
     ``n`` is the number of data rows; ``sharp=True`` forces the row route on penalised fits.
-    Off an active constraint face, calls :func:`influence_diagonals` (reusing ``inverse`` if
-    given, with lazy ``data_rows()``). On a face ``Z``, projects ``D`` and ``S`` with sparse
-    ``Z`` and calls :func:`influence_on_face` with full-coordinate ``sqrt(diag(H))``. Non-finite
-    entries rescale by ``diag(2^k_j)`` off a face (van der Sluis 1969, scaling ``data_rows``
-    and penalty root by the same powers of two) or one power of two on a face.
+    Non-finite entries of :func:`influence_diagonals` rescale by ``diag(2^k_j)`` off a face
+    (van der Sluis 1969) or one power of two on a face.
     ``factor(exponent)`` returns the augmented factor off a face or projected rows on one at
     scale ``2^-exponent``.
     """
     root = partial(centered_penalty_factor, centered)
-    scale = np.sqrt(np.maximum(np.diag(centered.hessian), 0.0))
     parts = centered.data_gram, centered.penalty
+    rows = data_rows if face is None else partial(factor, 0)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        if face is None:
-            inverse = decomposition.pseudo_inverse() if inverse is None else inverse
-            found = influence_diagonals(
-                decomposition, inverse, *parts, n=n, data_rows=data_rows, root=root, sharp=sharp
-            )
-        else:
-            basis = sp.csr_array(face)  # nearly all unit vectors
-            data, penalty = (basis.T @ part @ basis for part in parts)
-            rows = partial(factor, 0)
-            found = influence_on_face(
-                decomposition, data, penalty, face, n, rows, root, scale, sharp=sharp
-            )
+        found = influence_diagonals(
+            decomposition, *parts, n, rows, root, face=face, inverse=inverse, sharp=sharp
+        )
     if np.all(np.isfinite(found.edf)):
         return found
     hessian = centered.hessian
@@ -296,23 +282,22 @@ def _feature_edf(
         scaled = tuple(np.ldexp(part, pair) for part in parts)
         return influence_diagonals(
             equilibrated,
-            equilibrated.pseudo_inverse(),
             *scaled,
-            n=n,
-            data_rows=data_rows and (lambda: np.ldexp(data_rows(), shift)),
-            root=lambda: np.ldexp(root(), shift),
+            n,
+            lambda: np.ldexp(rows(), shift),
+            lambda: np.ldexp(root(), shift),
             sharp=sharp,
         )
     exponent = math.frexp(largest)[1]
     scaled = decompose_gram_if_authoritative(
         _on_face(np.ldexp(hessian, -exponent), face), psd_by_construction=True
     )
-    scale = np.sqrt(np.ldexp(np.maximum(np.diag(hessian), 0.0), -exponent))
     if scaled is None:
+        scale = np.sqrt(np.ldexp(np.maximum(np.diag(hessian), 0.0), -exponent))
         return influence_on_basis(factor(exponent), root(exponent), face, scale, n)
-    data, penalty = (np.ldexp(part, -exponent) for part in (data, penalty))
+    parts = (np.ldexp(part, -exponent) for part in parts)
     rows, root = partial(factor, exponent), partial(root, exponent)
-    return influence_on_face(scaled, data, penalty, face, n, rows, root, scale, sharp=sharp)
+    return influence_diagonals(scaled, *parts, n, rows, root, face=face, sharp=sharp)
 
 
 def _retained_rank_info(

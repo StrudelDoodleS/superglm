@@ -2444,7 +2444,6 @@ def _fit_pirls_inner(
     if has_inference_curvature:
         selected_edf, selected_edf1, slope_edf, edf_rounding = influence_diagonals(
             augmented_rank,
-            augmented_rank.pseudo_inverse(),
             centered.data_gram,
             centered.penalty,
             selected_dm.n,

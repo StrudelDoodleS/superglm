@@ -10,7 +10,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from functools import partial
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
@@ -227,14 +226,6 @@ def _safe_column_norms(matrix: NDArray) -> NDArray:
     return norms
 
 
-def diagonal_of_product(left: NDArray, right: NDArray) -> NDArray:
-    """Return ``diag(left @ right)`` with an O(p²) contraction.
-
-    Uses p² multiplications for square p-by-p matrices without forming the p-by-p product.
-    """
-    return np.einsum("ij,ji->i", left, right)
-
-
 # Above 1e-5 (``solve_rounding``) the three decimal places ``summary()`` prints for EDF are at
 # risk, so EDF is read through the penalty (below 1) or from the row factors.
 _EDF_ROUNDING = 1e-5
@@ -282,56 +273,72 @@ def solve_rounding(inflation: float, rank: int, n: int) -> float:
 
 def influence_diagonals(
     decomposition: RankDecomposition,
-    inverse: NDArray,
     data_gram: NDArray,
     penalty: NDArray,
     n: int,
-    data_rows: Callable[[], NDArray] | None = None,
+    rows: Callable[[], NDArray] | None = None,
     root: Callable[[], NDArray] | None = None,
     *,
+    face: NDArray | None = None,
+    inverse: NDArray | None = None,
     sharp: bool = False,
 ) -> Influence:
     """Return EDF, optional ``edf1``, slope total and rounding error for ``F = (D + S)^+ D``.
 
-    ``D`` is the centred data Gram (``data_gram``), ``S`` the quadratic penalty (``penalty``),
-    ``n`` the number of data rows, and ``decomposition`` and ``inverse`` belong to ``H = D + S``
-    in the same coordinates. Unpenalised fits return ``solved_shares()`` for both diagonals,
-    ``float(decomposition.rank)`` and ``0.0`` rounding.
+    ``D`` is the centred data Gram (``data_gram``), ``S`` the quadratic penalty (``penalty``) and
+    ``n`` the number of data rows. ``face`` is an orthonormal basis ``Z`` of the coefficients
+    binding shape rules leave free. ``decomposition`` belongs to ``Z'(D + S)Z`` and ``rows()``
+    gives ``R_Z`` with ``R_Z' R_Z = Z' D Z`` (``D + S`` and ``R'R = D`` off a face); ``root()``
+    gives the full-coordinate quadratic penalty root ``P`` (``P'P = S``).
 
     Penalised fits try up to three readings:
 
     1. Formed matrices: reads each entry from the smaller diagonal of ``D`` and ``S`` in O(p²),
-       leaving ``edf1`` as ``None`` and ``formed = decomposition.rounding(diag(H^+), n)``.
-    2. Through the penalty (:func:`_influence_through_penalty`): runs when ``root`` is given,
-       ``sharp`` is ``False``, no copies are solved together (``shares`` is the solved block's
-       identity) and ``_EDF_ROUNDING < formed < 1``. At 1 or above, the matrices do not resolve
+       leaving ``edf1`` as ``None``.
+    2. Through the penalty (:func:`_influence_through_penalty`): runs when no copies are solved
+       together and ``_EDF_ROUNDING < formed < 1``. At 1 or above, the matrices do not resolve
        ``H`` and the fit skips straight to its rows.
-    3. Row factors: runs when ``data_rows`` (``R'R = D``) and ``root`` (``P'P = S``) are given
-       and ``sharp`` is ``True`` or :func:`edf_needs_rows` triggers — via
-       :func:`_influence_from_rows` for one solved block or :func:`influence_on_basis` in
-       equilibrated coordinates for copies solved together.
+    3. Row factors: runs when ``sharp`` is ``True`` or :func:`edf_needs_rows` triggers, via
+       :func:`_influence_from_rows` for one solved block or :func:`influence_on_basis`.
+
+    A deficient face, or one whose rank a row factor decided, goes straight to its rows, since
+    the formed matrices did not decide it.
     """
-    shares = decomposition.solved_shares()
-    if not np.any(penalty):
-        return Influence(shares, shares.copy(), float(decomposition.rank), 0.0)
-    edf = diagonal_of_product(inverse, data_gram)
-    light = np.diag(penalty) <= np.diag(data_gram)
-    edf[light] = (shares - diagonal_of_product(inverse, penalty))[light]
-    formed = decomposition.rounding(np.diag(inverse), n)
-    found = Influence(edf, None, float(np.sum(edf)), formed)
+    shares, scale = decomposition.solved_shares(), decomposition.column_scale
+    active, whole, reach, lift = scale > 0.0, shares, scale, None
+    copied = decomposition.rank < np.count_nonzero(active)
+    if face is not None:
+        lift = sp.csr_array(face)  # nearly all unit vectors
+        scale = np.sqrt(np.maximum(np.diag(data_gram) + np.diag(penalty), 0.0))
+        whole, reach = np.sum(face * face * shares, axis=1), np.abs(face).T @ scale
+        data_gram, penalty = (lift.T @ part @ lift for part in (data_gram, penalty))
+    if not np.any(penalty) and (face is None or not copied):
+        return Influence(whole, whole.copy(), float(decomposition.rank), 0.0)
     solved = shares == 1.0
     together = np.count_nonzero(solved) != decomposition.rank
-    if root is not None and not together and not sharp and 1.0 > formed > _EDF_ROUNDING:
-        found = _influence_through_penalty(decomposition, root(), shares, n, formed)
-    if data_rows is None or root is None or not (sharp or edf_needs_rows(found)):
-        return found
+    if not sharp and (face is None or not (copied or decomposition.method == "qr_svd")):
+        half = inverse = decomposition.pseudo_inverse() if inverse is None else inverse
+        kept, lost, light = data_gram, penalty, np.diag(penalty) <= np.diag(data_gram)
+        if face is not None:
+            half, kept, lost = (lift @ part for part in (half, kept, lost))
+            light = np.sum(lost * face, axis=1) <= np.sum(kept * face, axis=1)
+        edf = np.einsum("ij,ij->i", half, kept)
+        edf[light] = (whole - np.einsum("ij,ij->i", half, lost))[light]
+        formed = decomposition.rounding(np.diag(inverse), n, reach)
+        found = Influence(edf, None, float(np.sum(edf)), formed)
+        if not together and 1.0 > formed > _EDF_ROUNDING:
+            along = root() if face is None else root() @ lift
+            found = _influence_through_penalty(decomposition, along, whole, n, formed, reach, lift)
+        if not edf_needs_rows(found):
+            return found
+    if face is not None:
+        return influence_on_basis(rows(), root(), face, scale, n)
     if together:
-        basis, scale = decomposition.equilibrated_basis(), decomposition.column_scale
-        unit, scale = (scale > 0.0).astype(float), np.where(scale > 0.0, scale, 1.0)
-        rows = data_rows() / scale
-        return influence_on_basis(rows @ basis, root() / scale, basis, unit, n, rows)
+        basis, unit = decomposition.equilibrated_basis(), np.where(active, scale, 1.0)
+        full = rows() / unit
+        return influence_on_basis(full @ basis, root() / unit, basis, active.astype(float), n, full)
     free = solved & ~np.any(penalty, axis=0)
-    return _influence_from_rows(data_rows(), root(), free, solved & ~free, decomposition.growth(n))
+    return _influence_from_rows(rows(), root(), free, solved & ~free, n)
 
 
 def edf_needs_rows(found: Influence) -> bool:
@@ -364,16 +371,15 @@ def _influence_through_penalty(
     is the column scale passed to :meth:`RankDecomposition.rounding`.
     """
     solved = decomposition.solve(root.T)
-    inner = root @ solved
-    rounding = decomposition.rounding(np.sum(solved * solved, axis=1), n, scale) / (1.0 - formed)
     left, right = (solved, root.T) if lift is None else (lift @ solved, lift @ root.T)
     edf = whole - np.sum(left * right, axis=1)
-    edf1 = whole - np.sum((left @ inner) * right, axis=1)
+    edf1 = whole - np.sum((left @ (root @ solved)) * right, axis=1)
+    rounding = decomposition.rounding(np.sum(solved * solved, axis=1), n, scale) / (1.0 - formed)
     return Influence(edf, edf1, float(np.sum(edf)), rounding)
 
 
 def _influence_from_rows(
-    rows: NDArray, root: NDArray, free: NDArray, penalised: NDArray, growth: float
+    rows: NDArray, root: NDArray, free: NDArray, penalised: NDArray, n: int
 ) -> Influence:
     """Return ``diag(F)``, ``diag(2F - F^2)``, ``tr(F)`` and its rounding from the row factors.
 
@@ -381,9 +387,7 @@ def _influence_from_rows(
     QR puts ``free`` first so those columns score 1 and project out of the rest, leaving
     residual rows ``R``. Factoring ``[R; root[:, penalised]]`` by QR gives ``Q`` and ``T``,
     with ``F_pen = T^-1 Q_data' R`` (Wood 2011; Pya and Wood 2015, Appendix 2; Fasiolo et al.
-    2020, supplement B). ``growth`` is ``RankDecomposition.growth(n)``; the rounding factor is
-    built from ``H^+ P'`` of these QR factors (both free and penalised columns) and passed to
-    :func:`_shared_total`.
+    2020, supplement B).
     """
     first = int(np.count_nonzero(free))
     order = np.r_[np.flatnonzero(free), np.flatnonzero(penalised)]
@@ -397,70 +401,11 @@ def _influence_from_rows(
     coupled = scipy.linalg.solve_triangular(whole[:first, :first], whole[:first, first:] @ lost)
     lost = np.vstack((-coupled, lost))
     scale = np.sum(whole * whole, axis=0) + np.sum(root[:, order] ** 2, axis=0)
-    rounding = growth**2 * _EPS * (1.0 + float(np.sum(scale[:, None] * lost * lost)))
+    inflation = float(np.sum(scale[:, None] * lost * lost))
     edf, edf1 = free.astype(float), free.astype(float)
     edf[penalised] = np.diag(influence)
     edf1[penalised] = 2.0 * np.diag(influence) - diagonal_of_square(influence)
-    return Influence(edf, edf1, *_shared_total(orthogonal, rest.shape[0], rounding, first))
-
-
-def influence_on_face(
-    decomposition: RankDecomposition,
-    data_gram: NDArray,
-    penalty: NDArray,
-    face: NDArray,
-    n: int,
-    rows: Callable[[], NDArray],
-    root: Callable[[], NDArray],
-    scale: NDArray,
-    *,
-    sharp: bool = False,
-) -> Influence:
-    """Return EDF, optional ``edf1``, slope total and rounding error on an active constraint face.
-
-    ``face`` is an orthonormal basis ``Z`` of the coefficients binding shape rules leave free.
-    ``decomposition``, ``data_gram`` and ``penalty`` belong to ``Z'(D + S)Z``, ``Z'DZ`` and
-    ``Z'SZ`` in face coordinates, ``n`` is the number of data rows, ``rows()`` gives ``R_Z``
-    with ``R_Z' R_Z = Z' D Z``, ``root()`` gives the full-coordinate quadratic penalty root ``P``
-    (``P'P = S``), and ``scale`` is ``sqrt(diag(H))`` in full coordinates.
-
-    Zero-scale face columns count 0; only positive-scale columns ``Z_s`` enter the solve.
-    Deficient faces (``rank < count(column_scale > 0)``) go straight to
-    :func:`influence_on_basis`. Full-rank unpenalised faces return ``diag(Z_s Z_s')`` for both
-    diagonals, ``float(decomposition.rank)`` and ``0.0`` rounding without inverting.
-
-    Penalised full-rank faces go straight to :func:`influence_on_basis` when ``sharp`` is
-    ``True`` or a row factor decided the face's rank (``method == "qr_svd"``), since the formed
-    matrices did not. Otherwise sparse ``Z`` lifts the formed face matrices (reading each entry from the
-    smaller projected diagonal of ``Z'DZ`` and ``Z'SZ``, leaving ``edf1`` as ``None``), with
-    first-pass rounding measured against ``|Z|' scale``. If that rounding sits in
-    ``(_EDF_ROUNDING, 1)``, :func:`_influence_through_penalty` re-reads via ``P Z``; if
-    :func:`edf_needs_rows` still triggers, :func:`influence_on_basis` reads the rows.
-    """
-    solved = decomposition.column_scale > 0.0
-    read = partial(influence_on_basis, basis=face, scale=scale, n=n)
-    if decomposition.rank < np.count_nonzero(solved):
-        return read(rows(), root())
-    whole = np.sum(face * face * solved, axis=1)
-    if not np.any(penalty):
-        return Influence(whole, whole.copy(), float(decomposition.rank), 0.0)
-    if sharp or decomposition.method == "qr_svd":
-        return read(rows(), root())
-    inverse, reach, lift = (
-        decomposition.pseudo_inverse(),
-        np.abs(face).T @ scale,
-        sp.csr_array(face),
-    )
-    half, kept, lost = (lift @ part for part in (inverse, data_gram, penalty))
-    edf = np.sum(half * kept, axis=1)
-    light = np.sum(lost * face, axis=1) <= np.sum(kept * face, axis=1)
-    edf[light] = (whole - np.sum(half * lost, axis=1))[light]
-    formed = decomposition.rounding(np.diag(inverse), n, reach)
-    found = Influence(edf, None, float(np.sum(edf)), formed)
-    if 1.0 > formed > _EDF_ROUNDING:
-        on_face = root() @ face
-        found = _influence_through_penalty(decomposition, on_face, whole, n, formed, reach, lift)
-    return read(rows(), root()) if edf_needs_rows(found) else found
+    return Influence(edf, edf1, *_shared_total(orthogonal, rest.shape[0], inflation, n, first))
 
 
 def influence_on_basis(
@@ -473,30 +418,18 @@ def influence_on_basis(
 ) -> Influence:
     """Return ``diag(F)``, ``diag(2F - F^2)``, ``tr(F)`` and its rounding on a basis ``Z``.
 
-    ``basis`` is an orthonormal matrix ``Z`` (an active constraint face in solver coordinates,
-    or ``RankDecomposition.equilibrated_basis()`` for copies solved together). ``rows`` is a
-    factor ``R_Z`` with ``R_Z' R_Z = Z' D Z`` (``R Z`` when ``whole`` is given), ``root`` is a
-    quadratic penalty root ``P`` (``P'P = S``) in ``Z``'s full coordinates, ``scale`` is the
-    full-coordinate column scale there (``sqrt(diag(H))`` on a face, unit on active columns in
-    equilibrated coordinates), and ``n`` is the number of data rows.
+    ``basis`` is an orthonormal matrix ``Z``. ``rows`` is a factor ``R_Z`` with
+    ``R_Z' R_Z = Z' D Z`` (``R Z`` when ``whole`` is given), ``root`` is a quadratic penalty root
+    ``P`` (``P'P = S``) in ``Z``'s full coordinates, ``scale`` is the full-coordinate column scale
+    there, and ``n`` is the number of data rows.
 
     Stacking ``B = [R_Z; P Z]`` factors ``Z'(D + S)Z`` unformed (Wood 2011; Fasiolo et al.
-    2020, supplement B), giving ``edf1 = diag(2F - F^2)`` (Wood 2013, sec. 2.4). ``total`` and
-    ``rounding`` come from :func:`_shared_total` on the column-normalised left basis of ``B``,
-    using ``decomposition.inflation()`` against the relative reach ``(|Z|' scale) / length``
-    (avoiding an inverse that can overflow under tiny working weights) times ``growth(n)``.
-
-    When ``whole`` is ``None`` (active constraint face), ``F = Z (B^+ [R_Z; 0]) Z'``. Projecting
-    rows onto ``Z`` before factoring (``grouped_projected_factor``) preserves light faces beside
-    heavy rows under columnwise-stable Householder QR (Higham 2002, secs. 19.3 to 19.4); this
-    omits off-face curvature coupling, which sums to zero across each coupled rule set. When
-    ``whole`` is the full-width factor ``R`` (copies solved together), ``F = Z B^+ [R; 0]``
-    keeps off-basis coupling through the quadratic penalty.
+    2020, supplement B). When ``whole`` is ``None`` (active constraint face),
+    ``F = Z (B^+ [R_Z; 0]) Z'``, which omits off-face curvature coupling; that coupling sums to
+    zero across each coupled rule set. When ``whole`` is the full-width factor ``R``,
+    ``F = Z B^+ [R; 0]`` keeps off-basis coupling through the quadratic penalty.
     """
-    projected = np.vstack((rows, root @ basis))
-    decomposition = decompose_factor(projected, retain_factor_solve=True)
-    # With ``whole`` = R and ``rows`` = R Z, F = Z B^+ [R; 0] keeps coupling to off-basis
-    # directions through the penalty; without it, F = Z M Z' stays on the face.
+    decomposition = decompose_factor(np.vstack((rows, root @ basis)), retain_factor_solve=True)
     read = rows if whole is None else whole
     data = np.vstack((read, np.zeros((root.shape[0], read.shape[1]))))
     influence = basis @ decomposition.solve_factor_rhs(data)
@@ -505,19 +438,18 @@ def influence_on_basis(
     edf = np.diag(influence).copy()
     edf1 = 2.0 * edf - diagonal_of_square(influence)
     left = decomposition.factor_rhs_left_basis
-    assert left is not None  # retained above
     # Each column of rows @ basis inherits rounding from the full-coordinate columns it mixes,
     # not its own length; dividing by length keeps the solve in equilibrated coordinates so no
     # inverse overflows under tiny working weights.
     length = decomposition.column_scale
     reach = np.divide(np.abs(basis).T @ scale, length, out=np.zeros_like(length), where=length > 0)
-    rounding = decomposition.growth(n) * decomposition.rounding(decomposition.inflation(), n, reach)
-    total = _shared_total(left / _safe_column_norms(left), rows.shape[0], rounding)
+    inflation = float(decomposition.inflation() @ reach**2)
+    total = _shared_total(left / _safe_column_norms(left), len(rows), inflation, n)
     return Influence(edf, edf1, *total)
 
 
 def _shared_total(
-    orthogonal: NDArray, data: int, rounding: float, first: int = 0
+    orthogonal: NDArray, data: int, inflation: float, n: int, first: int = 0
 ) -> tuple[float, float]:
     """Return ``tr(F)`` and its rounding error from stacked rows and quadratic penalty root.
 
@@ -526,9 +458,7 @@ def _shared_total(
     each. The two parts' singular values are cosines and sines of the same angles (Paige and
     Saunders 1981, SIAM J. Numer. Anal. 18(3), 398-405); dividing by ``cos^2 + sin^2`` cancels
     orthonormality loss and reading the smaller share keeps wholly data or penalty directions at
-    1 or 0. The error is ``0.0`` when ``mixed = sum(c^2 s^2)`` is 0, else
-    ``sqrt(eps * rounding * mixed) + 2 * spacing(total)``, with ``rounding`` already multiplied
-    by ``RankDecomposition.growth(n)``.
+    1 or 0. The error is ``0.0`` when ``mixed = sum(c^2 s^2)`` is 0.
     """
     cosine, sine = np.zeros(orthogonal.shape[1]), np.zeros(orthogonal.shape[1])
     for part, values in ((orthogonal[:data], cosine), (orthogonal[data:], sine)):
@@ -539,7 +469,8 @@ def _shared_total(
     mixed = float(np.sum((cosine / whole) * (sine / whole)))
     if mixed == 0.0:
         return total, 0.0
-    return total, float(np.sqrt(_EPS * rounding * mixed) + 2 * np.spacing(total))
+    spread = _growth(first + orthogonal.shape[1], n) * _EPS * np.sqrt((1.0 + inflation) * mixed)
+    return total, float(spread + 2 * np.spacing(total))
 
 
 def diagonal_of_square(matrix: NDArray) -> NDArray:
@@ -1460,14 +1391,6 @@ class RankDecomposition:
             values[active] = np.sum(half * half, axis=0)
             return values
         return np.sum(self.equilibrated_basis() ** 2 / self.retained_values, axis=1)
-
-    def growth(self, n: int) -> float:
-        """Return the worst-case rounding growth ``n + 2 * rank`` for an inverse from ``n`` rows.
-
-        See :func:`_growth` for the derivation (Higham 2002, secs. 3.1, 10.1 and 14.2); a column
-        repeating one value on most rows comes within a factor of about 20.
-        """
-        return _growth(self.rank, n)
 
     def rounding(self, inflation: NDArray, n: int, scale: NDArray | None = None) -> float:
         """Return the estimated rounding error in an EDF total formed from ``n`` data rows.
