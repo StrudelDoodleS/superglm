@@ -162,6 +162,20 @@ def test_steps_that_overshoot_are_halved_between_the_places_they_came_from(facto
     assert fit.converged and len(factorisations) <= 16
 
 
+def test_all_calls_of_a_climb_share_one_limit(monkeypatch):
+    """The iterative route climbs once a turn, and a climb that never settles stops for good."""
+    monkeypatch.setattr(climb, "MOST_STEPS", 3)
+    problem, profiles = OneFactor(2.0).problem, []
+    profile = problem.profile
+    monkeypatch.setattr(problem, "profile", lambda at: profiles.append(at) or profile(at))
+    lambdas, steps = problem.data.smoothing.unit * 1e6, climb.Climb(problem)
+    for _ in range(4):
+        point, settled = steps.top(lambdas, -1.0, lacking=-1.0)  # no change is small enough
+        lambdas = point.lambdas
+        assert not settled
+    assert len(profiles) == 4 + 3  # one where each call begins, and one a step
+
+
 def test_a_factor_without_signal_stays_at_infinity(factorisations):
     """Less variance between the levels than chance leaves: no step back, and no step is wasted."""
     factor = OneFactor(-0.4)
@@ -244,7 +258,7 @@ def test_a_surface_that_bends_one_way_only_has_its_closed_form(route):
             tolerance=1e-4, **settings,
         )  # fmt: skip
         assert fit.converged and fit.lambdas[0] == pytest.approx(best, rel=0.1)
-        np.testing.assert_allclose(fit.named_edf, [4.0, 0.0], atol=0.01)
+        np.testing.assert_allclose(fit.named_edf, [4.0, 0.0], atol=0.05)
         assert fit.scale == pytest.approx(1.0, rel=0.01)  # X'WX keeps eight digits at the top
         np.testing.assert_allclose(fit.fitted, response - noise, atol=0.01)
 

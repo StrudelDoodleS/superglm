@@ -41,6 +41,10 @@ _BLOCKS = 24
 #: 0.2 short; 0.03 took up to 5 more.
 _WORTH_A_STEP = 0.1
 # Limits that only a fit in trouble meets; ``PairsFit.converged`` then says so.
+#: NEON: the space is asked for no finer a fit than this share of its statistical error; ``polish``
+#: does the rest. Single precision has little more to give, and blocks filled with the response's
+#: last digits starve the probes: at a tolerance of 1e-7 they gave 297 effective coefficients for 254.
+_FINEST = 1e-5
 _MOST_BLOCKS = 200  # blocks in one solve
 _RESTARTS, _MOST_CORRECTIONS = 3, 50  # of the final conjugate gradients
 _EPS = float(np.finfo(np.float64).eps)
@@ -154,7 +158,8 @@ class _Search:
             shares = turn.at.probe_scores[:, -1]
             error = max(np.std(shares, ddof=1) / np.sqrt(len(shares)), 0.01 * turn.at.edf[-1])
             allowed[1:] = self.working * FINER * error
-            allowed[0] = self.data.rows * (tolerance * self.data.typical_error(turn.at)) ** 2
+            finest = max(tolerance, _FINEST)
+            allowed[0] = self.data.rows * (finest * self.data.typical_error(turn.at)) ** 2
         shortfall = left / np.maximum(allowed, np.finfo(float).tiny)
         self.ready = bool(np.all(shortfall <= 1.0))
         return shortfall

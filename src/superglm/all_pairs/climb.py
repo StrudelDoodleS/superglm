@@ -45,7 +45,8 @@ _LEARNT = 0.01  # a log parameter that moved by less says nothing of its curvatu
 #: or, at a share of rounding, goes to the top of its range at once. Doing that from 1e-4 on ended up
 #: to 34 worse in twice the log likelihood.
 _NO_EFFECT, _ROUNDING = 1e-4, float(np.finfo(np.float64).eps)
-MOST_STEPS = 100  # in one climb; ``PairsFit.converged`` says when it was met
+#: NEON: for all the calls of one ``Climb`` together; ``PairsFit.converged`` says when they ran out.
+MOST_STEPS = 100
 
 
 class Climb:
@@ -54,6 +55,7 @@ class Climb:
     def __init__(self, problem):
         self.problem, self._data = problem, problem.data
         self._stiffer = np.zeros(len(problem.data.smoothing.penalties) + 1)
+        self._left = MOST_STEPS
 
     def top(
         self, lambdas: NDArray, tolerance: float, *, lacking: float = 0.0, most: int = MOST_STEPS
@@ -70,7 +72,7 @@ class Climb:
         data, problem = self._data, self.problem
         low, high = np.full(len(lambdas), -np.inf), np.full(len(lambdas), np.inf)
         profile = problem.profile(lambdas)
-        point, compared, taken = profile.at(best_shrinkage(profile)), True, 0
+        point, compared, stop = profile.at(best_shrinkage(profile)), True, max(self._left - most, 0)
         while True:
             if point.scale * point.freedom <= 1.001 * profile.least:
                 return point, False  # NEON: steps would only follow the loss's rounding
@@ -78,19 +80,19 @@ class Climb:
             move[:-1], low, high = _inside(np.log(point.lambdas), move[:-1], low, high)
             allowed = max(tolerance * data.typical_error(point) * np.sqrt(data.rows), lacking)
             settled = _change(point, move) <= allowed and not np.any(idle & (move[:-1] > 0.0))
-            if (settled or taken == most) and not compared:
+            if (settled or self._left == stop) and not compared:
                 best, compared = best_shrinkage(profile), True
                 if not math.isclose(best, point.shrinkage):  # else one root, found twice
                     other = profile.at(best)
                     if np.sqrt(problem.distance(other, point)) > allowed:
                         point = other
                         continue
-            if settled or taken == most:
+            if settled or self._left == stop:
                 return point, settled and not at_lowest(profile, point.shrinkage)
             profile = problem.profile(data.smoothing.clip(point.lambdas * np.exp(move[:-1])))
             trial = profile.at(nearby_shrinkage(profile, point.shrinkage))
             self._stiffer = _stiffer(point, trial, self._stiffer)
-            point, compared, taken = trial, False, taken + 1
+            point, compared, self._left = trial, False, self._left - 1
 
 
 def _step(data: Data, point: Point, stiffer: NDArray) -> tuple[NDArray, NDArray]:

@@ -1131,6 +1131,29 @@ def test_the_exact_route_keeps_its_digits_at_small_shrinkages(shrinkage):
     np.testing.assert_allclose(fit.coefficients[0] + from_rows, fit.fitted, atol=1e-12)
 
 
+def test_a_very_small_tolerance_does_not_spoil_the_effective_coefficients():
+    """The same probes at two tolerances: one answer, as only the fit itself is refined."""
+    rng, sizes = np.random.default_rng(1), (6, 7, 8, 5, 6)
+    shared = rng.normal(size=2000)
+    columns = [
+        np.digitize(0.5 * shared + rng.normal(size=2000), np.linspace(-1.0, 1.3, k - 1))
+        for k in sizes
+    ]
+    y = rng.normal(size=2000)
+    for a, b in combinations(range(5), 2):
+        y = y + rng.normal(size=(sizes[a], sizes[b]))[columns[a], columns[b]]
+    kernel = PairKernel(pair_columns(np.column_stack(columns), sizes))
+    usual, fine = (
+        fit_pairs(
+            DenseColumns(np.ones((2000, 1))), [], kernel, y, tolerance=tolerance,
+            route="krylov", start=([], 5.0), max_rounds=0,
+        )
+        for tolerance in (1e-3, 1e-7)
+    )  # fmt: skip
+    assert fine.converged and fine.solve_error < usual.solve_error
+    assert fine.pairs_edf == pytest.approx(usual.pairs_edf, rel=5e-3)
+
+
 @pytest.mark.parametrize("signal", [10.0, 18.0])
 def test_a_round_limit_keeps_the_last_choice_and_says_so(signal):
     """One round is too few for two turns: "no pairs" stays "no pairs"."""
