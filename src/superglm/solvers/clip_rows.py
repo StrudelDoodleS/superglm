@@ -64,8 +64,8 @@ type ClipRowsState = Literal["working", "likelihood"]
 #: (``starts_on_tail_rows``), recorded when the solve starts.  ``held_against``
 #: is a solve ending on a row held against its outcome, or a re-scoring of the
 #: fitted model at other coefficients (a shape repair, an editor edit) that
-#: reads held rows from the likelihood.  NEON: ``fit_ncv`` makes that move before the first
-#: solve, because it scores the rows from the likelihood.  ``rescored_clear`` is such a
+#: reads held rows from the likelihood; ``fit_ncv`` makes this move before the first
+#: solve so its inner fits match its likelihood row loss.  ``rescored_clear`` is such a
 #: re-scoring ending on a state whose held rows the model reads at the clip
 #: (for a logit, a state holding no positive-weight row): the model reads the
 #: rows a fit ending there would.  A fit moves one way: no solve returns it to

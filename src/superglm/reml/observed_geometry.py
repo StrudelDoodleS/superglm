@@ -557,11 +557,12 @@ def validate_observed_derivative_capability(
 
 @dataclass(frozen=True)
 class ObservedREMLGeometry:
-    """NEON: observed slope geometry after stable profiling of the intercept.
+    """Observed slope geometry after stable profiling of the intercept.
 
-    ``centre_pair`` is the pair ``(hi, lo)`` the dense Gram's rows were centred about, and
-    ``decomposition`` the rank decision ``hessian_inverse`` comes from.  A structured geometry
-    has neither.
+    ``centre_pair`` is the pair ``(hi, lo)`` about which the dense Gram's rows were centred,
+    and ``decomposition`` is the rank decision behind ``hessian_inverse``.  A structured
+    geometry leaves both ``None``, and a dense signed geometry reusing an earlier Gram leaves
+    ``centre_pair`` as ``None``.
     """
 
     eta: NDArray

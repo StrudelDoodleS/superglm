@@ -521,7 +521,7 @@ def _start_map(lambda2_init, penalties, group_names) -> dict[str, float]:
 
 
 def _reml_fit(model, X, y, sample_weight, offset):
-    """NEON: ``model`` as configured, fitted quietly by ``fit_reml``; nothing of it is published."""
+    """Fit a fresh workspace copy of ``model`` quietly with ``fit_reml`` without publishing it."""
     other = model._config.materialize(type(model))
     other._discarded_fit = True
     with quiet_warnings():
@@ -529,11 +529,10 @@ def _reml_fit(model, X, y, sample_weight, offset):
 
 
 def _hold_reml_size(model, reml) -> None:
-    """NEON: give ``model`` the negative binomial size ``reml`` estimated, held for the whole search.
+    """Fix ``model``'s negative binomial size to ``reml``'s estimate for the NCV search.
 
-    A size that moved with the smoothing would change the loss the smoothing is scored by.
-    What ``fit_reml`` warned of the size is passed on, and its interval is the likelihood's at
-    the published means.
+    Forwards any size warning from ``reml``, drops REML refit profiling and determinant terms,
+    and records a caution so intervals invert the fixed-mean profile at the published means.
     """
     size = reml._nb_profile_result
     warn_unsettled(size)
@@ -541,23 +540,23 @@ def _hold_reml_size(model, reml) -> None:
     model._nb_profile_result = replace(
         size,
         _refits=None,
-        _half_leverage=0.0,  # NEON: fit_reml's determinant term, which this criterion has not
+        _half_leverage=0.0,  # drop fit_reml's determinant term; fit_ncv does not profile REML
         _caution=(
-            f"NEON: theta_hat={size.theta_hat:g} is the size fit_reml estimated, which fit_ncv "
-            "holds, and not the optimum at the published mean; the theta interval is inverted "
-            "from that optimum."
+            f"theta_hat={size.theta_hat:g} is the size fit_reml() estimated and fit_ncv() held "
+            "fixed, not the optimum at the published mean; the theta interval is inverted from "
+            "that fixed-mean optimum instead. Refit with fit_reml() for a jointly profiled "
+            "interval, or pass NegativeBinomial(theta=...) to treat the size as fixed."
         ),
     )
 
 
 def _reml_start(model, reml, penalties, start) -> dict[str, float]:
-    """NEON: complete ``start`` with the smoothing of ``reml`` when separated categorical levels exist.
+    """Fill missing entries of ``start`` from ``reml`` when ``model`` has separated terms.
 
-    ``fit_reml`` holds separated levels while choosing smoothing.  The caller's
-    entries in ``start`` stay.  Any interaction curve belonging to a separated
-    level receives no bending from its rows, so ``fit_reml`` leaves its
-    smoothing as declared and this helper starts it at ``STRAIGHT_START`` times
-    the search box ceiling instead.
+    ``fit_reml`` holds separated directions fixed while selecting smoothing.  Explicit entries
+    in ``start`` take precedence; any interaction curve belonging to a separated level starts
+    at ``STRAIGHT_START`` times the search box ceiling because its rows provide no curvature
+    to ``fit_reml``.
     """
     straight = STRAIGHT_START * fitted_lambda_box(reml).ceiling
     empty = {
@@ -583,16 +582,13 @@ def _publish(
     published: bool,
     **refs,
 ) -> tuple[ModeFit, list]:
-    """Fit the model at the search's smoothing and publish that fit as ``fit`` publishes one.
+    """Fit ``model`` at the chosen smoothing and publish it as ``fit`` does.
 
-    The design is rebuilt in the basis the smoothing gives, as a ``fit`` declared with that
-    smoothing builds it.  NEON: On it the search's own inner fit (``engine.solver_arguments``)
-    runs on the model's configured route, from the search's last usable coefficients and by
-    the same two-level rule (``engine.two_level``), so what is published is what the criterion
-    scores.  A fit certified at either bar is published as converged, and any other as not
-    converged.  NEON: ``refs`` are the caller's own arrays, for ``_publish_fit_statistics``.
-    Returns the solve as the engine reads one, with the geometry it was made in, and the
-    penalty components in the rebuilt basis.
+    Rebuilds the design in the basis for ``outcome.result.lambdas``, then solves with the
+    search's own solver settings (``engine.solver_arguments``) on the model's configured route,
+    warm-started from the last usable inner fit under ``engine.two_level``.  A fit certified at
+    either bar publishes as converged; ``refs`` forwards the caller's raw input arrays to
+    ``_publish_fit_statistics``.  Returns ``(terminal, penalties)`` in the rebuilt basis.
     """
     from superglm.model.base import rebuild_dm_with_lambdas
 

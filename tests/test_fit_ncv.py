@@ -505,12 +505,10 @@ def test_a_region_without_a_claim_starts_the_search_at_fit_remls_smoothing(monke
 
 @pytest.mark.parametrize("link", ["logit", "probit"])
 def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
-    """NEON: 40 shares of 100 to 300 trials, and one 0/1 row a trial, held out together.
+    """Pin that aggregated binomial shares and expanded 0/1 trial rows choose the same smoothing.
 
-    The two tables hold the same data.  A loss that read the weight or the share wrongly would
-    give them different curves.  The written-out rows' deviance is also larger by a constant,
-    two hundred times the rest: a stopping bar that is a share of that sum stops the search
-    far too early on them.
+    Misreading weights or keeping the saturated split-row constant in the stopping bar makes
+    the expanded table stop early at a different curve.
     """
     rng, n = np.random.default_rng(2), 40
     x, labels, trials = np.linspace(0, 1, n), np.arange(n) // 2, rng.integers(100, 300, n)
@@ -531,10 +529,10 @@ def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
 
 
 def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
-    """NEON: the closer aim of the inner fits took such a level so far out that no row could be left out.
+    """Pin single-row binomial logit NCV convergence when the reference level has no events.
 
-    The inverse Hessian no longer resolved any row's leverage, and every smoothing tried was
-    lost.
+    Tightening the inner aim on canonical pairs drives the separated reference level further
+    out until the inverse Hessian cannot resolve row leverages.
     """
     rng, n = np.random.default_rng(7), 300
     x, f = rng.uniform(0, 1, n), rng.choice(list("abcd"), n, p=[0.2, 0.2, 0.2, 0.4])
@@ -546,10 +544,10 @@ def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
 
 
 def test_the_published_fit_runs_to_the_searchs_own_aim(monkeypatch):
-    """NEON: a Gaussian with a log link, whose inner fits run to a closer aim than the rest.
+    """Pin that the published fit uses the search's tightened aim on Fisher-scoring pairs.
 
-    The published fit ran to the looser one, and so was not the fit its criterion was chosen
-    at.
+    Publishing at the looser default aim returns a fit that differs from the mode scored by
+    the criterion.
     """
     b = curve_book()
     b = replace(b, y=np.exp(0.5 * b.y))
@@ -562,10 +560,10 @@ def test_the_published_fit_runs_to_the_searchs_own_aim(monkeypatch):
 
 
 def test_probit_rows_past_the_clip_are_published_as_the_search_solved_them():
-    """NEON: a steep curve, some of whose rows end past the clip with their own outcome.
+    """Pin that probit fits past the working clip converge and publish on likelihood rows.
 
-    Fitted at the clip and scored beyond it, the coefficient fits did not converge, and the
-    published fit was not the one the criterion was read at.
+    Solving at the working clip breaks convergence and makes the published fit disagree with
+    the criterion evaluated during the search.
     """
     rng, n = np.random.default_rng(42), 200
     frame = pd.DataFrame({"x": rng.uniform(0, 1, n)})
@@ -579,10 +577,10 @@ def test_probit_rows_past_the_clip_are_published_as_the_search_solved_them():
 
 
 def test_heldout_means_are_the_ones_the_rows_were_scored_at():
-    """NEON: thirty yeses of a level held out together, whose one other row is a no.
+    """Pin that ``ncv_heldout`` and ``ncv_heldout_groups`` report unclipped scored probabilities.
 
-    Their held-out chance of a yes is 1e-12 and their deviance 55.  The table showed the 1e-7
-    that ``predict`` clips to, which gives 32.
+    Applying the solver's ``1e-7`` working clip reports a probability of ``1e-7`` (implying
+    deviance 32) beside a scored deviance of 55 from ``p ≈ 1e-12``.
     """
     rng, n = np.random.default_rng(42), 600
     frame = pd.DataFrame({"f": np.where(np.arange(n) < 31, "b", "a")})
@@ -598,10 +596,10 @@ def test_heldout_means_are_the_ones_the_rows_were_scored_at():
 
 
 def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched():
-    """NEON: ``NegativeBinomial("auto")`` scores by the size ``fit_reml`` finds, and reports it.
+    """Pin that ``NegativeBinomial("auto")`` holds ``fit_reml``'s size fixed and profiles it.
 
-    A size that moved with the smoothing would change the loss, and a flatter loss would be
-    taken for a better curve.
+    Letting ``theta`` move during NCV changes the deviance scale across trials, and retaining
+    REML's determinant leverage shifts the reported ``theta`` interval.
     """
     b = curve_book("poisson")
     noise = np.random.default_rng(8).gamma(2.0, 0.5, len(b.y))
@@ -616,12 +614,14 @@ def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched
     np.testing.assert_array_equal(model.predict(b.frame), given.predict(b.frame))
     assert model.ncv_diagnostics()["theta_converged"] is True
     assert given.ncv_diagnostics()["theta_converged"] is None
-    with pytest.warns(UserWarning, match="is the size fit_reml estimated, which fit_ncv holds"):
+    with pytest.warns(
+        UserWarning, match=r"is the size fit_reml\(\) estimated and fit_ncv\(\) held"
+    ):
         low, high = model._nb_profile_result.ci(0.05)
     assert low < size < high
 
     def fall(log_size):
-        """NEON: the log-likelihood at the published means, from SciPy's own law."""
+        """Return the NB2 log-likelihood at the published means using SciPy's ``nbinom``."""
         at = np.exp(log_size)
         return nbinom.logpmf(b.y, at, at / (at + model.predict(b.frame))).sum()
 
@@ -631,10 +631,9 @@ def test_an_estimated_size_is_fit_remls_and_held_while_the_smoothing_is_searched
 
 
 def test_a_size_that_ran_to_its_bound_is_said_to_have_not_converged():
-    """NEON: counts no more variable than a Poisson's, whose size grows without limit.
+    """Pin that an NB2 size hitting its upper search bound warns and sets ``theta_converged=False``.
 
-    ``fit_reml`` warns of it.  ``fit_ncv`` kept the warning to itself and reported convergence,
-    which is the smoothing's and the coefficients', not the size's.
+    Swallowing the bound warning hides an unsettled size behind ``converged=True``.
     """
     b = curve_book("poisson")
     steady = np.round(np.exp(1.0 + np.sin(6 * b.frame.t))).to_numpy()
@@ -650,10 +649,10 @@ def test_a_size_that_ran_to_its_bound_is_said_to_have_not_converged():
     [("binomial", "logit"), ("binomial", "probit"), ("binomial", "log"), (Tweedie(1.5), "log")],
 )
 def test_a_level_without_a_yes_keeps_its_heldout_table(family, link):
-    """NEON: a level whose responses are all 0 has no finite effect, and the rest fits as ever.
+    """Pin convergence and finite held-out deviances beside a non-reference all-zero level.
 
-    Its predictor runs far down the link.  Were its rows read at the clipped mean, or moved
-    past the link's range, the criterion or the held-out table would be lost.
+    Evaluating all-zero rows at the working clip or marking them off scale loses the
+    criterion or drops the held-out table.
     """
     rng, n = np.random.default_rng(12), 600
     frame = pd.DataFrame({"x": rng.uniform(0, 1, n), "f": rng.choice(list("aabbccd"), n)})
@@ -1351,7 +1350,7 @@ def lone_level(b: Book, level) -> np.ndarray:
 
 
 class OwnGamma(Gamma):
-    """NEON: a family that does not say which curvature is its observed one."""
+    """Custom Gamma subclass that omits ``reml_curvature``."""
 
 
 REFUSALS = {

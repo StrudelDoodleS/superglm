@@ -19,9 +19,10 @@ no curvature is examined.
 - the first-order test is ``max_j |g_j| <= tol |V|`` over the slopes ``g = dV/d rho`` that are
   not projected out (below).  A criterion of exactly zero has zero slopes and is its least
   possible value, a sum of deviances;
-- NEON: for a binomial model ``V`` stands without the constant that writing like rows apart
-  adds to it (:func:`saturated_part`), in this test and in the optimiser's, so a share of
-  1,000 trials and its 1,000 rows, held out together, choose the same smoothing;
+- for a binomial model, both this test and the optimiser read ``V`` less the constant added by
+  splitting identical rows into separate trials (:func:`saturated_part`), so an aggregated
+  multi-trial row and its expanded single-trial rows held out together choose the same
+  smoothing;
 - the optimiser works on ``V / s``, ``s`` the largest such slope at its start.  L-BFGS-B's
   first step in a box is the negative gradient itself, so this moves the steepest component by
   one unit of ``log lambda``;
@@ -215,8 +216,8 @@ class Descent:
     why; ``path`` each such start and each accepted step.  ``warm`` is the last usable inner
     fit, which starts the next one and carries the bar it runs to (``engine.first_bar``).
     ``reasons`` counts the infeasible trials by reason, and ``beside`` holds an earlier end that a
-    later search stops at when it enters the same valley (:meth:`joined`).  NEON: every point's
-    value is the criterion less ``saturated`` (:func:`saturated_part`).
+    later search stops at when it enters the same valley (:meth:`joined`).  Each stored
+    :class:`Point` holds the criterion minus ``saturated`` (:func:`saturated_part`).
     """
 
     criterion: Criterion
@@ -520,15 +521,18 @@ def search(
 
 
 def saturated_part(problem: NCVProblem, nb: Neighbourhoods) -> float:
-    """NEON: the part of a binomial criterion that is there only because like rows are written apart.
+    """Return the constant a binomial criterion gains from splitting identical rows into trials.
 
-    Scored rows of one neighbourhood that are alike in every column and the offset are one
-    binomial row of all their trials, and have one held-out prediction.  Written apart, their
-    deviance is larger by a constant, the saturated likelihoods' difference.  It can be a
-    thousand times the rest, and a tolerance relative to it stops the search far too early.
-    Zero for any other family, and where no two rows are alike.
+    Active scored rows in the same neighbourhood that share every design column and offset
+    represent one aggregated binomial row and receive one held-out prediction.  Written as
+    separate rows, their summed deviance exceeds the aggregated deviance by twice the
+    difference in saturated log-likelihoods, a constant independent of the smoothing.  Removing
+    it prevents a relative stopping tolerance from firing early on expanded binary tables.
+    Returns ``0.0`` for non-binomial families or when no scored rows within a neighbourhood
+    coincide.
 
-    Like rows are found by their product with one set of random coefficients.
+    Coinciding rows within each neighbourhood are grouped via a fixed-seed random linear
+    projection of the design plus the offset.
     """
     if not isinstance(problem.distribution, Binomial):
         return 0.0

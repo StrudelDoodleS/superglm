@@ -89,10 +89,10 @@ def searching(problem):
 
 
 def test_inner_fits_run_to_the_closer_aim_only_where_the_solver_is_not_newtons():
-    """NEON: Gamma with a log link is one of them: its constant weight keeps it on Fisher's steps.
+    """Pin that ``OBSERVED_AIM`` tightens only Fisher-scoring pairs (including Gamma/log).
 
-    A closer aim for the others pushed a level without events so far out that leaving out
-    single rows found no smoothing at all.
+    Tightening canonical or observed-Newton pairs pushes separated levels further out so
+    single-row leave-out loses leverage resolution.
     """
     aims = {pair: searching(pair_case(pair).problem).mode_aim for pair in PAIRS}
     closer = {pair for pair, aim in aims.items() if aim < engine.ncv_mode_aim()}
@@ -100,10 +100,10 @@ def test_inner_fits_run_to_the_closer_aim_only_where_the_solver_is_not_newtons()
 
 
 def test_a_row_of_negative_curvature_in_doubt_is_read_from_its_dense_row():
-    """NEON: the tables' bound on a leverage is doubt whatever the sign of the row's curvature.
+    """Pin that ``_lean_stack`` subtracts ``|W| * bound`` regardless of curvature sign.
 
-    Taken with its sign, a wide bound on a row of negative curvature counted as certainty, and
-    the row was solved on a leverage nobody had checked.
+    Using signed curvature turns a wide bound on a negative-curvature row into extra margin,
+    skipping its dense-row check.
     """
     problem = pair_case("nb sqrt").problem
     nb, rows = single_rows(problem.n), np.arange(problem.n)
@@ -432,7 +432,7 @@ def test_centred_rows_products_are_the_dense_rows(anchor):
     assert np.all(
         np.abs(compact.gram(weights) - gram) <= bound * (sizes.T @ (weights[:, None] * sizes))
     )
-    # NEON: rows of negative curvature are a Gram taken from another.
+    # Signed weights split into positive minus negative non-negative Grams.
     signed = weights * np.where(np.arange(len(rows)) % 3 == 0, -1.0, 1.0)
     assert np.all(
         np.abs(compact.gram(signed) - Z.T @ (signed[:, None] * Z))

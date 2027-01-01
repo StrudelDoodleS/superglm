@@ -15,14 +15,15 @@ PIRLS minimises; the scored loss is ``D = 2 l``.  For these two pairs the deriva
     Gaussian/identity   l' = w (eta - y)    l'' = w       l''' = 0
     Poisson/log         l' = w (mu - y)     l'' = w mu    l''' = w mu
 
-NEON: every other pair has ``l' = w (mu - y) mu'(eta) / V(mu)``, and takes ``l''`` and ``l'''``
-from the observed Hessian of ``fit_reml`` (``reml.observed_geometry``); see
-:class:`ObservedRowLoss`.
+Every other family and link pair has ``l' = w (mu - y) mu'(eta) / V(mu)`` (evaluated directly
+in ``eta`` for binomial tail-row links) and takes ``l''`` and ``l'''`` from the observed
+geometry (``reml.observed_geometry``); see :class:`ObservedRowLoss`.
 
-A row of zero weight is an exact zero in each and its response is never read.  The mean of a
-predictor is the one ``predict`` reports: the inverse link of the stabilised predictor, clipped to
-the family's range (``links.stabilize_eta``, ``distributions.clip_mu``).  NEON: for the other
-pairs it is the link's own, unclipped, at which their rows are scored.
+A row of zero weight is an exact zero in each and its response is never read.  For Gaussian with
+the identity link and Poisson with the log link, the reported mean is the stabilised, clipped
+working mean (``links.stabilize_eta``, ``distributions.clip_mu``); for every other pair it is
+the unclipped inverse link wherever the predictor is on scale, matching the mean at which the
+row is scored.
 
 **Rows without dense blocks.**  :class:`CentredRows` serves ``Z v``, ``Z' v``, ``Z' W Z``,
 ``z' M z`` and the leverages ``z' H^-1 z`` through the design's stored form, as the solver's own
@@ -155,12 +156,14 @@ class CentredRows:
         return np.concatenate(([total], slopes))
 
     def gram(self, weights: NDArray[np.float64]) -> NDArray[np.float64]:
-        """NEON: ``Z' diag(weights) Z``; signed ``weights`` are one Gram less another.
+        """Return ``Z' diag(weights) Z``, splitting signed ``weights`` into two non-negative Grams.
 
-        For non-negative weights the solver's centred system (``build_centered_system``) is
-        the Gram ``G_m`` about the weights' own mean ``m``.  With ``s = Z' weights = (w, w (m - c))`` for the centre
+        For non-negative weights, ``build_centered_system`` gives the slope Gram ``G_m`` about
+        the weights' own mean ``m``.  With ``s = Z' weights = (w, w (m - c))`` for the centre
         ``c``, the Gram about ``c`` has ``s`` as its intercept row and column and
-        ``G_m + s_1 s_1' / w`` on the slopes: a sum of two positive semidefinite terms.
+        ``G_m + s_1 s_1' / w`` on the slopes, a sum of two positive semidefinite terms.  When
+        any entry of ``weights`` is negative, the Gram is formed as the positive part minus the
+        negative part.
         """
         if np.any(weights < 0.0):
             return self.gram(np.maximum(weights, 0.0)) - self.gram(np.maximum(-weights, 0.0))
@@ -252,7 +255,7 @@ class RowLoss:
 
     @property
     def quadratic(self) -> bool:
-        """NEON: whether ``l`` is quadratic in ``eta``: ``l''`` is the weight, ``l'''`` is zero."""
+        """Whether ``l`` is treated as quadratic in ``eta`` (``l'' = w``, ``l''' = 0``)."""
         return not self.log_mean
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -264,7 +267,7 @@ class RowLoss:
         return ~np.isfinite(eta) | (stabilize_eta(eta, self.link) != eta)
 
     def slope(self, y: NDArray, eta: NDArray, mu: NDArray) -> NDArray[np.float64]:
-        """NEON: ``l'`` of each row at unit weight."""
+        """Return the unit-weight first derivative ``dl/deta`` for each row."""
         return (mu if self.log_mean else eta) - y
 
     def derivatives(
@@ -305,29 +308,31 @@ class RowLoss:
 
 @dataclass(frozen=True)
 class ObservedRowLoss(RowLoss):
-    """NEON: the half-deviance row loss of any other pair; its ``l''`` and ``l'''`` come with the mode.
+    """Half-deviance row loss for any pair other than Gaussian/identity or Poisson/log.
 
-    The two are the rows of the observed Hessian the evaluation is made with
-    (``engine._observed_mode``), which :meth:`derivatives` does not give.  Binomial rows under
-    a logit, probit or cloglog link (``tails``) are the likelihood's in the predictor itself
-    (``clip_rows.tail_rows``), finite and smooth at every predictor.
+    Its second and third derivatives ``l''`` and ``l'''`` come from the mode's observed
+    geometry (``engine._observed_mode``), not from :meth:`derivatives`.  For binomial logit,
+    probit and cloglog links (``tails=True``), the deviance and slope are evaluated directly
+    from the likelihood in the unclipped predictor (``clip_rows.tail_rows``).
     """
 
     quadratic = False
 
     def mean(self, eta: NDArray[np.float64]) -> NDArray[np.float64]:
-        """NEON: the mean a row is scored at, the link's own; ``predict``'s where a row is off the scale."""
+        """Return the unclipped inverse link on scale, or the working mean off scale."""
         with np.errstate(all="ignore"):
             return np.where(self.off_scale(eta), super().mean(eta), self.link.inverse(eta))
 
     def off_scale(self, eta: NDArray, y: NDArray | None = None) -> NDArray[np.bool_]:
-        """NEON: rows outside the link's domain, or whose mean or variance the family has not got.
+        """Mark rows outside the link domain or where the family mean or variance is invalid.
 
-        The mean is the link's own, not the clipped one ``predict`` reports: a level whose
-        responses are all zero runs past the log link's clip, and its loss is as good there.
-        Below the variance's floor the slope is no longer the loss's derivative.  A binomial
-        row clipped against its outcome ``y`` has no loss either: the solver ends a fit that
-        holds one.  One clipped with its outcome keeps it, which is 2e-7 a trial at most.
+        Tail-row binomial links are valid for every finite ``eta``.  Other pairs evaluate the
+        unclipped inverse link so extreme predictors (such as all-zero levels under a log link)
+        keep their unclipped deviance and slope while the mean and variance stay finite and
+        ``variance >= _VARIANCE_FLOOR``.  On non-tail binomial links, rows clipped by the
+        working mean band against their outcome (``y > 0`` below the lower clip or ``y < 1``
+        above the upper clip) are marked off scale; rows clipped with their outcome stay on
+        scale, contributing at most about ``2e-7`` deviance per trial.
         """
         if self.tails:
             return ~np.isfinite(eta)
@@ -350,7 +355,7 @@ class ObservedRowLoss(RowLoss):
 
 
 def row_loss(distribution: Distribution, link: Link) -> RowLoss:
-    """NEON: the row loss of a pair; refuses one whose observed curvature cannot be formed."""
+    """Return the row loss for ``(distribution, link)``, validating observed curvature support."""
     pair = (type(distribution), type(link))
     if pair == (Gaussian, IdentityLink):
         return RowLoss(distribution, link, log_mean=False)

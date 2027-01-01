@@ -210,32 +210,34 @@ has a leave-out Hessian whose smallest eigenvalue on a unit diagonal is below
 ``RESOLVED (||E|| (1 + eta)^2 / (1 - eta) + P gamma_(P+2))``, about ``64 P gamma_n``: near the
 flag level, where its own factorisation decides it as above.
 
-**NEON: Other families and links.**  The Gaussian identity and the Poisson log model are
-canonical, so the solver's Hessian is the observed one.  For every other pair ``H`` and its
-rows ``l''`` and ``l'''`` come from ``fit_reml``'s observed geometry at the fitted mode
-(:func:`_observed_mode`).  With the expected Hessian the step would not be Newton's, and its
-error would shrink with a neighbourhood's influence and not with the square of it.
+**Other families and links.**  Gaussian with the identity link and Poisson with the log link
+are canonical, so the solver's Hessian is already the observed one.  For every other pair,
+``H`` and the row derivatives ``l''`` and ``l'''`` come from the observed geometry at the
+fitted mode (:func:`_observed_mode`), so the leave-out step remains a true Newton step whose
+error shrinks quadratically with the neighbourhood's influence.
 
-- Where the solver steps with the expected curvature its error shrinks by a constant share a
-  step.  The inner fits run to a closer aim there (:data:`OBSERVED_AIM`).
-- A binomial row under a logit, probit or cloglog link is scored from the likelihood in the
-  unclipped predictor, and the inner fits solve those rows (:func:`solver_arguments`).
-  Solved at the working clip, a row past it has a zero slope in the fit and not in the loss,
-  and the criterion's gradient is wrong.
-- ``l''`` can be negative in a row (a Gaussian with a log link where ``y > 2 mu``).  With ``S``
-  the signs of ``W`` the neighbourhood-sized system is ``I - S |W|^(1/2) B |W|^(1/2)``, which is
-  not symmetric and has the eigenvalues of ``H^-1 H_a``.  A stack solves it by elimination
-  where its discs show it sound; any other such neighbourhood is formed and factored.  Taking
-  out a row of negative weight adds curvature, so it cannot spoil the system (Wood, section
-  2.1).  A flagged neighbourhood that keeps a row whose ``l''`` is not positive has no row
-  factor, and its trial is infeasible: as the margin falls to zero the step and the criterion
-  grow without limit, so such a trial lies beyond a wall of the criterion.
-- A link whose predictor has an end (inverse, identity of a positive mean) can be stepped over
-  it.  The row then has no loss and the trial is infeasible.  Wood's section 4.1 scores every
-  row by the loss's quadratic about the full fit instead, which is another criterion.
-- The negative binomial's size and the Tweedie power are part of the loss.  Both are held
-  while the smoothing is searched (``model.ncv_ops``); Wood's appendix minimises the criterion
-  over such a parameter too, which needs the likelihood in place of the deviance.
+- Where direct IRLS steps with Fisher expected curvature rather than observed Newton (so
+  convergence is linear rather than quadratic), inner fits run to a tighter aim
+  (:data:`OBSERVED_AIM`) so mode residuals stay below the search's final steps.
+- For binomial logit, probit and cloglog links, rows are scored from the likelihood in the
+  unclipped predictor, and inner fits solve on those likelihood rows (:func:`solver_arguments`)
+  so the mode's first-order conditions match the scored loss.
+- Observed curvature ``l''`` can be negative on individual rows (for example Gaussian with a
+  log link where ``y > 2 mu``).  With ``S = sign(W)``, the neighbourhood-sized system is
+  ``I - S |W|^(1/2) B |W|^(1/2)``, which is nonsymmetric with the same eigenvalues as
+  ``H^-1 H_a``.  A stack solves it by elimination where its Gershgorin discs confirm strict
+  diagonal dominance; any other neighbourhood containing negative curvature is formed and
+  factored directly.  Removing a negative-weight row adds curvature to ``H_a`` (Wood, section
+  2.1).  A flagged neighbourhood whose kept active rows include any ``l'' <= 0`` cannot form
+  a real row factor in :meth:`_Trial.kept_fit`, so that trial is marked infeasible
+  (``"leave_out_rank"``).
+- Under a link with a bounded domain or an overflowing mean or variance, a leave-out step can
+  land off scale; the trial is then marked infeasible (``"clipped_prediction"``).  Wood
+  (section 4.1) instead replaces the row loss with its quadratic expansion about the full fit,
+  which defines a different criterion.
+- The negative binomial size and Tweedie power enter the deviance and are held fixed during
+  the smoothing search (``model.ncv_ops``); Wood's appendix optimises such parameters jointly
+  by replacing the deviance with the full log-likelihood.
 
 **Gaussian cross-products.**  For a Gaussian identity model ``l'' = w`` and the centre do not
 move with ``rho``, so a form-and-factor neighbourhood's ``G_a = Z_a' W_a Z_a`` is formed once
@@ -343,13 +345,13 @@ is an infeasible trial: a limit on cost, not a tolerance.
 """
 
 OBSERVED_AIM = 0.01
-"""NEON: the share of the aim that an inner fit runs to where the solver steps with the expected curvature.
+"""Factor tightening ``mode_aim`` when direct IRLS steps with Fisher expected curvature.
 
-Such a solve ends just inside its aim where Newton's method ends far inside it.  That left the
-criterion 1e-10 of itself out, as much as a search's last gains: 8 of 100 simulated searches of
-a Gaussian with a log link stopped short at the aim itself, and none at a hundredth of it, for
-a fifth more solver steps.  Newton's method gains nothing from it, and a level without events
-is pushed so far out that the inverse Hessian no longer resolves its rows.
+Applied on non-canonical pairs whose solver iterations use expected rather than observed
+curvature (including constant-Fisher-weight pairs such as Gamma with a log link): linear
+convergence stops just inside the aim, whereas quadratic Newton steps overshoot it.
+Tightening canonical or observed-Newton pairs is unnecessary and drives separated levels
+further out, degrading inverse-Hessian leverage resolution.
 """
 
 RESOLVED = 64.0
@@ -804,10 +806,10 @@ def solve_mode(
 def solver_arguments(
     problem: NCVProblem, lambdas: dict[str, float], start: dict[str, Any], bar: float
 ) -> dict[str, Any]:
-    """NEON: what ``fit_irls_direct`` is given for an inner fit and for the fit that is published.
+    """Return the shared ``fit_irls_direct`` keyword arguments for inner and published fits.
 
-    A binomial pair with tail rows solves the likelihood's rows from its first iteration, as
-    its loss reads them.
+    For binomial tail-row links, ``_clip_rows`` starts on ``"likelihood"`` from the first
+    iteration so the solver matches the unclipped row loss.
     """
     clip = ClipRows()
     if problem.loss.tails:
@@ -859,8 +861,8 @@ class HeldOutPairs:
     """One entry per scored (neighbourhood, row) pair, in neighbourhood order.
 
     A row scored by several neighbourhoods has an entry for each.  ``predictor`` is the held-out
-    linear predictor with its offset, ``mean`` NEON: the mean it was scored at, ``deviance``
-    the weighted unit deviance there (zero on a row of zero weight).
+    linear predictor with its offset, ``mean`` is the mean at which the row was scored, and
+    ``deviance`` is the weighted unit deviance there (zero on a row of zero weight).
     """
 
     row: NDArray[np.intp]
@@ -1032,14 +1034,14 @@ def _coordinates(fit: ModeFit) -> _Identified | None:
 def _observed_mode(
     problem: NCVProblem, fit: ModeFit, eta: NDArray[np.float64]
 ) -> tuple[ModeFit, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """NEON: ``fit`` with the observed Hessian at its mode, and the rows ``l'``, ``l''`` and ``l'''`` there.
+    """Return ``fit`` with its observed Hessian and the row derivatives ``(l', l'', l''')``.
 
-    The solver's own Hessian is the expected one for a link that is not canonical; this one is
-    ``fit_reml``'s (``build_observed_reml_geometry``).  A mode where it is indefinite is no
-    minimum, and ends the trial.
+    Evaluates the observed geometry via ``build_observed_reml_geometry`` at ``fit``'s mode.
+    Raises ``_InfeasibleTrial("uncertified_mode")`` if the observed Hessian is indefinite or
+    cannot be formed.
     """
     try:
-        # NEON: a dense penalty gives a dense geometry; the type also covers the structured ones.
+        # Dense penalty yields dense arrays; the return annotation also allows structured types.
         geometry: Any = build_observed_reml_geometry(
             dm=problem.dm,
             distribution=problem.distribution,
@@ -1521,7 +1523,7 @@ class _Trial:
         problem, fit = self.problem, self.fit
         weight, rootless = self.curvature.copy(), problem.active & (self.curvature <= 0.0)
         weight[nb.drop(k)] = 0.0
-        if np.delete(rootless, nb.drop(k)).any():  # NEON: a kept row with no row in a factor
+        if np.delete(rootless, nb.drop(k)).any():  # kept row with l'' <= 0 has no row factor
             raise _InfeasibleTrial("leave_out_rank")
         total = float(np.sum(weight))
         if not total > 0.0:
@@ -1846,11 +1848,11 @@ class _Stack:
 def _systems(
     B: NDArray[np.float64], curvature: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """NEON: ``I - S |W|^(1/2) B |W|^(1/2)`` per member of a stack, ``S`` the signs of ``W``.
+    """Return ``(I - S |W|^(1/2) B |W|^(1/2), |W|^(1/2), S |W|^(1/2))`` per member, ``S = sign(W)``.
 
-    With it ``|W|^(1/2)`` and ``S |W|^(1/2)``.  The eigenvalues are those of ``H^-1 H_a``, real
-    and positive where the leave-out Hessian is positive definite.  A row of zero weight has
-    the identity's row and column, so it is in no system.
+    The matrix has the eigenvalues of ``H^-1 H_a``, real and positive whenever ``H_a`` is
+    positive definite.  Zero-weight rows keep the identity row and column and drop out of the
+    solve.
     """
     root = np.sqrt(np.abs(curvature))
     signed = np.sign(curvature) * root

@@ -48,7 +48,9 @@ TrialFailure = Literal[
 """Why a trial of a search gave no criterion; see :data:`TRIAL_FAILURES`."""
 
 TRIAL_FAILURES: dict[TrialFailure, str] = {
-    "uncertified_mode": "NEON: the coefficient fit at that smoothing did not converge to a minimum",
+    "uncertified_mode": (
+        "the coefficient fit at that smoothing did not converge, or did not reach a local minimum"
+    ),
     "clipped_prediction": (
         "a held-out prediction was beyond the range in which the link gives a mean without "
         "clipping it"

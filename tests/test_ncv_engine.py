@@ -578,10 +578,7 @@ SIGNED = ("tweedie sqrt", "nb sqrt")
 
 @cache
 def pair_case(pair, n=300):
-    """NEON: one curve and a factor in a pair, its mean from 1.3 to 5.8 (a share from 0.2 to 0.8).
-
-    A binomial row stands for three trials.
-    """
+    """Return a spline-plus-factor case per pair, with positive means or 3-trial proportions."""
     family, link = PAIRS[pair]
     rng = np.random.default_rng(17)
     x, f = np.sort(rng.uniform(0, 1, n)), rng.choice(list("ab"), n)
@@ -612,10 +609,10 @@ def pair_case(pair, n=300):
 @pytest.mark.parametrize("form", ["rows", "threes", "groups", "cv"])
 @pytest.mark.parametrize("pair", list(PAIRS))
 def test_every_pairs_gradient_matches_finite_differences(pair, form):
-    """NEON: the slope against re-solved differences: single rows, threes, blocks of 20, five folds.
+    """Pin analytical gradients against Richardson differences across all pairs and hold-out forms.
 
-    A wrong derivative of the loss, or the solver's expected Hessian in place of the observed
-    one, leaves the search stopping away from the criterion's minimum.
+    A wrong loss derivative or using Fisher curvature instead of observed curvature causes the
+    search to stop away from the criterion minimum.
     """
     c = pair_case(pair)
     rho, h = np.array([0.5]), 0.03
@@ -640,10 +637,10 @@ def test_every_pairs_gradient_matches_finite_differences(pair, form):
 
 @pytest.mark.parametrize(("link", "n", "trials"), [("probit", 200, 500), ("cloglog", 500, 1)])
 def test_rows_past_the_working_clip_are_solved_as_they_are_scored(link, n, trials):
-    """NEON: a steep curve takes some rows past the clip, each with its own outcome.
+    """Pin probit and cloglog gradients when fitted rows lie past the working clip.
 
-    Their loss is the likelihood's.  A fit that stopped at the clip on them was another fit's
-    mode, and the gradient there was up to 62% wrong, and once of the wrong sign.
+    Solving at the working clip while scoring on likelihood rows breaks mode stationarity and
+    corrupts the criterion gradient.
     """
     rng, weights = np.random.default_rng(42), np.full(n, float(trials))
     x = rng.uniform(0, 1, n)
@@ -667,11 +664,10 @@ def test_rows_past_the_working_clip_are_solved_as_they_are_scored(link, n, trial
 
 @pytest.mark.parametrize("link", ["log", "sqrt", "identity", "inverse", "cauchit"])
 def test_a_trial_clipped_against_its_outcome_has_no_loss_where_a_link_has_no_tail_rows(link):
-    """NEON: a yes predicted at 1e-12 or 1e-16, and a no predicted there.
+    """Pin that non-tail binomial links reject rows clipped against ``y`` while keeping ``y == 0``.
 
-    The deviance stops at 1e-15, so the yes had a slope of a loss that no longer moved.  The
-    no keeps its loss: it is next to nothing at any such mean, and a level without a yes sits
-    there in an ordinary table.
+    Scoring an event past the ``1e-15`` deviance clip gives a nonzero slope where the deviance
+    is flat, whereas rejecting ``y == 0`` drops converged fits with event-free levels.
     """
     loss = row_loss(Binomial(), resolve_link(link, Binomial()))
     for share in (1e-12, 1e-16):
@@ -682,7 +678,7 @@ def test_a_trial_clipped_against_its_outcome_has_no_loss_where_a_link_has_no_tai
 
 
 def test_a_mean_whose_variance_is_not_finite_has_no_loss():
-    """NEON: a Gamma mean of exp(360), whose square overflows; its slope was not a number."""
+    """Pin that rows with overflowing variance are marked off scale instead of giving NaN slopes."""
     loss = row_loss(Gamma(), resolve_link("log", Gamma()))
     assert not loss.scored(np.ones(1), np.ones(1), np.array([360.0]))[3]
     assert loss.scored(np.ones(1), np.ones(1), np.array([100.0]))[3]
@@ -690,11 +686,10 @@ def test_a_mean_whose_variance_is_not_finite_has_no_loss():
 
 @pytest.mark.parametrize("pair", list(PAIRS))
 def test_every_pairs_heldout_error_falls_with_the_square_of_a_blocks_influence(pair):
-    """NEON: one step against a refit without a block whose weights are a tenth, then a hundredth.
+    """Pin quadratic decay of one-step leave-block-out error as the block's weight falls.
 
-    The refit moves the block's predictions ten times less the second time, so a Newton step
-    misses it by a hundred times less.  With the solver's expected Hessian the miss would fall
-    ten times only, and held-out predictions would not be those of a fit without the rows.
+    Using the expected Hessian instead of the observed Hessian leaves a first-order error that
+    decays linearly rather than quadratically.
     """
     c = pair_case(pair)
     n, block = c.problem.n, np.arange(100, 120)
@@ -716,11 +711,10 @@ def test_every_pairs_heldout_error_falls_with_the_square_of_a_blocks_influence(p
 
 @pytest.mark.parametrize("pair", list(PAIRS))
 def test_every_pairs_slope_is_the_derivative_of_its_loss_wherever_a_row_is_usable(pair):
-    """NEON: each predictor from -300 to 300 on its own: its slope is right, or the row is refused.
+    """Pin that usable predictors from -300 to 300 have slopes matching their deviance derivative.
 
-    A row held out with one absurd covariate value is predicted that far off.  A mean whose
-    variance had underflowed gave it a slope of nearly zero, and a search that had only that
-    row to go by reported that it had converged.
+    Treating a row with underflowed variance as usable gives a near-zero slope on a huge
+    deviance, letting the search report false convergence.
     """
     loss, y, usable = pair_case(pair).problem.loss, np.array([1.0 / 3.0]), 0
     for eta in np.concatenate((np.linspace(-300.5, 300.5, 60), np.linspace(-4.1, 4.1, 21))):
@@ -735,10 +729,10 @@ def test_every_pairs_slope_is_the_derivative_of_its_loss_wherever_a_row_is_usabl
 
 
 def test_a_block_that_keeps_rows_of_negative_curvature_loses_the_trial_not_the_search():
-    """NEON: a kept-rows fit has a row factor only where every kept row's curvature is positive.
+    """Pin that ``kept_fit`` marks a trial ``leave_out_rank`` when kept rows have ``l'' <= 0``.
 
-    Without the rule the factor takes square roots of negative numbers, and the criterion is
-    not a number with no reason given for it.
+    Passing negative curvatures into the row factor takes square roots of negative numbers and
+    produces unexplained NaN criteria.
     """
     c = pair_case("nb sqrt")
     nb = from_groups(c.labels, c.problem.n)
@@ -1374,9 +1368,9 @@ def test_large_neighbourhoods_are_read_in_bounded_blocks(monkeypatch):
 
 
 def test_family_without_a_declared_curvature_is_refused():
-    """NEON: a family of the user's own that does not say which curvature is its observed one.
+    """Pin that ``build_problem`` refuses a custom family without ``reml_curvature``.
 
-    Without the refusal its criterion would rest on a Hessian nobody has declared.
+    Without the check, the criterion would rely on an undeclared curvature definition.
     """
 
     class Own(Gamma):
