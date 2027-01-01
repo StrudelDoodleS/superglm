@@ -295,7 +295,7 @@ class _Predictor:
     # Starting smoothing parameter of a single-search refit for a group's named penalty (0.0 at the
     # flexible end), used when the refit does not search for the lowest minimum.
     start: Callable[[Any, str], float] = lambda group, penalty: 0.0  # noqa: E731
-    # Whether a refit that many coefficients wider searches for the lowest minimum.
+    # Whether a refit widened by ``added`` searches for the lowest minimum.
     twice: Callable[[float], bool] = lambda added: False  # noqa: E731
 
 
@@ -1349,21 +1349,23 @@ def _glm_book(model: Any, cluster: Any) -> _Book:
 
     rule = {"reml": "reml", "ncv": "heldout", None: "fixed"}[fit_method.search_criterion(model)]
     given = fit_method.named_starts(model)
-    # NEON: fit-time rules are set aside while the smoothing search runs.
+    # The smoothing search sets fit-time shape rules aside, so copy the groups without them.
     searched = [copy(group) for group in model._groups]
-    strip_qp_constraints(searched)
+    ruled = bool(strip_qp_constraints(searched))
+    once = given or (ruled and getattr(model, "_change_points", None) is not None)
 
     @cache
     def twice(added: float) -> bool:
-        # fit_ncv searches from both sides, and fit_reml runs a second search up to the
-        # coefficient limit unless it solves a random effect or factor smooth in compact form;
-        # other REML fits keep the flexible-end start. A mapping in ``lambda2_init`` leaves
-        # either method with one search from the named starts.
-        if given or rule != "reml":
+        # fit_ncv searches from both sides. fit_reml runs a second search up to the coefficient
+        # limit unless a random effect or factor smooth is solved in compact form, or a fit-time
+        # rule has a change point to find. Other REML fits keep the flexible-end start. A
+        # ``lambda2_init`` mapping leaves either method with one search from its named starts.
+        if rule != "reml":
             return not given
         width = model._dm.p + round(added)
         return (
-            width <= _SECOND_SEARCH_MAX_COEFFICIENTS
+            not once
+            and width <= _SECOND_SEARCH_MAX_COEFFICIENTS
             and not resolve_structured_backend(
                 list(model._dm.group_matrices),
                 searched,

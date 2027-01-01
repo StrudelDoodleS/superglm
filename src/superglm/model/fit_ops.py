@@ -22,6 +22,7 @@ from numpy.typing import NDArray
 
 from superglm._frame import as_eager_frame
 from superglm._group_matrix._lookup_tables import release_lookup_plan
+from superglm._lambda_box import LAMBDA_FLOOR
 from superglm._utils import _explained_deviance, warn_exposure_twice, weighted_row_sum
 from superglm._warn import quiet_warnings, warn_caller
 from superglm.diagnostics.convergence import initial_precision_advisory
@@ -4389,6 +4390,9 @@ def _fit_reml_in_workspace(
     _refuse_aliased_level_constants(
         model, reml_penalties, lambdas, estimated_names, y, sample_weight, offset
     )
+    # NEON: the search keeps every estimated smoothing parameter inside its limits, so a zero start
+    # must not choose the solver of an unpenalised term.
+    lambdas.update({name: LAMBDA_FLOOR for name in estimated_names if lambdas[name] == 0.0})
 
     # QP monotone with auto lambda → two-stage passthrough heuristic:
     # Stage 1: run unconstrained REML (temporarily strip QP constraints)

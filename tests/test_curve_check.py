@@ -356,17 +356,35 @@ def test_what_leaves_a_refit_its_second_search(beside, starts, wavy):
     _saves_what_its_refit_saves(fit, wavy)
 
 
-@pytest.mark.parametrize(("levels", "ruled"), [(35, False), (80, False), (80, True)])
-def test_a_refit_beside_a_random_effect_is_read_where_its_one_search_ends(levels, ruled):
-    """NEON: A random effect solved in compact form leaves the refit one search, also with a rule on another curve."""
+@pytest.mark.parametrize(
+    ("levels", "rule"),
+    [
+        (35, None),
+        (80, None),
+        (80, INCREASING),
+        (0, INCREASING.below(sg.change_point(within=(0.2, 0.8)))),
+    ],
+    ids=["35 levels", "80 levels", "a rule beside 80 levels", "a rule with a change point"],
+)
+def test_a_refit_with_one_search_is_read_where_it_ends(levels, rule):
+    """NEON: Match a single-search refit beside a random effect solved in compact form.
+
+    Also covers a fit-time shape rule on another curve, which the smoothing search sets aside,
+    and a rule whose change point leaves the refit one search.
+    """
     x = (np.arange(2_000) + 0.5) / 2_000
     y = _by_formula(2_000, 0.4 + 0.5 * np.sin(3 * x) + 0.26 * np.sin(14 * np.pi * x), law=norm)
-    X = pd.DataFrame({"x": x, "g": pd.Categorical([f"g{i % levels}" for i in range(2_000)])})
-    X["z"] = np.random.default_rng(970).uniform(size=2_000)
-    beside = [sg.s("z", k=5, constraint=INCREASING)] if ruled else []
+    X = pd.DataFrame({"x": x, "z": np.random.default_rng(970).uniform(size=2_000)})
+    beside = []
+    if levels:
+        X["g"] = pd.Categorical([f"g{i % levels}" for i in range(2_000)])
+        beside.append(sg.re("g"))
+    if rule is not None:
+        y = y + 0.8 * np.minimum(X["z"].to_numpy(), 0.5)
+        beside.append(sg.s("z", k=10, constraint=rule))
 
     def fit(k):
-        terms = [sg.s("x", k=k), sg.re("g"), *beside]
+        terms = [sg.s("x", k=k), *beside]
         model = SuperGLM(family="gaussian", terms=terms).fit_reml(X, y)
         return model, -model.result.deviance, model.result.effective_df
 
