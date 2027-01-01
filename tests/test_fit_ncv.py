@@ -505,61 +505,29 @@ def test_a_region_without_a_claim_starts_the_search_at_fit_remls_smoothing(monke
 
 @pytest.mark.parametrize("link", ["logit", "probit"])
 def test_rows_of_several_trials_choose_as_the_same_trials_written_out(link):
-    """NEON: a share of yeses weighted by its trials, and one 0/1 row a trial held out together.
+    """NEON: 40 shares of 100 to 300 trials, and one 0/1 row a trial, held out together.
 
-    A loss that read the weight or the share wrongly would give the two tables, which hold the
-    same data, different curves.
+    The two tables hold the same data.  A loss that read the weight or the share wrongly would
+    give them different curves.  The written-out rows' deviance is also larger by a constant,
+    two hundred times the rest: a stopping bar that is a share of that sum stops the search
+    far too early on them.
     """
-    rng, n = np.random.default_rng(3), 250
-    x, trials = np.sort(rng.uniform(0, 1, n)), rng.integers(1, 7, n)
-    yes = rng.binomial(trials, 1 / (1 + np.exp(-1.5 * np.sin(6 * x))))
+    rng, n = np.random.default_rng(2), 40
+    x, labels, trials = np.linspace(0, 1, n), np.arange(n) // 2, rng.integers(100, 300, n)
+    yes = rng.binomial(trials, 0.5 + 0.03 * np.sin(6 * x))
     row = np.repeat(np.arange(n), trials)
-    single = (np.arange(len(row)) - np.repeat(np.cumsum(trials) - trials, trials) < yes[row]) * 1.0
-    fits = []
-    for frame, y, w, groups in (
-        (pd.DataFrame({"x": x}), yes / trials, trials.astype(float), np.arange(n) // 10),
-        (pd.DataFrame({"x": x[row]}), single, None, row // 10),
-    ):
-        spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 10)[1:-1])}
+    single = np.concatenate([np.arange(of) < those for of, those in zip(trials, yes)]).astype(float)
+    spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 8)[1:-1])}
+    reports = []
+    for of, y, w in ((np.arange(n), yes / trials, trials.astype(float)), (row, single, None)):
         model = model_of("binomial", spec, link=link)
-        fits.append(model.fit_ncv(frame, y, sample_weight=w, groups=groups))
-    shares, rows = fits
-    assert shares.result.converged and rows.result.converged
-    at = pd.DataFrame({"x": np.linspace(0, 1, 50)})
-    np.testing.assert_allclose(shares.predict(at), rows.predict(at), rtol=1e-4)
-
-
-@pytest.mark.parametrize("link", ["logit", "probit"])
-def test_many_trials_a_row_choose_as_their_yes_and_no_rows_do(link):
-    """NEON: 40 shares of 1,000 trials, and each share's yes row and no row held out together.
-
-    The split rows' deviance is larger by a constant, a thousand times the rest.  The search's
-    bar was a share of that sum, so it stopped far too early on the split rows, and the same
-    data chose smoothing 4.5 times apart.
-    """
-    rng, n, trials = np.random.default_rng(1), 40, 1000
-    x = np.linspace(0, 1, n)
-    yes = rng.binomial(trials, 0.5 + 0.015 * np.sin(6 * x))
-    frame, labels = pd.DataFrame({"x": x}), np.arange(n) // 2
-    chosen_by = []
-    for X, y, w, groups in (
-        (frame, yes / trials, np.full(n, trials), labels),
-        (
-            pd.concat([frame, frame], ignore_index=True),
-            np.repeat([1.0, 0.0], n),
-            np.concatenate((yes, trials - yes)),
-            np.concatenate((labels, labels)),
-        ),
-    ):
-        spec = {"x": Spline(kind="ps", knots=np.linspace(0, 1, 8)[1:-1])}
-        model = model_of("binomial", spec, link=link)
-        model.fit_ncv(X, y, sample_weight=w.astype(float), groups=groups)
+        model.fit_ncv(pd.DataFrame({"x": x[of]}), y, sample_weight=w, groups=labels[of])
         assert model.result.converged
-        chosen_by.append(model.ncv_diagnostics())
-    shares, split = chosen_by
-    assert split["criterion"] > 100.0 * shares["criterion"]
-    assert split["lambdas"]["x"] == pytest.approx(shares["lambdas"]["x"], rel=1e-5)
-    assert split["criterion_history"][-1] == pytest.approx(split["criterion"], rel=1e-12)
+        reports.append(model.ncv_diagnostics())
+    shares, rows = reports
+    assert rows["criterion"] > 100.0 * shares["criterion"]
+    assert rows["lambdas"]["x"] == pytest.approx(shares["lambdas"]["x"], rel=1e-5)
+    assert rows["criterion_history"][-1] == pytest.approx(rows["criterion"], rel=1e-12)
 
 
 def test_a_reference_level_without_a_yes_leaves_single_rows_a_criterion():
