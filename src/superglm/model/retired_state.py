@@ -114,9 +114,13 @@ def release_capped_separation_records(model) -> None:
     A capped ``Categorical``'s relativities are bounded wherever the fit enforced the cap
     (every fit but ``fit_path``), so a level an older build recorded separated has a
     finite optimum there: its record is cleared, and with it the flags and notices it
-    drove.
+    drove. NEON: Caps of that time stood on a log link, where such a level has only zeros.
     """
-    if not fit_method.traits_of(model).enforces_caps:
+    from superglm.links import _is_shifted_log_link
+
+    link = model.__dict__.get("_link")
+    added = link is not None and not _is_shifted_log_link(link)
+    if added or not fit_method.traits_of(model).enforces_caps:
         return
     from superglm.features.categorical import Categorical
     from superglm.model.separated_levels import record_separated_levels

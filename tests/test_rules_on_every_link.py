@@ -238,6 +238,13 @@ def test_a_cap_against_a_model_that_shows_another_kind_of_number_is_refused():
     last, _ = _curve("identity")
     with pytest.raises(ValueError, match="the mean of the model it is against shows an amount"):
         _curve("logit", C.cap(0.9, 1.1, against=last))
+    X, _ = _rows("logit")
+    area, half = sg.cat("area", base="A"), sg.cat("half", base="low")
+    pair = sg.interaction(
+        area, half, constraint=C.cap(0.9, 1.1, against={("B", "high"): -1.0, ("C", "high"): 2.0})
+    )
+    with pytest.raises(ValueError, match="'area:half': .* needs numbers above 0"):
+        _fitted("logit", [area, half, pair], X.assign(half=np.where(X["x"] > 5, "high", "low")))
 
 
 @pytest.mark.parametrize("method", ["fit", "fit_reml"])
@@ -262,6 +269,35 @@ def test_on_a_logit_link_each_side_stops_the_level_that_runs_to_it(response, rul
     assert any(issubclass(each.category, sg.SeparationWarning) for each in caught) == warned
     odds = np.exp(model.term_inference("area", with_se=False).log_relativity)
     assert warned or odds.max() == pytest.approx(10) or odds.min() == pytest.approx(0.1)
+
+
+def test_a_level_where_everybody_says_yes_stays_without_an_error_when_loaded():
+    """NEON: A floor does not stop a level whose responses are all 1. A loaded model took the floor for
+    one that does, as it is for a level of zeros, and gave the level an error of 126."""
+    X, y = (
+        pd.DataFrame({"g": np.repeat(list("ABC"), 100)}),
+        np.r_[np.arange(200) % 3 == 0, [1] * 100],
+    )
+    term = sg.cat("g", base="A", constraint=C.cap(0.5, None))
+    with pytest.warns(sg.SeparationWarning):
+        model = sg.SuperGLM(family="binomial", selection_penalty=0.0, terms=[term]).fit(X, y)
+    for each in model, pickle.loads(pickle.dumps(model)):
+        assert np.isnan(each.term_inference("g").se_log_relativity).tolist() == [False, False, True]
+
+
+def test_a_capped_zero_part_says_what_its_errors_rest_on():
+    """NEON: Nobody in E has a zero, so without the cap its odds run to 0 and its error says nothing.
+    The fit without the cap warns of it; the capped one showed an error of about 1,000 in silence."""
+    X, y = _rows("zero part")
+    y = np.where((X["area"] == "E") & (y == 0), 1.0, y)
+    family = sg.Hurdle(sg.PoissonLS())
+    for rule in None, C.cap(0.8, 1.25):
+        area = sg.cat("area", base="A", constraint=rule)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = sg.SuperLSS(family, family.mean(), family.zero(area)).fit(X, y)
+        assert any("no response is zero in" in text for text in model.result_.warnings)
+    assert model.term_inference("zero", "area").effect[-1] == pytest.approx(np.log(0.8))
 
 
 def test_a_model_with_an_added_cap_opens_in_the_editor_saves_and_writes_its_code():

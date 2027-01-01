@@ -609,7 +609,10 @@ def read_given_crossing(
     if cap is None:
         return
     specs = [spec for spec, _, _ in parents]
-    against = cap.against.on(cap, parameter)
+    try:
+        against = cap.against.on(cap, parameter)
+    except ValueError as exc:
+        raise ValueError(f"Interaction {name!r}: {exc}") from None
     parts = against.crossed.get((parameter, _crossing(ispec)), {})
     parts = [parts.get(column) for column in ispec.parent_names]
     factors = all(spec._term_kind == "categorical" for spec in specs)
