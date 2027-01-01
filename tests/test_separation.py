@@ -1369,6 +1369,7 @@ def test_the_exported_reml_optimizers_disclose_the_state_they_return(monkeypatch
             args = args[:4] + args[5:]
             kwargs.pop("w_correction_order")
             kwargs.pop("presolve")
+            kwargs.pop("stiffness")
         modes = {} if mode is None else {"separation": mode}
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
