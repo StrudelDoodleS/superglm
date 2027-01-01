@@ -2765,6 +2765,8 @@ def _prime_fit_caches(
     model._fit_X_ref = X_ref
     model._fit_y_ref = y_ref
     model._fit_sample_weight_ref = sample_weight_ref
+    if sample_weight_ref is None:
+        model._fit_used_weights = False  # Weight 0 on rows left out is the fit's own.
     model._fit_offset_ref = offset_ref
     guard_frame = as_eager_frame(X_ref)
     model._fit_data_guard = (

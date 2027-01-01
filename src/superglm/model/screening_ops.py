@@ -75,7 +75,7 @@ from superglm.features.ordered_categorical import (
 from superglm.features.piecewise import Piecewise
 from superglm.features.polynomial import Polynomial
 from superglm.features.spline import _SplineBase
-from superglm.model.fit_state import given_weights, without_rows
+from superglm.model.fit_state import vectors_of_the_fit, without_rows
 from superglm.offset_input import offset_frame
 from superglm.screening import (
     numeric_cat_factor,
@@ -1260,22 +1260,17 @@ def screen_interactions(
     frame = as_eager_frame(X)
     n_rows = len(frame)
     y = np.asarray(y, dtype=np.float64)
-    weights_inherited = False
-    if sample_weight is None:
-        # Inherit only a genuinely non-unit fitted weight vector: unit weights cannot
-        # mispair rows and inheriting them would pin X/y to the training data.
-        # Non-unitness is read from the stored array, not the _fit_used_weights stamp,
-        # because the editor may rewrite _fit_weights without touching the stamp.
-        stored_weights = given_weights(model)
-        if stored_weights is not None:
-            if np.any(np.asarray(stored_weights) != 1.0):
-                sample_weight = stored_weights
-                weights_inherited = True
-        elif getattr(model, "_fit_used_weights", False):
-            raise ValueError(
-                "the model was fitted with non-unit sample_weight, which "
-                f"{without_rows(model)[0]} released; pass sample_weight explicitly"
-            )
+    sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    if missing:
+        why = (
+            f"{without_rows(model)[0]} released the fitted {missing}"
+            if getattr(model, "_fit_weights", None) is None
+            else f"{missing} can be inherited from the fit only on the training rows in order"
+        )
+        raise ValueError(
+            f"screen_interactions(): {why}, and screening without {missing} would give wrong "
+            f"scores; pass {missing} explicitly"
+        )
     weights = (
         np.ones_like(y) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
     )
@@ -1357,28 +1352,6 @@ def screen_interactions(
         )
 
     distribution, link = model._distribution, model._link
-    offset_inherited = False
-    if offset is None:
-        offset = getattr(model, "_fit_offset", None)
-        offset_inherited = offset is not None
-        if offset is None and getattr(model, "_fit_used_offset", False):
-            raise ValueError(
-                f"the model was fitted with an offset, which {without_rows(model)[0]} "
-                "released; pass offset explicitly"
-            )
-    if weights_inherited or offset_inherited:
-        # Inherited arrays are in TRAINING row order; a reordered or edited
-        # frame would silently pair them with the wrong observations.  Verify
-        # against the retained fit-data guard when one is available.
-        guard = getattr(model, "_fit_data_guard", None)
-        if guard is not None and not guard.matches_retained_values(
-            X, y, own_frame=X is getattr(model, "_fit_X_ref", None)
-        ):
-            raise ValueError(
-                "sample_weight/offset were inherited from the fit, but X/y do not "
-                "match the retained training data (reordered or modified rows); "
-                "pass sample_weight and offset explicitly for non-training frames"
-            )
     if offset is not None:
         from superglm.model.input_validation import check_offset_index
 

@@ -25,6 +25,15 @@ def warn_caller(message: str | Warning, category: type[Warning] = UserWarning) -
     warnings.warn(message, category, skip_file_prefixes=(_PACKAGE_PREFIX,))
 
 
+def warn_left_out(names: str) -> None:
+    """Warn that the fit's rows are evaluated without ``names`` from the fit."""
+    warn_caller(
+        f"These are the rows the model was fitted on, evaluated without the {names} it was "
+        f"fitted with, so the resulting numbers ignore {names} and will not match the fit. "
+        f"Pass {names} where supported by this call."
+    )
+
+
 class FeatureBuildError(ValueError):
     """One feature's own build refused it; ``feature`` names the feature.
 

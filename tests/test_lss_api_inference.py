@@ -11,6 +11,8 @@ from __future__ import annotations
 import inspect
 import json
 import pickle
+import warnings
+from functools import partial
 
 import matplotlib
 import numpy as np
@@ -292,6 +294,44 @@ def weighted_fits():
 # --------------------------------------------------------------------------- #
 # Residuals and checks
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("method", ["residuals", "scores", "calibration", "actual_expected"])
+def test_the_fits_own_rows_read_without_its_weights_say_so(weighted_fits, method):
+    """Pin that ``SuperLSS`` diagnostics warn when training rows omit fitted ``sample_weight``.
+
+    Without the warning, prior-weighted rows are silently evaluated under unit-weight laws,
+    distorting residual checks and interval coverage.
+    """
+    model, frame, y, weights = weighted_fits["gamma"]
+    read = partial(
+        getattr(model, method), **({"covariate": "x"} if method == "actual_expected" else {})
+    )
+    with pytest.warns(UserWarning, match="evaluated without the sample_weight it was fitted with"):
+        read(frame, y)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*evaluated without the")
+        read(frame, y, sample_weight=weights)
+        read(frame[:100], y[:100])  # Other rows may well have weight 1.
+
+
+@pytest.mark.parametrize("case", ["weights of zero", "class labels"])
+def test_a_response_the_fit_holds_in_another_form_is_known_too(weighted_fits, case):
+    """Pin that training-row matching handles zero-weight rows and ``MultinomialLSS`` class labels.
+
+    Without matching retained positions and encoded class tables, omitting ``sample_weight`` on
+    those training rows silently mis-scores the model.
+    """
+    _, frame, y, _ = weighted_fits["gaussian"]
+    weights = np.where(np.arange(len(y)) < 3, 0.0, 1.0)
+    model = SuperLSS(GaussianLS(), location=["x"])
+    if case == "class labels":
+        y, weights = np.where(y > np.median(y), "high", "low"), weights + 1.0
+        family = superglm.MultinomialLSS(("low", "high"))
+        model = SuperLSS(family, weight_semantics="frequency", high=["x"])
+    model.fit(frame, y, weights)
+    with pytest.warns(UserWarning, match="evaluated without the sample_weight it was fitted with"):
+        model.scores(frame, y, which=("log",))
 
 
 def test_an_unfitted_model_refuses_every_inference_method():

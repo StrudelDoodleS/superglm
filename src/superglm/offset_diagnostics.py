@@ -754,6 +754,7 @@ def _glm_check(
     from superglm.distributions import Poisson
     from superglm.inference.checks import _Groups, _table
     from superglm.model.base import predict_eta_raw_exact, predict_priced
+    from superglm.model.fit_state import warn_if_left_out
     from superglm.model.input_validation import validate_prediction_offset
     from superglm.solvers.dispersion import CASE_WEIGHTS, FREQUENCY_WEIGHTS, model_weight_semantics
 
@@ -775,6 +776,7 @@ def _glm_check(
     response = np.asarray(y, dtype=np.float64)
     if response.shape != (n,) or not np.all(np.isfinite(response)):
         raise ValueError(f"y must be {n} finite values, one per row of X")
+    warn_if_left_out(model, X, response, sample_weight, o)
     distribution, link = model._distribution, model._link
     semantics = model_weight_semantics(model)
     weights = contract_weights(sample_weight, n, family=distribution, weight_semantics=semantics)
@@ -896,6 +898,7 @@ def _lss_check(
             "expected total to compare; use calibration() across offset bands instead"
         )
     model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
+    model._warn_if_weights_left_out(y, sample_weight)
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name
     rows = _retained_rows(fitted, X, y, sample_weight=sample_weight, offsets=offsets)

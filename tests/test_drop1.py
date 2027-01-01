@@ -713,3 +713,58 @@ class TestDrop1FractionalEdf:
         assert np.isfinite(x2_row["delta_deviance"])
         assert np.isfinite(x2_row["p_value"])
         assert x2_row["delta_deviance"] >= 0
+
+
+def _claims(used, **fit):
+    """Return a fitted Poisson model of ``strong`` and ``noise``, ``X``, ``y`` and fit vectors."""
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"strong": rng.standard_normal(600), "noise": rng.standard_normal(600)})
+    years = rng.uniform(0.1, 1.0, 600)
+    claims = rng.poisson(np.exp(0.5 + 0.5 * X["strong"]) * years).astype(float)
+    given = {"sample_weight": years, "offset": np.log(years)}
+    rows = {name: given[name] for name in used}
+    y = claims / years if "sample_weight" in rows else claims
+    terms = {"strong": Numeric(), "noise": Numeric()}
+    model = SuperGLM(family="poisson", selection_penalty=0.0, features=terms, **fit)
+    return model.fit(X, y, **rows), X, y, rows
+
+
+@pytest.mark.parametrize("used", [["sample_weight"], ["offset"], ["sample_weight", "offset"]])
+def test_weights_and_offset_left_out_are_those_of_the_fit(used):
+    """Pin that omitted ``sample_weight`` and ``offset`` are reused on the training rows.
+
+    Without reuse, comparing the fitted full deviance against unweighted or unshifted reduced
+    fits gives even a noise term a silent p-value of 0.
+    """
+    model, X, y, rows = _claims(used=used)
+    assert model.drop1(X, y).set_index("feature")["p_value"]["noise"] > 0.05
+    for check in (model.drop1, model.term_drop_diagnostics):
+        pd.testing.assert_frame_equal(check(X, y), check(X, y, **rows))
+
+
+def test_a_model_saved_before_fits_recorded_their_rows_is_compared_too():
+    """Pin that ``drop1()`` refits the full model when ``_fit_geometry_guard`` is absent.
+
+    Without guarding the lookup on pickles from release 0.14 or earlier, ``drop1()`` raises
+    ``AttributeError``.
+    """
+    model, X, y, _ = _claims(used=["sample_weight"])
+    table = model.drop1(X, y)
+    assert table.set_index("feature")["p_value"]["noise"] > 0.05
+    del model._fit_geometry_guard
+    pd.testing.assert_frame_equal(model.drop1(X, y), table, rtol=1e-6)
+
+
+def test_a_fit_that_released_its_weights_is_compared_without_them():
+    """Pin that ``drop1()`` warns once and compares unweighted fits if ``sample_weight`` is gone.
+
+    Without refitting the full model, the weighted full deviance is compared against unweighted
+    reduced fits. Changed rows, ``sample_weight`` and columns are covered by
+    ``test_the_drop_table_compares_fits_of_the_same_data_only``.
+    """
+    model, X, y, _ = _claims(used=["sample_weight"], retain_fit_state=False)
+    with pytest.warns(UserWarning, match="fitted with sample_weight") as said:
+        table = model.drop1(X, y)
+    assert len(said) == 1
+    alone = SuperGLM(family="poisson", selection_penalty=0.0, features=dict(model._specs))
+    pd.testing.assert_frame_equal(table, alone.fit(X, y).drop1(X, y), rtol=1e-6)

@@ -24,7 +24,7 @@ from superglm._fit_gate import fit_record
 from superglm._frame import EagerFrame, FrameLike, as_eager_frame
 from superglm._lambda_box import LAMBDA_CEILING, bound_warning_message
 from superglm._parallel import fit_pool
-from superglm._warn import warn_caller
+from superglm._warn import warn_caller, warn_left_out
 from superglm.diagnostics.convergence import (
     ConvergenceWarning,
     lss_nonconvergence_message,
@@ -97,7 +97,7 @@ from superglm.distributional.posterior import (
 from superglm.distributional.predictor import Predictor
 from superglm.distributional.rebuild import clone_with_replaced_terms, fit_settings, replay_fit
 from superglm.distributional.residuals import ResidualKind, ResidualSet, compute_residuals
-from superglm.distributional.response import require_scalar_response
+from superglm.distributional.response import require_scalar_response, unvalidated_response
 from superglm.distributional.results.endpoint_evidence import EFSConvergenceReason
 from superglm.distributional.results.fit import DistributionalFitResult
 from superglm.distributional.results.iteration import DistributionalEFSConfig
@@ -2245,6 +2245,7 @@ class SuperLSS:
         """The residual payload for ``method``, which warns once if bounds go unread."""
         require_scalar_response(self.family, method)
         self._warn_bounds_unread(method, truncation, censored, stacklevel=4)
+        self._warn_if_weights_left_out(y, sample_weight)
         return compute_residuals(
             self._require_fitted(),
             X,
@@ -2279,6 +2280,19 @@ class SuperLSS:
             takes_bounds=takes_bounds,
             subject="this model",
         )
+
+    def _warn_if_weights_left_out(self, y: NDArray, sample_weight: NDArray | None) -> None:
+        """Warn if ``y`` matches the fitted response when a fitted ``sample_weight`` is omitted.
+
+        Silent when training rows were not retained (``retain_rows=False``).
+        """
+        rows = self._require_fitted().fit_state.retained_rows
+        if sample_weight is None and rows is not None:
+            weights, fit = rows.likelihood_weights, rows.likelihood_weights.provenance
+            if len(y) == fit.original_count and (fit.dropped_count or not fit.all_unit):
+                given = unvalidated_response(y, family=self.family, n_rows=len(y))
+                if np.array_equal(given[weights.input_positions], rows.response):
+                    warn_left_out("sample_weight")
 
     def residuals(
         self,
@@ -2451,6 +2465,7 @@ class SuperLSS:
         """
         require_scalar_response(self.family, "actual_expected")
         self._warn_bounds_unread("actual_expected", None, None, takes_bounds=False)
+        self._warn_if_weights_left_out(y, sample_weight)
         values, label = self._covariate_values(X, covariate, name=name)
         return actual_expected_check(
             self._require_fitted(),
@@ -2594,6 +2609,7 @@ class SuperLSS:
         if table is calibration_payload:
             require_scalar_response(self.family, "calibration")
         self._warn_bounds_unread("calibration", None, None, takes_bounds=False)
+        self._warn_if_weights_left_out(y, sample_weight)
         return table(
             self._require_fitted(),
             X,
@@ -2634,6 +2650,7 @@ class SuperLSS:
         the Brier score sums squared probability errors over all classes on ``[0, 2]``.
         """
         self._warn_bounds_unread("scores", truncation, censored)
+        self._warn_if_weights_left_out(y, sample_weight)
         return score_table(
             self._require_fitted(),
             X,

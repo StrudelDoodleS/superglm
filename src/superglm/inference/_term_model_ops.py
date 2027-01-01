@@ -421,6 +421,26 @@ def _criteria_moved(model, reduced) -> dict[str, float]:
     return moved
 
 
+def _fitted_on(model, X, y, sample_weight, offset) -> bool:
+    """Return whether ``model``'s stored deviance is on these rows, sample weights and offset.
+
+    Omitted ``sample_weight`` or ``offset`` matches a fit made without them; rows excluded for
+    separation match at weight zero.
+    """
+    from superglm.diagnostics.separation import left_out_notes
+    from superglm.model.fit_data_guard import _same_numeric_vector
+
+    held, fitted = getattr(model, "_fit_data_guard", None), model._fit_weights
+    guard = getattr(model, "_fit_geometry_guard", None)  # Absent on 0.14 and earlier saves.
+    # An editor revision can rescore the model on different rows, replacing _fit_data_guard.
+    if guard is None or (held is not None and not _same_numeric_vector(y, held.y_snapshot)):
+        return False
+    weights = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, np.float64)
+    if left_out_notes(model._interaction_specs) and np.shape(fitted) == weights.shape:
+        weights = np.where(fitted == 0.0, 0.0, weights)
+    return guard.matches_training(X, y, weights, offset, own_frame=X is model._fit_X_ref)
+
+
 def drop1(
     model,
     X: FrameLike,
@@ -482,21 +502,30 @@ def drop1(
             "a dedicated model-comparison contract."
         )
 
-    dev_full = model._result.deviance
-    edf_full = model._result.effective_df
     n = len(y)
     from superglm._weight_units import solved_weights, solver_dispersion
     from superglm.diagnostics.separation import left_out_notes
+    from superglm.model.fit_state import vectors_of_the_fit
     from superglm.model.input_validation import check_offset_index
 
     check_offset_index(offset, as_eager_frame(X))
-    left_out = bool(left_out_notes(model._interaction_specs))
-    if left_out and model._fit_weights is None:
-        raise ValueError(
-            "drop1() compares fits on the rows this one read, some of the training rows, and "
-            "retain_fit_state=False released which; refit with retain_fit_state=True"
-        )
-    if left_out and np.shape(model._fit_weights) == (n,):
+    sample_weight, offset, missing = vectors_of_the_fit(model, X, y, sample_weight, offset)
+    if not _fitted_on(model, X, y, sample_weight, offset):
+        # The comparison fits read these rows, so the full model is fitted on them too.
+        if missing:
+            warn_caller(
+                f"drop1(): the model was fitted with {missing}, omitted here and unavailable "
+                f"from the fit for these rows, so the table compares full and reduced fits "
+                f"without {missing}. Pass {missing} explicitly to compare fits with {missing}."
+            )
+        full = model._clone_without_features(set(), smoothing_resolved=True)
+        full._config = full._config.with_value(retain_fit_state=True)
+        full.fit(X, y, sample_weight=sample_weight, offset=offset)
+        carry_estimates(model, full, y)
+        model = full
+    dev_full = model._result.deviance
+    edf_full = model._result.effective_df
+    if left_out_notes(model._interaction_specs) and model._fit_weights is not None:
         # Every comparison is on the rows the model was fitted on.
         fitted = np.flatnonzero(model._fit_weights)
         X, n = as_eager_frame(X).take_rows(fitted), len(fitted)
@@ -728,6 +757,7 @@ def refit_unpenalised(
             "their REML variance-component contract."
         )
 
+    from superglm.model.fit_state import warn_if_left_out
     from superglm.solvers.rank import selected_group_name_set
 
     selected_names = selected_group_name_set(model._result, model._groups)
@@ -753,6 +783,7 @@ def refit_unpenalised(
     new_model = model._clone_without_features(
         inactive, lambda1=0.0, lambda2=lam2, smoothing_resolved=True
     )
+    warn_if_left_out(model, X, y, sample_weight, offset)
     new_model.fit(
         X,
         y,

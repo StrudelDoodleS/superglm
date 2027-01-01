@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import warnings
+from functools import partial
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, Numeric, Spline, SuperGLM
+from superglm import (
+    Categorical,
+    Numeric,
+    Spline,
+    SuperGLM,
+    dispersion_test,
+    score_test_zi,
+    vuong_test,
+)
 from superglm.distributions import Tweedie, clip_mu
 from superglm.links import stabilize_eta
 
@@ -125,7 +136,8 @@ class TestDropTermDiagnostics:
         ).fit(X, y, sample_weight=sample_weight)
 
         expected = model.drop1(X, y, sample_weight=sample_weight)
-        unweighted = model.drop1(X, y)
+        unweighted = model.drop1(X, y, sample_weight=np.ones(n))
+        left_out = model.term_drop_diagnostics(X, y)
         actual = model.term_drop_diagnostics(
             X,
             y,
@@ -152,6 +164,7 @@ class TestDropTermDiagnostics:
             rtol=1e-6,
             atol=1e-6,
         )
+        pd.testing.assert_frame_equal(left_out, actual)
 
     def test_holdout_mode_returns_dataframe(self, fitted_model):
         m, X, y, sample_weight = fitted_model
@@ -514,3 +527,30 @@ class TestTermImportanceUnits:
         np.testing.assert_allclose(
             rescaled["variance_eta"], unit**2 * reference["variance_eta"], rtol=1e-9
         )
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("left_out", ["sample_weight", "offset"])
+def test_the_fits_own_rows_read_without_its_weights_or_offset_say_so(mixed_data, left_out, held):
+    """Pin that evaluating training rows without fitted ``sample_weight`` or ``offset`` warns.
+
+    Without the warning, training rows are silently scored at unit weight or zero offset,
+    distorting deviance explained and goodness-of-fit p-values.
+    """
+    X, y, _ = mixed_data
+    given = {left_out: np.random.default_rng(0).uniform(0.2, 1.0, len(y))}
+    terms = {"strong": Spline(n_knots=5)}
+    model = SuperGLM(
+        family="poisson", selection_penalty=0.0, features=terms, retain_fit_state=held
+    ).fit(X, y, **given)
+    said = f"evaluated without the {left_out} it was fitted with"
+    reads = [model.metrics, partial(model.diagnostics_data, "qq"), model.discretization_impact]
+    tests = [partial(test, model) for test in (score_test_zi, dispersion_test)]
+    for read in [*reads, model.refit_unpenalised, *tests, partial(vuong_test, model, model)]:
+        with pytest.warns(UserWarning, match=said):
+            read(X, y)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*evaluated without the")
+        for read in reads:
+            read(X, y, **given)
+            read(X[:500], y[:500])  # Other rows may well have neither.

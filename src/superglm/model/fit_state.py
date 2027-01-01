@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from superglm._roundoff import gamma
+from superglm._warn import warn_left_out
 from superglm.diagnostics.separation import left_out_notes
 from superglm.model import fit_method
+from superglm.model.fit_data_guard import _same_numeric_vector
 from superglm.solvers.dispersion import model_weight_semantics
 
 if TYPE_CHECKING:
@@ -76,6 +78,58 @@ def without_rows(model) -> tuple[str, str]:
     if getattr(model, "_squeezed_rows", None) is not None:
         return "update(), which keeps only sums of the rows,", "call fit_reml() on the rows to keep"
     return "retain_fit_state=False", "refit with retain_fit_state=True"
+
+
+def _left_out(model, sample_weight, offset) -> dict[str, Any]:
+    """Return fitted ``sample_weight`` and ``offset`` entries omitted by the caller, by name.
+
+    Values are the fit's stored arrays, or ``None`` if the fit released them.
+    """
+    own = {"sample_weight": given_weights(model), "offset": getattr(model, "_fit_offset", None)}
+    weights, shift = own.values()
+    if weights is None:
+        used = getattr(model, "_fit_used_weights", False), getattr(model, "_fit_used_offset", False)
+    else:
+        used = np.any(np.asarray(weights) != 1.0), shift is not None and np.any(shift)
+    asked = zip(own.items(), used, (sample_weight, offset), strict=True)
+    return {name: values for (name, values), was, given in asked if was and given is None}
+
+
+def _are_its_rows(model, X, y) -> bool:
+    """Return whether ``X`` and ``y`` match ``model``'s training rows in order.
+
+    After an editor revision scores the model on different rows, those rows are matched
+    instead. Returns ``True`` if neither row guard is present on ``model``.
+    """
+    fitted, held = (getattr(model, f"_fit_{name}_guard", None) for name in ("geometry", "data"))
+    at = {"own_frame": X is getattr(model, "_fit_X_ref", None)}
+    if held is None:  # Released state, update(), or early save without _fit_data_guard.
+        return fitted is None or fitted.matches_rows(X, y, **at)
+    if not _same_numeric_vector(y, held.y_snapshot):
+        return False
+    return (fitted is not None and fitted.matches_rows(X, y, **at)) or (
+        held.matches_retained_values(X, y, **at)
+    )
+
+
+def vectors_of_the_fit(model, X, y, sample_weight, offset) -> tuple[Any, Any, str]:
+    """Return ``(sample_weight, offset, missing)`` for evaluating ``model`` on ``X`` and ``y``.
+
+    Reuses the fit's stored ``sample_weight`` or ``offset`` when omitted on matching training
+    rows in order. ``missing`` joins the names of fitted vectors that remain unavailable.
+    """
+    left_out = _left_out(model, sample_weight, offset)
+    own = left_out and _are_its_rows(model, X, y)
+    lent = {name: values for name, values in left_out.items() if own and values is not None}
+    missing = " and ".join(name for name in left_out if name not in lent)
+    return lent.get("sample_weight", sample_weight), lent.get("offset", offset), missing
+
+
+def warn_if_left_out(model, X, y, sample_weight, offset) -> None:
+    """Warn when training rows omit a fitted ``sample_weight`` or ``offset``."""
+    left_out = _left_out(model, sample_weight, offset)
+    if left_out and _are_its_rows(model, X, y):
+        warn_left_out(" and ".join(left_out))
 
 
 def fitted_lambda2(model):

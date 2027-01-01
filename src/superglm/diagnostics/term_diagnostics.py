@@ -272,44 +272,12 @@ def term_drop_diagnostics(
 
 
 def _drop_term_refit(model, X, y, sample_weight, offset) -> pd.DataFrame:
-    """Compute refit-based drop-term diagnostics via ``drop1()``.
-
-    Populates ``delta_aic`` and ``delta_bic`` only when ``y``, ``sample_weight``
-    and ``offset`` match the fitted data, because AIC and BIC compare fits on
-    the same data only.
-    """
-    from superglm._warn import warn_caller
+    """Return the ``drop1()`` table with ``delta_aic`` and ``delta_bic`` columns."""
     from superglm.diagnostics.separation import disclosure_scope
     from superglm.inference._term_model_ops import drop1
 
     with model._parallel_scope(), disclosure_scope(model):
-        own = _on_the_fitted_data(model, y, sample_weight, offset)
-        table = drop1(model, X, y, sample_weight, offset, criteria=own)
-    if not own:
-        warn_caller(
-            "delta_aic and delta_bic are NaN because these rows could not be matched with the "
-            "rows the model was fitted on; AIC and BIC compare fits on the same data only. Pass "
-            "the X, y, sample_weight and offset of the fit, or fit the model again if it was "
-            "saved by release 0.14 or earlier."
-        )
-        table[["delta_aic", "delta_bic"]] = np.nan
-    return table
-
-
-def _on_the_fitted_data(model, y, sample_weight, offset) -> bool:
-    """Return whether ``y``, ``sample_weight`` and ``offset`` match ``model``'s fit.
-
-    An omitted vector matches a fit made without one, and rows excluded by the
-    fit receive weight 0. ``X`` is not hashed because identical rows in pandas
-    and Polars produce different frame digests.
-    """
-    from superglm.diagnostics.separation import left_out_notes
-
-    guard, n, fitted = model._fit_geometry_guard, len(y), model._fit_weights
-    weights = np.ones(n) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
-    if left_out_notes(model._interaction_specs) and np.shape(fitted) == weights.shape:
-        weights = np.where(fitted == 0.0, 0.0, weights)
-    return guard is not None and guard.records_vectors(y, weights, offset)
+        return drop1(model, X, y, sample_weight, offset, criteria=True)
 
 
 def _drop_term_holdout(

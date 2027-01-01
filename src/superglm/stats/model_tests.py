@@ -15,6 +15,7 @@ import numpy as np
 import scipy.linalg
 
 from superglm._roundoff import UNIT_ROUNDOFF
+from superglm.model.fit_state import warn_if_left_out
 from superglm.solvers.dispersion import (
     CASE_WEIGHTS,
     PRIOR_WEIGHTS,
@@ -570,6 +571,7 @@ def score_test_zi(
     from scipy import stats
 
     _check_family(model, {"Poisson"}, "score_test_zi")
+    warn_if_left_out(model, X, y, sample_weight, offset)
 
     if sample_weight is not None:
         raise NotImplementedError(
@@ -674,6 +676,7 @@ def dispersion_test(
     from scipy import stats
 
     _check_family(model, {"Poisson"}, "dispersion_test")
+    warn_if_left_out(model, X, y, sample_weight, offset)
 
     if sample_weight is not None:
         raise NotImplementedError(
@@ -787,6 +790,8 @@ def vuong_test(
 
     if correction not in {"none", "aic", "bic"}:
         raise ValueError(f"correction must be 'none', 'aic', or 'bic', got {correction!r}.")
+    for model in (model_a, model_b):
+        warn_if_left_out(model, X, y, sample_weight, offset)
 
     from superglm._utils import contract_weights
     from superglm.distributions import prior_weights_in_normalizer
