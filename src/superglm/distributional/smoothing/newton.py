@@ -540,7 +540,7 @@ class _TrialFitter:
         lambdas: Mapping[str, float],
         *,
         initial: NDArray,
-        reuse_source: DenseSolverResult | None,
+        reuse_source: DenseSolverResult,
     ) -> tuple[DenseSolverResult, float | None]:
         """Fit at ``lambdas``; the objective is ``None`` unless the fit is stationary."""
         if self.face is None:
@@ -560,8 +560,6 @@ class _TrialFitter:
                     _reuse_source=reuse_source,
                 )
             except CurvaturePolicyError:
-                if reuse_source is None:
-                    raise
                 # NEON: A step this long ends where no curvature can be read: the accepted fit
                 # stands, with no work of its own, and the caller tries a shorter step.
                 curvature = replace(reuse_source.terminal_curvature, fallback_count=0)

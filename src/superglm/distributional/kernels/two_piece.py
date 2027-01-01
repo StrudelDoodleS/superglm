@@ -375,14 +375,6 @@ def real_line_mean(location: NDArray, scale: NDArray, skew: NDArray) -> NDArray[
     return readonly(mu + 2.0 * eps * sigma * _SQRT_2_OVER_PI)
 
 
-def real_line_variance(scale: NDArray, skew: NDArray) -> NDArray[np.float64]:
-    """NEON: ``Var[T] = sigma^2 (1 + (3 - 8 / pi) eps^2)`` for the real-line variant."""
-    sigma, eps = _positive_vector(scale, name="scale"), _skew_vector(skew)
-    _same_shape(sigma, eps)
-    with np.errstate(over="ignore"):
-        return readonly((sigma * np.hypot(1.0, math.sqrt(3.0 - 8.0 / math.pi) * eps)) ** 2)
-
-
 def log_normal_variance(mean: NDArray, scale: NDArray, skew: NDArray) -> NDArray[np.float64]:
     """NEON: ``Var[Y] = E[Y]^2 (K(2 sigma, eps) / K(sigma, eps)^2 - 1)`` for the log-normal variant.
 
@@ -390,10 +382,9 @@ def log_normal_variance(mean: NDArray, scale: NDArray, skew: NDArray) -> NDArray
     rounds to about 1e-16, so below a scale of 1e-4 it is ``sigma^2 (log K)''``, right to
     ``sigma^2``.
     """
-    sigma = _positive_vector(scale, name="scale")
-    logk, _, _, bend, *_ = log_mean_loading(sigma, skew)
-    spread = log_mean_loading(2.0 * sigma, skew)[0] - 2.0 * logk
-    spread = np.where(sigma < 1e-4, sigma * sigma * bend, spread)
+    logk, _, _, bend, *_ = log_mean_loading(scale, skew)
+    spread = log_mean_loading(2.0 * scale, skew)[0] - 2.0 * logk
+    spread = np.where(scale < 1e-4, scale * scale * bend, spread)
     with np.errstate(over="ignore", under="ignore"):
         return readonly(np.exp(2.0 * np.log(mean) + spread) * -np.expm1(-spread))
 

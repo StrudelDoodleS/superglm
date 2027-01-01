@@ -88,7 +88,7 @@ from superglm.distributional.kernels.two_piece import (
     mean_rows,
     mean_third_fourth,
     real_line_mean,
-    real_line_variance,
+    standard_variance,
     two_piece_cdf,
     two_piece_quantile,
 )
@@ -1114,8 +1114,6 @@ class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPre
     stacked_curvature_directions: ClassVar[bool] = True
     # The response is any finite number.
     response_support: ClassVar[ParameterSupport] = ParameterSupport()
-    # NEON: Every moment of this law is finite, so an infinite one is float64 overflow.
-    finite_moments: ClassVar[bool] = True
 
     scale_floor: float = 0.01
     skew_bound: float = 0.9
@@ -1399,7 +1397,7 @@ class TwoPieceNormalLSS(CompiledRows, LocationPredictor, ScalePredictor, SkewPre
     def variance(self, theta: NDArray) -> NDArray[np.float64]:
         """NEON: Return ``Var(Y)`` per row."""
         values = self._theta(theta, None)
-        return real_line_variance(values[:, 1], values[:, 2])
+        return readonly(values[:, 1] ** 2 * standard_variance(values[:, 2]))
 
     def cdf(self, y: NDArray, theta: NDArray) -> NDArray[np.float64]:
         values = self._theta(theta, None)
