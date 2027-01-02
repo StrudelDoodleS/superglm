@@ -1,4 +1,4 @@
-"""Post-fit curve-size diagnostics for smooth terms without refitting.
+"""Post-fit curve-size diagnostics for smooth terms, and refit checks for curves left straight.
 
 Entry points :func:`glm_curve_check` and :func:`lss_curve_check` build the table
 behind ``SuperGLM.curve_check`` and ``SuperLSS.curve_check``. Internally,
@@ -22,15 +22,23 @@ Bellec & Zhang (2021), *Second-order Stein: SURE for SURE and other applications
 in high-dimensional inference*, *Ann. Statist.* 49(4), 1864–1903
 (arXiv:1811.04121), eq. (3.17). Smoothing parameters are re-selected by the
 fit's own criterion (REML/LAML or NCV), or kept as given when fixed. Under
-fit-time shape rules,
-degrees of freedom follow the active constraint face (Meyer & Woodroofe 2000,
-*Ann. Statist.* 28(4), 1083–1104). Values held off the curve are found by
-studentised residuals so that a single displaced value always ranks largest even
-after pulling the curve towards itself (Insolia et al. 2020, arXiv:2007.06114,
-sec. 2, after Atkinson 1985).
+fit-time shape rules, degrees of freedom follow the active constraint face
+(Meyer & Woodroofe 2000, *Ann. Statist.* 28(4), 1083–1104). Values held off the
+curve are found by studentised residuals so that a single displaced value always
+ranks largest even after pulling the curve towards itself (Insolia et al. 2020,
+arXiv:2007.06114, sec. 2, after Atkinson 1985). All of those run without
+refitting. In a converged ``SuperLSS`` REML fit without fit-time ``cluster=`` or an
+estimated ``change_point()``,
+a curve with one estimated smoothing penalty and no shape rule that came out
+straight (under one degree of freedom beyond its smoothing penalty's null space)
+is also priced on its own basis at the lowest LAML minimum (Welham & Thompson
+2009, *Comput. Statist. Data Anal.* 53(4)); only if the settled saving clears
+the thresholds does a confirming refit from that smoothing parameter run,
+leaving the fitted estimates unchanged.
 
 Not here: step changes (``.jump(at=)``), basis sizes inside interactions, and
-model refits.
+refits to price candidate basis sizes or held-off values (only the straight-curve
+check in ``SuperLSS`` confirms by refitting).
 """
 
 from __future__ import annotations
@@ -134,6 +142,7 @@ _REPAIRED = (
     "not checked: post-fit shape repair altered the curve after fitting; "
     "check the curve before repairing, or put the rule into the fit with Constraint.fit"
 )
+_STRAIGHT = "starting this curve at another smoothing value lowers the REML criterion by {:,.1f}"
 _LEFT_OUT = "not checked: the fit left this curve flat"
 _LEVELS_TERM = "not checked: random effect has no basis size to choose"
 _INTERACTION = "not checked: curve sizes inside an interaction are not estimated"
@@ -315,6 +324,8 @@ class _Book:
     clusters: tuple[NDArray, int] | None = None
     # Model-wide note appended to every evaluated row.
     note: str = ""
+    # Optional confirming refit from one moved smoothing start, returning (call, note) or None.
+    refit: Callable[[str, float], tuple[str, str] | None] | None = None
 
     def unit(self, rows: slice) -> NDArray | float:
         """Return the squared-score multiplier per row: ``1 / max(weight, 1)`` under frequency weights, else ``1``.
@@ -652,6 +663,8 @@ class _Basis:
         self.policies = info.lambda_policies or {}
         # Smoothing parameters selected on the previous pass, used as warm starts.
         self.smoothing: list[float] | None = None
+        # When True, pick the grid's lowest smoothing minimum even if a default refit would not.
+        self.lowest = False
         self.rules = info.constraints
         if (self.rules is not None and self.rules.linked) or getattr(
             curve.spec, "_level_rules", ()
@@ -761,7 +774,7 @@ class _Basis:
 
         grid = m * np.logspace(-6, 9, 61)
         part, group, begun = self.curve.part, self.curve.group, weights[i]
-        lowest = part.twice((len(u) - group.size) * self.curve.growth)
+        lowest = self.lowest or part.twice((len(u) - group.size) * self.curve.growth)
         if self.smoothing is None and not lowest:
             begun = part.start(group, self.names[i])
             if grid[0] < begun < grid[-1]:
@@ -909,8 +922,9 @@ class _Remedy:
     # Cell indices held off the curve and whether each stands above it on the link scale.
     values: Sequence[tuple[int, bool]] = ()
     size: int | None = None
-    # Settled curve heights per cell once iterated to a fixed point.
+    # Settled curve heights per cell, and degrees of freedom, once iterated to a fixed point.
     cells: NDArray | None = None
+    edf: float = 0.0
 
 
 class _Prices:
@@ -918,18 +932,24 @@ class _Prices:
 
     def __init__(self, book: _Book, curve: _Curve, first: _Totals) -> None:
         self.book, self.curve, self.first = book, curve, first
-        self.start = _Basis(curve, _as_fitted(curve.spline)).solve(first, fitted=True)
+        self.own = _Basis(curve, _as_fitted(curve.spline))
+        self.start = self.own.solve(first, fitted=True)
         # Fallback note used when no candidate remedy produces a figure.
         self.why = _NO_SIZE + curve.limit
 
     def worth(self, remedy: _Remedy) -> bool:
-        """Return True when ``remedy`` clears both the standard-error and minimum-saving thresholds."""
-        return remedy.saving > _ERRORS * remedy.error and remedy.saving >= self.book.floor
+        """Return True when ``remedy`` clears the standard-error, minimum-saving and cluster-count thresholds."""
+        clear = remedy.saving > _ERRORS * remedy.error and remedy.saving >= self.book.floor
+        return clear and not self.crowded(remedy.edf)
+
+    def crowded(self, edf: float) -> bool:
+        """Return True when ``edf`` degrees of freedom reach half the clusters."""
+        return self.book.clusters is not None and 2.0 * edf >= self.book.clusters[1]
 
     def one_step(self, text: str, solve: Callable[[_Totals], _Solved], **facts) -> list[_Remedy]:
         """Evaluate ``solve`` to second order at the fit; return ``[]`` if degrees of freedom reach half the clusters."""
         solved = solve(self.first)
-        if self.book.clusters is not None and 2.0 * solved.edf >= self.book.clusters[1]:
+        if self.crowded(solved.edf):
             self.why = _FEW_CLUSTERS
             return []
         saving = solved.own - self.start.own - 2.0 * (solved.noise - self.start.noise)
@@ -951,9 +971,34 @@ class _Prices:
             error = solved.error(self.start, t.spread)
             least = _SETTLED * max(error, self.book.dispersion)
             if max(abs(saving - last[0]), abs(error - last[1])) < least:
-                return replace(remedy, saving=saving, error=error, cells=solved.cells)
+                return replace(
+                    remedy, saving=saving, error=error, cells=solved.cells, edf=solved.edf
+                )
             last = saving, error
         return replace(remedy, saving=math.nan, error=math.nan)
+
+    def bent(self) -> _Remedy | None:
+        """Return the settled remedy that bends a curve left straight, or ``None``.
+
+        LAML can hold a straight-line minimum beside a lower bent one (Welham & Thompson 2009), so
+        ``self.own`` is priced from its lowest smoothing minimum, and the settled smoothing parameter
+        is left on ``self.own.smoothing``.
+        Returns ``None`` when the curve is ineligible or misses the thresholds.
+        """
+        own = self.own
+        if self.book.refit is None or len(own.penalties) != 1 or own.rules is not None:
+            return None
+        line = len(own.penalties[0]) - len(own._penalty_spread(0, [1.0], own.penalties[0], 1.0))
+        if self.start.edf - line >= 1.0:
+            return None
+        own.smoothing, own.lowest = None, True
+        priced = self.one_step("", own.solve)
+        # Screen on book.floor alone at one step; apply the standard-error bar only once settled.
+        # A fixed smoothing value prices at its own fit, so it saves nothing and stops here.
+        if not priced or priced[0].saving < self.book.floor:
+            return None
+        found = self.carried(priced[0])
+        return found if self.worth(found) else None
 
     def sizes(self, k: int | None, held: Sequence[tuple[int, bool]] = ()) -> list[_Remedy]:
         """Evaluate every candidate basis size, optionally holding ``held`` cells off the curve."""
@@ -1112,16 +1157,39 @@ def _levels(prices: _Prices, others: list[_Remedy], told: _Remedy | None) -> _Re
     return found if found.saving > least and prices.worth(found) else None
 
 
+def _straight(prices: _Prices, others: list[_Remedy]) -> dict[str, Any] | None:
+    """Return the row of a curve left straight when a confirming refit bends it, else ``None``.
+
+    Defers to per-value random levels (``_levels``) when they save more than the bent curve, before
+    running ``book.refit``.
+    """
+    found, own, curve = prices.bent(), prices.own, prices.curve
+    if not found or _levels(prices, others, found):
+        return None
+    assert prices.book.refit is not None and own.smoothing is not None
+    name = f"{curve.part.name}:{curve.group.name}#{own.names[0] or 'wiggle'}"
+    told = prices.book.refit(name, float(f"{own.smoothing[0]:.3g}"))
+    return told and _row(prices.book, curve, found, text=told[0]) | {"note": told[1]}
+
+
 def _check(book: _Book, curve: _Curve, first: _Totals, k: int | None) -> dict[str, Any]:
-    """Build one curve's result row: either the chosen remedy or the best evaluated saving with empty ``try``."""
+    """Return one curve's diagnostic row, with a chosen ``try`` remedy or the best saving found.
+
+    With ``k=None``, a confirmed refit of a curve left straight (:func:`_straight`) comes before
+    larger bases and held-off values, but not before random levels.
+    """
     prices = _Prices(book, curve, first)
     sizes = prices.sizes(k)
     if k is not None:
         if not sizes:
             raise _NotCheckedError(prices.why)
         found = prices.carried(sizes[0])
+        if prices.crowded(found.edf):
+            raise _NotCheckedError(_FEW_CLUSTERS)
         return _row(book, curve, found, text=found.text)
     held = prices.held_off()
+    if row := _straight(prices, sizes + held):
+        return row
     # Compressed bins aggregate multiple distinct values, so single values cannot be named.
     typed = sizes + held if curve.whole else sizes
     if not typed:
@@ -1253,8 +1321,9 @@ def _table(book: _Book, k: int | None) -> pd.DataFrame:
     rows, curves = [], []
     for part, term, index, reason in smooth:
         curve = None
-        if not reason:
-            curve, reason = _attempt(_Curve, book, part, term, index, geometry)
+        if not reason or (reason == _LEFT_OUT and book.refit and k is None):
+            curve, why = _attempt(_Curve, book, part, term, index, geometry)
+            reason = reason or why
         rows.append({"parameter": part.name, "term": term, "note": reason})
         curves.append(curve)
     kept = [curve for curve in curves if curve is not None]
@@ -1263,6 +1332,12 @@ def _table(book: _Book, k: int | None) -> pd.DataFrame:
         if curve is None:
             continue
         first = next(totals)
+        if row["note"]:
+            # Left flat, as a closed curve at its straight line is: only a refit can bend it.
+            prices, _ = _attempt(_Prices, book, curve, first)
+            bent, _ = _attempt(_straight, prices, []) if prices else (None, "")
+            row.update(bent | {"k": curve.k} if bent else {})
+            continue
         row["k"] = curve.k
         priced, reason = _attempt(_check, book, curve, first, k)
         row.update(priced or {"note": reason})
@@ -1413,7 +1488,9 @@ def glm_curve_check(model: Any, *, k: int | None = None, cluster: Any = None) ->
 
 
 def _lss_book(model: Any, cluster: Any) -> _Book:
+    from superglm._warn import quiet_warnings
     from superglm.distributional.smoothing.initialization import has_second_start, unscaled_start
+    from superglm.distributional.smoothing.loop import _SAME_OBJECTIVE, fit_distributional_efs
     from superglm.model.cluster_ops import read_clusters
     from superglm.reml.cluster_noise import Clusters
 
@@ -1476,6 +1553,38 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
             twice=lambda added: second,
         )
 
+    def refit(name: str, start: float) -> tuple[str, str] | None:
+        """Refit ``name`` from ``start``; return ``(call, note)`` on a lower LAML, else ``None``.
+
+        Clears terminal held-scale state on ``state.layout`` to match a fresh ``fit_reml`` call,
+        keeping caller-supplied ``lambdas`` alongside ``name``. Returns ``None`` on failure,
+        non-convergence, or a drop within ``_SAME_OBJECTIVE``; leaves the fitted model unchanged.
+        """
+        search, lambdas = state.smoothing, {**supplied, name: start}
+        free = replace(state.layout, held_slopes=None, held_bend=None, lost=None, informed=None)
+        try:
+            with quiet_warnings():
+                ended = fit_distributional_efs(
+                    rows.family,
+                    free,
+                    rows.y,
+                    rows.plan,
+                    lambdas=lambdas,
+                    solver_config=state.requested_solver_config,
+                    efs_config=replace(search.config, lambda_units=()),
+                    chunk_size=state.requested_chunk_size,
+                )
+        except (ArithmeticError, RuntimeError, ValueError):
+            return None
+        drop = search.objective - ended.objective
+        if not ended.converged or drop <= _SAME_OBJECTIVE:
+            return None
+        typed = json.dumps(lambdas, ensure_ascii=False, default=float)
+        return f"fit_reml(X, y, lambdas={typed})", _STRAIGHT.format(drop)
+
+    # A refit places fitted change points again, and ``cluster=`` moves the smoothing after REML.
+    searched = state.smoothing is not None and state.result.converged
+    searched = searched and state.shared_noise is None and state.change_points is None
     bins = state.requested_n_bins
     explained = state.result.null_objective + state.solver_result.optimizing_log_likelihood
     return _Book(
@@ -1488,6 +1597,7 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
         explained=2.0 * float(explained),
         unread={},
         clusters=clusters,
+        refit=refit if searched else None,
     )
 
 

@@ -165,7 +165,7 @@ Spline(kind="cr", k=12, m=(1, 2))         # multi-order penalty
 ```
 
 To check whether `k` is large enough on a fitted model, call
-`model.curve_check()`: without refitting, it reports for each curve whether
+`model.curve_check()`: it reports for each curve whether
 more functions, better placed knots (`knot_strategy="quantile_tempered"` or
 `knots=`), or values held off the curve would save deviance on new rows; see
 [Check the size of a curve](check-the-size-of-a-curve.md).

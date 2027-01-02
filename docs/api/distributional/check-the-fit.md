@@ -46,7 +46,7 @@ against predicted totals per bin as a ratio of weighted sums,
 offset band and free slope (see
 [Read the offset check](../../how-to/read-the-offset-check.md)),
 {py:meth}`~superglm.SuperLSS.curve_check` checks each parameter's smooth terms
-on request (never from `summary()`) without refitting, reporting what to type
+on request (never from `summary()`), reporting what to type
 when a curve misses a pattern its rows leave and what that change is estimated
 to save on as many new rows (see
 [Check the size of a curve](../../how-to/check-the-size-of-a-curve.md)), and

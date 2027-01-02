@@ -1,6 +1,6 @@
 # Check the size of a curve
 
-A curve of `k` functions can bend only so often, and smoothing never adds a bend. When rows hold a pattern the curve has no room for, nothing in the fit says so. `model.curve_check()` reads the fitted rows without refitting and gives one row per curve: what to type and how much deviance it should save on as many new rows from the same population. It runs only on request; `summary()` neither runs nor mentions it.
+A curve of `k` functions can bend only so often, and smoothing never adds a bend. When rows hold a pattern the curve has no room for — or when a `SuperLSS` smoothing search stops on a straight line — nothing in the fit says so. `model.curve_check()` reads the fitted rows and gives one row per curve: what to type and how much deviance it should save on as many new rows from the same population. It prices basis sizes and held-off values without refitting, and refits only to confirm a straight-line curve in `SuperLSS` (leaving the fitted model unchanged). It runs only on request; `summary()` neither runs nor mentions it.
 
 **What this figure shows (`freMTPL2` recounted claims).** A Poisson `SuperGLM` on 678,007 policies (26,383 claims, 358,359 policy-years) with four 10-function curves, three factors (`VehBrand`, `Region`, `VehGas`) and log exposure as offset. Left: each Bonus-Malus value's claims over expected. Right: the curve before and after holding named values off it. Hover or click a note to highlight its ring.
 
@@ -51,11 +51,11 @@ The omitted `note` column reads `Spline(k=80, knot_strategy="quantile_tempered")
 
 - `k`: current basis size.
 - `try`: what to type when a change clears the reporting thresholds, which keep small noise silent. It is filled once `saves` exceeds two standard errors, ten dispersions and 0.01% of the model's residual deviance (ten and 0.01% of rows in `SuperLSS`).
-- `saves`, `saves_se`: estimated deviance saved on as many new rows from the same book after paying for extra coefficients, and its standard error. `saves` is always the figure of the best change looked at, whether or not `try` is filled. Read it beside `table.attrs["explained"]`, the deviance the whole model saves over the intercept alone (`8,515.8` here).
+- `saves`, `saves_se`: estimated deviance saved on as many new rows from the same book after paying for extra coefficients, and its standard error. `saves` is the figure of the change in `try`, or of the best change looked at where `try` is empty. Read it beside `table.attrs["explained"]`, the deviance the whole model saves over the intercept alone (`8,515.8` here).
 - `values`: weighted claims over expected per held-off value (mean difference on an identity link; `above` or `below` in `SuperLSS`). Heavy values pull the curve towards themselves, keeping their ratio near 1 (`50` above).
 - `note`: caveats, competing remedies, random-levels advice, or why a term was skipped.
 
-Each row holds the other curves fixed. When correlated columns both flag a pattern, apply the first row, refit, and check again. In a `SuperLSS`, where refitting would move the other parameters too, a refit saves more than is said.
+Each row holds the other curves fixed. When correlated columns both flag a pattern, apply the first row, refit, and check again. In a `SuperLSS`, where refitting would move the other parameters too, a refit can save more or less than is said.
 
 ## Do what it says
 
@@ -87,6 +87,16 @@ Refitting moves this model from 55.8 to 74.7 df. The other curves move a little 
 Give prediction data the same `apart` column. Unseen values map to `"other"` and score from the curve, which still enters interactions and `SuperGLM`'s `screen_interactions`. An `OrderedCategorical` takes `specials=[...]` directly, though interactions on it are then refused. Where one rule explains the values, a plain yes/no column is simpler. Held-off values do not follow a shape rule (the note says so). When a larger curve saves more, the note names it: apply `try`, refit, and check again.
 
 Why these 19 values stand apart: on the ordinary French scale, the coefficient runs from 0.50 to 3.50 in steps cut to two decimals, and the column holds 100 times it ([Code des assurances, annexe à l'article A121-1](https://www.legifrance.gouv.fr/codes/id/LEGIARTI000036754143/2018-04-01/)). Each claim-free year cuts 5%, so a driver starting at 100 steps through 95, 90, 85, 80, 76, 72, 68, 64, 60, 57, 54, 51 and 50. A fault claim adds 25%: 62 comes from a claim at 50, followed by 58, 55 and 52 in claim-free years; 77 is one claim at 62, and 125 is one at 100. Every named value below the curve sits on the claim-free ladder, and every one above it can only be reached after a claim. The number therefore carries claim history as well as rank.
+
+### A curve left straight in `SuperLSS`: `fit_reml(X, y, lambdas={...})`
+
+A converged `SuperLSS` `fit_reml()` can still leave a curve straight (or flat, for a closed or first-order curve) even when a bent curve on the same basis has a lower REML criterion, because that simpler curve is its own local minimum. `model.curve_check()` is the way to look: for each eligible curve that stopped there, it prices the curve's own basis starting from the lowest REML minimum on its grid, confirms any saving above the thresholds with a refit (leaving `model`'s fitted estimates unchanged), and fills `try` only when that refit converges with a lower REML criterion (reporting the fall in `note`). (`SuperGLM` is not checked this way because its search already looks for a lower minimum itself.)
+
+When `try` prints, for example, `fit_reml(X, y, lambdas={"scale:temperature#wiggle": 3.5})`, refit a fresh model with that `lambdas=` mapping and repeat all of your other `fit_reml()` arguments (such as `sample_weight=`, `truncation=`, `censored=` or `initial_lambda=`); any other `lambdas=` entries from the original fit are already in the printed dictionary.
+
+Judge the refit on held-out rows with `model.compare(refit, X_test, y_test)`. When rows belong to groups (such as repeated sites, subjects or dates), pass `cluster=` to `curve_check(cluster=...)` before acting on it: without `cluster=`, a straight curve can be named only because it fits group noise.
+
+This check skips fits with fixed smoothing (`fit()` or a fixed smoothing parameter on that curve), unconverged fits, models fitted with `cluster=` or an estimated `change_point()`, curves with a shape rule or more than one penalty (most `select=True` curves and multiple orders, `m=(1, 2)`), interactions, and calls that pass `k=`. Where values differ one by one, the note on places or customers below comes first; otherwise a confirmed refit takes precedence over larger sizes or held-off values (refit and check again).
 
 ### Nothing to type, and a note on places or customers
 
@@ -128,6 +138,6 @@ Each row gives its log-likelihood score and working information at the fit, summ
 
 $$2u^\top g - g^\top A g - 2\operatorname{tr}(T^\top M T),$$
 
-differenced against the fitted curve, with standard error from Bellec and Zhang (2021), *Ann. Statist.* 49(4). Held-off values are chosen in rounds by studentised residuals (starting past four standard errors), stopping if neighbours lean the same way so smooth patterns get a larger `k`. The reported remedy is re-read across rows until `saves` and `saves_se` settle.
+differenced against the fitted curve, with standard error from Bellec and Zhang (2021), *Ann. Statist.* 49(4). Held-off values are chosen in rounds by studentised residuals (starting past four standard errors), stopping if neighbours lean the same way so smooth patterns get a larger `k`. The reported remedy is re-read across rows until `saves` and `saves_se` settle. For a curve left straight (or flat, for a closed or first-order curve) in a converged `SuperLSS` `fit_reml()` without fit-time `cluster=` or an estimated `change_point()`, the curve's own basis is also priced starting from the lowest REML minimum on the grid, and a single refit from that smoothing parameter confirms a lower converged criterion before `try` names it.
 
 `saves` estimates the fall in `deviance + 2 * dispersion * effective_df` on refit. For counts and yes/no answers, and in every `SuperLSS`, that equals the fall in `-2 * log_likelihood + 2 * effective_df`; for amounts in a `SuperGLM` it is that figure times the dispersion (`result.phi`), so divide by `result.phi` before holding it against AIC. Even at dispersion 1, it is close to — not equal to — AIC: AIC also counts choosing smoothing (0 to 2 df per curve, up to 4 points), refits move other terms too, and AIC assumes model variance whereas `saves` uses empirical row scatter. Because the check searches across curves and sizes, a saving that has only just passed reads high on average (about 1.4× the true saving between two and three standard errors). On five held-out folds of this book, refitting training-named values saves 1,649 deviance on held-out policies (1,729 ± 89 estimated for a full-size new book), against 1,434 for a 115-function curve. The figure and the main `freMTPL2` numbers come from `docs/scripts/curve_check_figures.py`.

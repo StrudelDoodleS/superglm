@@ -303,7 +303,8 @@ Every density below, together with its derivatives, is checked on every pull req
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
 | | mgcv | What smoothing adds, six families: 0.02 | the same; `aic_count_reference.R` | PR |
 | | none | After `fit_ncv`, and for curves with a shape rule | | |
-| `curve_check` (is `k` large enough) | mgcv | The saving in AIC | `test_curve_check.py`, `test_curve_check_fremtpl2.py` | PR, real data |
+| `curve_check` (is `k` large enough, or left straight in `SuperLSS`) | mgcv | The saving in AIC | `test_curve_check.py`, `test_curve_check_fremtpl2.py` | PR, real data |
+| | none | Straight-curve refits in `SuperLSS`: checked only against our own `fit_reml` refit in `test_curve_check.py` | | |
 | Interval of a mean, difference of two quotes | mgcv, sandwich | 1e-6 | `test_outside_pins.py` | PR |
 | Actual against expected, and its limits | R | 1e-6 | `test_outside_pins.py` | PR |
 | Relativities and their confidence bands | statsmodels | Each term's effect and standard error, Poisson | `test_plot_api.py` | PR |

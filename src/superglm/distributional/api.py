@@ -1157,8 +1157,10 @@ class SuperLSS:
         Declare fixed link-scale offsets with ``offset=`` on the family
         predictor helpers. Inspect :attr:`smoothing_convergence_reason_`,
         :attr:`smoothing_certified_`, and :meth:`diagnose` to see how
-        smoothing selection stopped. Stops can depend on starting values, so
-        vary ``initial_lambda`` or ``lambdas`` when checking sensitivity.
+        smoothing selection stopped. Stops can depend on starting values:
+        :meth:`curve_check` checks whether a curve left straight has a lower
+        REML criterion, and you can also vary ``initial_lambda`` or ``lambdas``
+        directly.
         """
         if outer is None:
             # Resolved before the fit record reads the arguments, so it names what ran.
@@ -2562,15 +2564,26 @@ class SuperLSS:
         )
 
     def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:
-        """Check whether each parameter's fitted curves miss a pattern their rows leave, without refitting.
+        """Check whether each parameter's fitted curves miss a pattern their rows leave.
 
         Works as :meth:`superglm.SuperGLM.curve_check`, with one row per smooth
         term of every distribution parameter (named in ``parameter``). Savings
         are on the ``-2 * log_likelihood`` scale, estimating the drop in
         ``-2 * log_likelihood + 2 * effective_df`` on as many new rows from the
-        same book with every other curve and parameter held fixed; where the
-        other parameters would move too, a refit saves more than is said.
-        Nothing is refitted and ``summary()`` does not run this check.
+        same population with every other curve and parameter held fixed; where
+        the other parameters would move too, a refit can save more or less than is said.
+        Candidate basis sizes and held-off values are evaluated without
+        refitting, and ``summary()`` does not run this check.
+
+        On a converged ``fit_reml`` fit without fit-time ``cluster=`` or an
+        estimated ``change_point()`` (and with ``k=None``), each curve with one
+        estimated smoothing penalty and no shape rule that came out straight
+        (or flat, for a closed or first-order curve) is also checked for a bent
+        curve with a lower REML criterion. Where the estimated saving clears the
+        thresholds, a confirming refit runs without changing the fitted
+        estimates; if it converges with a lower criterion, ``try`` prints the
+        ``fit_reml(X, y, lambdas={...})`` call (repeat your own other arguments)
+        and ``note`` gives the criterion drop.
 
         An empty ``try`` cell does not prove a curve is large enough, and a
         saving that only just clears the thresholds reads high on average.
@@ -2582,7 +2595,7 @@ class SuperLSS:
         ----------
         k : int, optional
             Evaluate this basis size (at least 3) for every curve instead of
-            searching across sizes and values held off the curve.
+            searching across sizes, held-off values or straight-line refits.
         cluster : array-like, optional
             Group label for each row passed to the fit when rows are not
             independent. No saving is reported when a curve would use degrees of
@@ -2595,8 +2608,8 @@ class SuperLSS:
             ``saves_se``, ``values`` (``above`` or ``below`` the parameter
             curve) and ``note``. Rows with something to type in ``try`` come
             first, then the remaining rows, each group sorted by descending
-            ``saves``; ``saves`` is always the figure of the best change looked
-            at, typed or not. ``attrs["explained"]`` holds
+            ``saves``, the figure of the change in ``try`` or, where that is
+            empty, of the best change looked at. ``attrs["explained"]`` holds
             ``-2 * log_likelihood`` saved against the intercept-only model.
 
         Raises

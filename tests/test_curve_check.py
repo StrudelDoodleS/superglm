@@ -7,6 +7,7 @@ reference refits.
 
 from __future__ import annotations
 
+import json
 import pickle
 import warnings
 from dataclasses import replace
@@ -1175,6 +1176,94 @@ def test_every_smooth_term_of_every_parameter_is_a_row(prices):
         assert np.sqrt(w @ (again - own) ** 2) < near * np.sqrt(w @ own**2 + 1.0)
 
 
+def _wave_in_one_parameter(case):
+    """Return a law, its terms, 1,000 rows and fit settings whose search leaves the three-wave curve of ``x`` straight."""
+    rng = np.random.default_rng(10 if case == "zeros" else 16)
+    x, z = rng.uniform(size=(2, 1_000))
+    X, wave = pd.DataFrame({"x": x, "z": z}), np.sin(6 * np.pi * x)
+    if case != "zeros":
+        y = np.sin(6 * z) + np.exp(0.22 * wave) * rng.normal(size=len(x))
+        terms = {"location": [sg.s("z", k=10)], "scale": [sg.s("x", k=12)]}
+        if (
+            case == "hour"
+        ):  # A closed curve has no line to fall back on, so the search leaves it flat.
+            terms["scale"] = [sg.s("x", k=12, period=1.0)]
+        return GaussianLS(), terms, X, y, {}
+    claims = 1.0 + rng.poisson(np.exp(0.5 + 0.3 * np.sin(6 * z)))
+    y = np.where(rng.uniform(size=len(x)) < 0.4 + 0.16 * wave, 0.0, claims)
+    terms = {"mean": [sg.s("z", k=10)], "zero": [sg.s("x", k=12)]}
+    given = {"initial_lambda": 1e6, "lambdas": {"mean:z#wiggle": 5.0}}
+    return sg.Hurdle(sg.PoissonLS()), terms, X, y, given
+
+
+@pytest.mark.parametrize(
+    ("case", "curve"), [("spread", "scale:x"), ("zeros", "zero:x"), ("hour", "scale:x")]
+)
+def test_a_superlss_curve_lost_to_a_straight_line_is_named_with_the_refit_that_finds_it(
+    case, curve, monkeypatch
+):
+    """Verify ``SuperLSS.curve_check`` names a curve left straight with a confirmed ``fit_reml``.
+
+    Checks that the printed ``lambdas`` preserves caller-supplied starts, reproduces the noted REML
+    criterion drop, recovers the wave, and stays silent when the confirming refit fails to improve.
+    """
+    from superglm.distributional.smoothing import loop
+
+    law, terms, X, y, given = _wave_in_one_parameter(case)
+    fitted = SuperLSS(law, **terms).fit_reml(X, y, **given)
+    assert fitted.result_.converged
+    table = fitted.curve_check()
+    parameter, term = curve.split(":")
+    row = table.iloc[0]
+    assert (row["parameter"], row["term"]) == (parameter, term)
+    assert row["try"].startswith("fit_reml(X, y, lambdas={")
+    assert (table["try"] != "").sum() == 1
+
+    # The printed call, beside the user's own settings, gives the fit the row promises.
+    lambdas = json.loads(row["try"].split("lambdas=")[1].removesuffix(")"))
+    assert lambdas.keys() == {*given.get("lambdas", {}), f"{curve}#wiggle"}
+    refit = SuperLSS(law, **terms).fit_reml(X, y, **{**given, "lambdas": lambdas})
+    criterion = [model._require_fitted().fit_state.smoothing.objective for model in (fitted, refit)]
+    assert refit.result_.converged
+    assert f"{criterion[0] - criterion[1]:,.1f}" in row["note"]
+    grid = pd.DataFrame({"x": np.linspace(0.02, 0.98, 97), "z": 0.5})
+    wave = np.sin(6 * np.pi * grid["x"].to_numpy())
+    followed = [
+        np.corrcoef(model.predict_link(grid)[parameter], wave)[0, 1] for model in (fitted, refit)
+    ]
+    assert abs(followed[0]) < 0.5 < 0.9 < followed[1]
+    assert (refit.curve_check()["try"] == "").all()
+
+    # Without a refit that confirms it, the curve is not named.
+    search = fitted._require_fitted().fit_state.smoothing
+    monkeypatch.setattr(loop, "fit_distributional_efs", lambda *_, **__: search)
+    assert not fitted.curve_check()["try"].str.startswith("fit_reml").any()
+
+
+def test_a_straight_curve_over_few_values_is_told_apart_from_places_that_differ():
+    """A user with a 15-step rating would be sent to ``RandomEffect()``, or one with 80 places to a curve through them."""
+
+    def checked(seed, values, log_scale, **start):
+        rng = np.random.default_rng(seed)
+        log_scale = log_scale(rng)
+        at = rng.integers(0, len(values), 2_000)
+        X = pd.DataFrame({"x": values[at], "z": rng.uniform(size=len(at))})
+        y = np.sin(4 * X["z"]) + np.exp(log_scale[at]) * rng.normal(size=len(at))
+        terms = {"location": [sg.s("z", k=10)], "scale": [sg.s("x", k=12)]}
+        table = SuperLSS(GaussianLS(), **terms).fit_reml(X, y, **start).curve_check()
+        return table[table["parameter"] == "scale"].iloc[0]
+
+    steps = np.arange(1.0, 16.0)
+    wave = checked(0, steps, lambda _: 0.17 * np.sin(6 * np.pi * (steps - 0.5) / 15))
+    assert wave["try"].startswith("fit_reml(X, y, lambdas={")
+    assert "RandomEffect()" not in wave["note"]
+
+    shifts, start = lambda rng: rng.normal(0.0, 0.45, 80), {"initial_lambda": 1e6}
+    places = checked(4009, np.linspace(0.0, 1.0, 80), shifts, **start)
+    assert places["try"] == ""
+    assert "RandomEffect()" in places["note"]
+
+
 def test_a_superlss_check_reads_the_rows_that_were_fitted():
     """A SuperLSS user pickling a model, dropping zero-weight rows with ``cluster=``, setting ``retain_rows=False``, or hand-editing coefficients would hit wrong results or missing errors."""
     X, y, _ = _amounts(3, 6_000)
@@ -1742,3 +1831,13 @@ def test_a_curve_that_would_follow_half_its_clusters_has_no_figure():
         row = fitted.curve_check(k=40, cluster=x).iloc[0]
         assert np.isfinite(row["saves"]) == figure
         assert (row["note"] == curve_diagnostics._FEW_CLUSTERS) != figure
+
+    # The limit holds where the curve settles (10.1 degrees of freedom), not one step from the fit (9.9).
+    rng = np.random.default_rng(16)
+    x, z = rng.uniform(size=(2, 1_000))
+    X = pd.DataFrame({"x": x, "z": z})
+    y = np.sin(6 * z) + np.exp(0.4 * np.sin(6 * np.pi * x)) * rng.normal(size=len(x))
+    spread = SuperLSS(GaussianLS(), location=[sg.s("z", k=10)], scale=[sg.s("x", k=5)])
+    spread.fit_reml(X, y, initial_lambda=1.0)
+    table = spread.curve_check(k=12, cluster=np.arange(len(x)) % 20).set_index("parameter")
+    assert table.loc["scale", "note"] == curve_diagnostics._FEW_CLUSTERS
