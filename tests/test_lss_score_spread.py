@@ -10,6 +10,7 @@ from functools import cache
 
 import numpy as np
 import pandas as pd
+import pytest
 
 import superglm as sg
 from superglm import SuperLSS
@@ -153,6 +154,22 @@ def test_a_level_of_one_row_leaves_the_number_of_the_other_rows():
         numbers.append(_number(model))
         assert "mean: about" in _said(model, X)[1]["mean"]
     np.testing.assert_allclose(*numbers, rtol=1e-3)
+
+
+@pytest.mark.pins_behaviour
+def test_a_shape_at_its_limit_leaves_no_row_out():
+    """NEON: Pin that only a spread without an estimate takes its rows out of the number.
+
+    Uniform noise sends the degrees of freedom of a t to infinity, for every row. If this fails, the
+    scale's number of 1.5 is not reported.
+    """
+    rng, X, _ = _rows(seed=42, n=3000)
+    y = X["x"] + np.where(X["x"] < 0.5, 0.1, 1.0) * rng.uniform(-1.0, 1.0, len(X))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = SuperLSS(sg.StudentTLSS(), mean=["x"], scale=[], df=[]).fit_reml(X, y)
+    assert model._require_fitted().layout.lost.shape[1] == 1
+    assert _number(model)[1] > 1.4
 
 
 def test_the_number_of_another_parameter_is_not_said_of_the_mean():
