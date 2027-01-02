@@ -82,8 +82,11 @@ def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkP
     changed = np.zeros(len(coefficients), dtype=np.bool_)
     for name in () if edit is None else edit.revised_terms:
         changed[layout.term_slices[name]] = True
-    found = []
-    for predictor, state in zip(fitted.compiled_predictors, layout.predictors, strict=True):
+    found, shared = [], shared_of(fitted)
+    mine = shared is not None and covariance is shared.errors
+    apart = [p.apart for p in shared.parameters] if mine else [None] * len(layout.predictors)
+    its = zip(fitted.compiled_predictors, layout.predictors, apart, strict=True)
+    for predictor, state, swapped in its:
         own = state.coefficient_slice
         term = {f"{state.name}:{g.name}": g.feature_name for g in predictor.compiled.groups}
         found.append(
@@ -92,6 +95,7 @@ def link_predictors(fitted: Any, covariance: Matrix | None = None) -> list[LinkP
                 state,
                 np.asarray(coefficients)[own],
                 None if covariance is None else principal_block(covariance, own),
+                apart=swapped,
                 changed=changed[own],
                 priors=_level_priors(fitted, term),
             )

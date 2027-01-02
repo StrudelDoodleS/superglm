@@ -801,6 +801,78 @@ def test_a_near_copy_keeps_its_error_beside_a_random_effect():
     assert next(smoothing) == pytest.approx(next(smoothing), rel=0.01)
 
 
+@pytest.mark.parametrize(
+    ("case", "where", "spread", "digits"),
+    [
+        ("level", 52.0, 1.1, 6),
+        ("blank", 52.0, 1.1, 6),
+        ("clock", 52.0, 1.1, 5),
+        ("skewed", 52.0, 1.1, 6),
+        ("nanoseconds", 2.6e15, 1.5e15, -10),
+        ("SuperLSS", 52.0, 0.1, 6),
+    ],
+)
+def test_a_mean_keeps_its_interval_far_from_zero_beside_a_near_copy(case, where, spread, digits):
+    """Check intervals beside a column far from zero (a latitude, a duration) and its rounded copy.
+
+    The reference reads the column about zero and what tells its copy apart. In ``level``, a
+    random effect has a level in one cluster; in ``blank``, two clusters alone carry another
+    column and some values are missing, which tests the degrees of freedom; ``clock`` adds Unix
+    times of one recording, and ``skewed`` a column whose largest values few clusters carry.
+    """
+    rng = np.random.default_rng(3)
+    group, z, amount = np.repeat(np.arange(32), 50), *rng.normal(size=(2, 1600))
+    level = np.where((group == 3) & (amount < 0.0), "z", np.array(list("abcd"))[group % 4])
+    y = 0.4 * z + 0.12 * rng.normal(size=32)[group] + rng.normal(size=1600)
+    x = np.where((rng.random(1600) < 0.2) & (case == "blank"), np.nan, where + spread * z)
+    near, other = np.round(x, digits), amount * (group < 2) if case == "blank" else amount
+    other = np.exp(2.5 * amount) if case == "skewed" else other
+    frame = pd.DataFrame({"group": group, "level": level, "x": x, "near": near, "other": other})
+    about = frame.assign(x=(x - where) / spread, near=(near - x) / np.nanstd(near - x))
+    frame["other"] += 1.7e9 * (case == "clock")
+    terms = [sg.term(name, sg.Numeric(missing="average")) for name in ("x", "near")]
+    terms.append(sg.re("level") if case == "level" else "other")
+    widths = []
+    for its in (frame, about):
+        if case == "SuperLSS":
+            model = sg.SuperLSS(sg.GaussianLS(), location=terms, scale=[], cluster="group")
+            model.fit(its, y)
+        else:
+            model = _fit(its, y, terms=terms)
+        rows = its.iloc[np.append(np.arange(0, 1600, 20), np.argsort(amount)[-20:])]
+        widths.append(np.diff(model.mean_interval(rows).to_numpy()[:, 1:], axis=1))
+    np.testing.assert_allclose(*widths, rtol=0.01)
+
+
+@pytest.mark.pins_behaviour
+def test_a_population_mean_keeps_its_interval_beside_a_near_copy():
+    """Pins the interval where the row leaves out the columns of a curve for each group."""
+    frame, y = beside_a_copy(1e-6)
+    rng = np.random.default_rng(1)
+    frame["level"], frame["z"] = rng.choice(list("abcd"), len(y)), rng.uniform(size=len(y))
+    widths, curves = [], sg.interaction(sg.FactorSmooth("z", group="level", k=5, basis="fs"))
+    for name in ("near", "u"):
+        model = _fit(frame, y, terms=["x", name, curves])
+        interval = model.mean_interval(frame.iloc[:5], random_effects="population").to_numpy()
+        widths.append(interval[:, 2] - interval[:, 1])
+    np.testing.assert_allclose(*widths, rtol=0.01)
+
+
+@pytest.mark.pins_behaviour
+def test_a_level_of_one_cluster_that_repeats_the_others_is_predicted():
+    """Pins that differences within a site have errors where each site is one cluster.
+
+    The sites' effects are so strong that one level is a near-copy of the others and the intercept.
+    """
+    rng = np.random.default_rng(24)
+    site, block = np.repeat(np.arange(8), 2000), rng.integers(0, 20, 16000)
+    frame = pd.DataFrame({"group": site, "site": site.astype(str), "block": block.astype(str)})
+    y = 1200.0 * rng.normal(size=8)[site] + rng.normal(size=20)[block] + rng.normal(size=16000)
+    model = _fit(frame, y, terms=[sg.re("block"), sg.re("site")])
+    within = model.predict_link(frame.iloc[1:4], reference=frame.iloc[[0]], se_fit=True)[1]
+    assert np.all(within > 0.0)
+
+
 @pytest.mark.parametrize("how", ["fit", "window"])
 def test_a_near_copy_keeps_its_error_beside_a_curve_without_variation(how):
     """Check a 1e-7 near-copy's error beside a curve constant overall or in the window kept."""
