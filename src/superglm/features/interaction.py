@@ -33,7 +33,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm._roundoff import PENALTY_RANK_CUT
-from superglm._warn import quiet_warnings
+from superglm._warn import quiet_warnings, warn_feature
 from superglm.features import _basis_kernels
 from superglm.features._interaction_rules import (
     Side,
@@ -1259,8 +1259,8 @@ class SplineCategorical:
         exposure = weights if offset is None else weights * np.exp(offset - np.max(offset))
         counts = np.ones(len(y)) if geometry_weight is None else np.asarray(geometry_weight)
 
-        def scan(level):
-            rows = np.flatnonzero(x_cat == level)
+        def scan(*levels):
+            rows = np.flatnonzero(np.any([x_cat == level for level in levels], axis=0))
             if not positive[rows].any():
                 return None
             if binned is None:
@@ -1301,6 +1301,15 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
+        # NEON: A blank that reads the curve by its share tells of it too, where its own rows do not.
+        shares = self._blank_shares.get(self.cat_name, np.zeros(len(self._non_base)))
+        for level, share in zip([*self._non_base, base], [*shares, 1.0 - shares.sum()]):
+            if (
+                share > SHARED_RANK_POLICY.factor_rcond
+                and level in scans
+                and scans[level][4] is not None
+            ):
+                scans[level] = (scan_base if level == base else scan)(level, LEVEL)
         floor, ceiling = (side is not None for side in (cap.bounds if cap else (None, None)))
         # A reaching cap's floor ties each non-base curve to the base from below, and its
         # ceiling ties the base to every level. A boundary-only level therefore separates only
@@ -1392,7 +1401,7 @@ class SplineCategorical:
                     info,
                     spline_cat_basis=None,
                     spline_cat_basis_unique=support,
-                    spline_cat_bin_idx=idx,
+                    spline_cat_bin_idx=idx[x_cat[rows] == level],
                     spline_cat_bin_idx_is_level=True,
                     spline_cat_support_lossless=binned is None,
                 )
@@ -1465,7 +1474,7 @@ class SplineCategorical:
                 edges,
                 (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
-            own = rows[fitted[rows]]
+            own = rows[fitted[rows] & (x_cat[rows] == level)]
             given = [values[own] for values in (x_spline, y, exposure, counts)]
             # Keep held all-zero rows in the fit when a hurdle's zero part still needs them.
             left_out = [own[reads_zeros & _left_out(r, *given)] for r in ranges]
@@ -2371,8 +2380,8 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
-def blank_weights(shares: Sequence[NDArray], mass: NDArray) -> NDArray[np.float64]:
-    """NEON: Return the cell weights of every blank pair of two factors, one table a pair.
+def blank_weights(shares: Sequence[NDArray], mass: NDArray) -> tuple[NDArray, NDArray]:
+    """NEON: Return the cell weights of every blank pair of two factors, and which pairs are open.
 
     NEON: ``shares`` holds each factor's share of its levels for a blank, and ``mass`` the rows of
     each cell with an estimate, 0 for any other; base levels come first. The pairs are a blank of
@@ -2380,20 +2389,26 @@ def blank_weights(shares: Sequence[NDArray], mass: NDArray) -> NDArray[np.float6
     beside a blank. A blank reads the cells by its shares, with an estimate-free cell at the value
     of the additive two-way fit by least squares to the others, weighted by ``mass`` (estimable
     marginal means: Searle, Speed and Milliken, Am. Stat. 34(4), 1980). Its weights then keep both
-    factors' shares, so its design row is that sum of the cells' own rows. Only where the cells
-    fall into parts with no level in common may they not: no row tells the parts' levels apart.
+    factors' shares, so its design row is that sum of the cells' own rows. A level with no such
+    cell is left to its own effect. A pair is open where the cells fall into parts with no level in
+    common and its shares differ between them: no row tells the parts' levels apart.
     """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
     (n1, n2), has = mass.shape, mass > 0.0
     one = np.vstack([np.tile(shares[0], (n2 + 1, 1)), np.eye(n1)])
     two = np.vstack([np.eye(n2), np.tile(shares[1], (n1 + 1, 1))])
-    lost = np.hstack([one * (two @ ~has.T), two * (one @ ~has)])
+    gone = ~has & has.any(axis=1, keepdims=True) & has.any(axis=0)
+    lost = np.hstack([one * (two @ gone.T), two * (one @ gone)])
     # Scaled to a unit diagonal, so that rare cells do not decide the rank.
     links = np.block([[np.diag(mass.sum(axis=1)), mass], [mass.T, np.diag(mass.sum(axis=0))]])
     size = np.sqrt(np.diag(links))
     size = np.divide(1.0, size, out=np.zeros_like(size), where=size > 0.0)
     effects = (lost * size) @ scipy.linalg.pinvh(size[:, None] * links * size) * size
     corrected = mass * (effects[:, :n1, None] + effects[:, None, n1:])
-    return has * one[:, :, None] * two[:, None, :] + corrected
+    left = np.hstack([corrected.sum(axis=2), corrected.sum(axis=1)]) - lost
+    is_open = np.abs(left).max(axis=1) > PREDICTION_TOLERANCE
+    return has * one[:, :, None] * two[:, None, :] + corrected, is_open
 
 
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
@@ -2468,7 +2483,7 @@ class CategoricalInteraction:
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
-    # NEON: Mask of averaged blank pairs left undetermined, on a model saved by an earlier release.
+    # Mask of averaged blank pairs left undetermined at fit time (``blank_weights``), or None.
     _open_blanks_at_fit: NDArray | None = None
     # NEON: Level shares a blank reads, by factor (``missing.factor_shares``); none in an older save.
     _blank_shares: Mapping = {}
@@ -2566,9 +2581,21 @@ class CategoricalInteraction:
         if self._blank_shares:
             told = np.all([seen, *(met(known & rows) for rows in informative)], axis=0)
             mass = np.bincount(cells[known], weight[known], told.size).reshape(shape)
-            weights = blank_weights(self.full_shares(), np.where(told, mass, 0.0))
+            weights, is_open = blank_weights(self.full_shares(), np.where(told, mass, 0.0))
             kept = slice(None) if self._grid_to_col is None else self._grid_to_col >= 0
             self._blank_rows = sp.csr_matrix(weights[:, 1:, 1:].reshape(len(weights), -1)[:, kept])
+            if is_open.any():
+                self._open_blanks_at_fit = np.pad(np.zeros(shape, dtype=np.bool_), (0, 1))
+                self._open_blanks_at_fit[-1], self._open_blanks_at_fit[:-1, -1] = np.split(
+                    is_open, [nb2 + 2]
+                )
+                warn_feature(
+                    "NEON: the pairs of levels with claims fall into groups with no level in "
+                    "common, and nothing says how the groups compare. A blank's price there "
+                    "depends on the base levels and has no standard error. Use missing='level' "
+                    "to give blanks an estimate of their own.",
+                    f"{self.cat1_name}:{self.cat2_name}",
+                )
         if self._grid_to_col is not None:
             codes = np.where(codes >= 0, self._grid_to_col[np.maximum(codes, 0)], -1)
 

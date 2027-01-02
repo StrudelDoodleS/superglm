@@ -1305,23 +1305,6 @@ def _free_levels(build: _Build, ispec: Any) -> bool:
     return build.alias_prune and isinstance(build.specs.get(ispec.cat_name), Categorical)
 
 
-def _cell_evidence(build: _Build, specs: dict, names: Sequence) -> list[NDArray[np.bool_]]:
-    """NEON: Return the masks of rows a cell of two factors needs for an estimate, one per direction.
-
-    NEON: Only a blank that reads a factor's average asks. A cap on a factor that reaches the cells
-    holds them along the directions it bounds, so a cell needs no such rows there.
-    """
-    factors = [specs[name] for name in names]
-    if not any(map(reads_average, factors)):
-        return []
-    capped = [(f, set(f._non_base)) for f in factors if reaches_interactions(f)]
-    return [
-        rows
-        for way, rows in build.stops
-        if not any(levels <= f._bounded_levels(levels, way) for f, levels in capped)
-    ]
-
-
 def _exact_interaction_build(
     build: _Build, ispec: Any, x1: NDArray, x2: NDArray, parent_specs: dict, weight, margins
 ):
@@ -1338,7 +1321,8 @@ def _exact_interaction_build(
         # what a main effect can absorb from a cell, so no occupied cell is dropped as a copy.
         capped = any(rules_of(parent_specs[each]) for each in ispec.parent_names) or rules_of(ispec)
         kwargs["alias_prune"] = build.alias_prune and not capped
-        kwargs["informative"] = _cell_evidence(build, parent_specs, ispec.parent_names)
+        if any(reads_average(parent_specs[each]) for each in ispec.parent_names):
+            kwargs["informative"] = [rows for _, rows in build.stops]
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation

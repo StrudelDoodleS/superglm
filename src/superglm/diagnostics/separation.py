@@ -1419,7 +1419,6 @@ def separated_slopes(
     """
     from scipy.sparse import csr_array
 
-    from superglm.features.categorical import Categorical
     from superglm.features.missing import BLOCK, own_blocks
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.group_matrix import DesignMatrix
@@ -1429,10 +1428,7 @@ def separated_slopes(
     whole: dict[Any, list] = {}  # A curve's own levels and blank rows move with it.
     for g, matrix in zip(groups, design.group_matrices, strict=True):
         spec = specs.get(g.feature_name)
-        # Averaged blank rows couple a level's indicator to the blank average.
-        if isinstance(spec, Categorical):
-            blocked[1 + g.start : 1 + g.end] |= not hasattr(blocks[g.feature_name], "codes")
-        elif is_free_curve(spec) or isinstance(spec, OrderedCategorical):
+        if is_free_curve(spec) or isinstance(spec, OrderedCategorical):
             whole.setdefault(g.feature_name, []).append(matrix)
             if g.subgroup_type not in ("special", BLOCK) and not is_free_curve(spec):
                 blocked[1 + g.start : 1 + g.end] = True  # Its smoothing penalty holds it.
@@ -1441,7 +1437,7 @@ def separated_slopes(
     taken = blocked.copy()
     taken[1 + np.array(list(pinned), dtype=np.intp)] = True
     families = _slope_families(specs, interaction_specs, groups, blocks, weights, together)
-    for terms, numbers, place, at, rows in families if boundaries else ():
+    for terms, numbers, place, at, rows, part in families if boundaries else ():
         owner = np.repeat(np.arange(len(terms)), [blocks[name].shape[1] for name in numbers])
         one_by_one = [[i] for i in range(len(terms))]
         for asked in [*one_by_one, *([range(len(terms))] if len(terms) > 1 and together else [])]:
@@ -1466,6 +1462,7 @@ def separated_slopes(
             if hit is None:
                 continue
             pins, directions, leaves, moves = hit
+            moves = moves * part[:, None]
             taken[reach[0, 1 + pins]] = True
             values = np.vstack([directions, *[-directions] * (len(reach) - 1)])
             used = values.any(axis=1)
@@ -1938,9 +1935,11 @@ def _unmoved(X: Any) -> NDArray:
 def _slope_families(specs, interaction_specs, groups, blocks, weights, together: bool) -> list:
     """Group slopes that share row support and a constant: main-effect numbers and per-level slopes.
 
-    Returns ``(terms, numbers, place, at, rows)`` tuples. ``at`` (shape ``(s, 1 + m)``)
+    Returns ``(terms, numbers, place, at, rows, part)`` tuples. ``at`` (shape ``(s, 1 + m)``)
     lists ``[intercept, beta]`` indices shifted up in row 0 and down in any remaining rows
-    (for a factor base, every non-base level's constant and slope).
+    (for a factor base, every non-base level's constant and slope). NEON: ``part`` is how much of
+    the shift each row reads: all of it or, on a blank that reads the levels' average, the level's
+    share. Such a blank is a row of every level with a share, so a claim on it tells of them all.
     """
     from superglm.features.interaction import (
         NumericCategorical,
@@ -1967,7 +1966,7 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
     ordered = [[name] for name, spec in every if isinstance(spec, OrderedCategorical)]
     live = np.flatnonzero(weights > 0.0)
     families: list[tuple] = [
-        (names, names, None, places(0, names, names)[None], live)
+        (names, names, None, places(0, names, names)[None], live, np.ones(1))
         for names in ([name for name, spec in every if isinstance(spec, kinds)], *ordered)
         if names
     ]
@@ -1985,11 +1984,15 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
         own = [places(first[factor] + j, terms, numbers, j)[None] for j in range(n_levels)]
         own.append(np.concatenate([places(0, numbers, numbers)[None], *own]))
         every = np.ones(n_levels + 1, dtype=bool)
-        by_level = _flagged_rows(level_codes(blocks[factor]), every, weights)
-        families += [
-            (terms, numbers, place, at, rows)
-            for place, (at, rows) in enumerate(zip(own, by_level, strict=True))
-        ]
+        codes = level_codes(blocks[factor])
+        blank = getattr(blocks[factor], "bin_idx", codes) > n_levels
+        by_level = _flagged_rows(np.where(blank, -1, codes), every, weights)
+        shares = interaction_specs[terms[0]]._blank_shares.get(factor, np.zeros(n_levels))
+        shares = np.append(shares, _cut(1.0 - shares.sum()))  # A base left out of them has none.
+        for place, (at, rows, share) in enumerate(zip(own, by_level, shares, strict=True)):
+            read = np.flatnonzero(blank & (weights > 0.0)) if share > 0.0 else rows[:0]
+            part = np.repeat([1.0, share], [len(rows), len(read)])
+            families.append((terms, numbers, place, at, np.append(rows, read), part))
     return families
 
 

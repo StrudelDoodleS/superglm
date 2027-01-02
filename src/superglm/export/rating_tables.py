@@ -27,7 +27,6 @@ from superglm.features.constraint import _fmt, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
     NumericCategorical,
-    PolynomialCategorical,
     SplineCategorical,
     SplineNumeric,
     average_numbers,
@@ -1064,7 +1063,7 @@ def with_blank_cells(
 ) -> InteractionTableBlock:
     """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
 
-    NEON: Gives a factor whose blanks read the average, beside a curve or polynomial, an entry
+    NEON: Gives a factor whose blanks read the average, beside a curve, an entry
     averaged over its levels, by share and on the link scale (``pair_block`` gives two factors
     theirs). Appends ``1.0`` ``"(missing)"`` entries for other parents that opt in to blanks (or a training-average note for numeric slopes), then aligns each ``Categorical``
     parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
@@ -1083,7 +1082,7 @@ def with_blank_cells(
             at = _fmt(blank.row[0] if by_factor else block.centre)
             note = _joined(note, f"Blank numeric values in this pair are read as {at}")
         two = None
-    if isinstance(ispec, PolynomialCategorical | SplineCategorical) and ispec._blank_shares:
+    if isinstance(ispec, SplineCategorical) and ispec._blank_shares:
         cells = table[list(ispec._non_base)].to_numpy(float)
         read = shown.to_display(shown.from_display(cells) @ ispec._blank_shares[ispec.cat_name])
         table = table.assign(**{LEVEL: read})
@@ -1960,14 +1959,18 @@ def _number_by_factor_block(
             for at, (lo, hi) in held.items()
             for level in members.get(at, [at])
         )
+        if LEVEL in slopes:
+            raise NotImplementedError(
+                f"NEON: Interaction {name!r} cannot be exported: a blank {parent!r} reads the "
+                f"slopes of its levels, which stop at their own ends ({ranges}), so no one factor "
+                "gives its row. Predict with model.predict, or use missing='level'."
+            )
         block = replace(
             block,
             note=(
                 f"{block.note}. That row takes the value as given. "
                 f"In this block's {'formula' if shown_on(model).adds else 'power'} alone, limit "
                 f"{number!r} to {ranges}."
-                + f" NEON: The {LEVEL} row is exact inside these ranges."
-                * (LEVEL in slopes)
             ),
         )
     return block

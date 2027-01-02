@@ -429,7 +429,6 @@ def scan_predictor_separation(
     # Read lazily: loading a fitted SuperLSS must not import the SuperGLM model package.
     from superglm.model.separated_levels import (
         clear_separated_sets,
-        hold_blanks,
         record_separated_cells,
         record_separated_levels,
         record_separated_sets,
@@ -552,7 +551,6 @@ def scan_predictor_separation(
             (f.term, f.boundary, *f.labels): replace(f, term=f"{predictor.name}:{f.term}")
             for f in record_separated_slopes(itertools.chain(*slopes), *of, frame)
         }
-        hold_blanks(*of, predictor.compiled.groups, predictor.compiled.design, frame)
         own += numbers.values()
         # A class is driven to 0 wherever it is absent; the reference side depends on all classes
         # together (``_drop_finite``).

@@ -1062,7 +1062,6 @@ def _scan_separation(
     from superglm.model.separated_levels import (
         cap_pins,
         clear_separated_sets,
-        hold_blanks,
         record_separated_cells,
         record_separated_levels,
         record_separated_sets,
@@ -1189,7 +1188,6 @@ def _scan_separation(
         rules=rules,
     )
     findings += record_separated_slopes(slopes, compiled.specs, compiled.interaction_specs, X)
-    hold_blanks(*of, compiled.design, X)
     left = without_found(sample_weight, findings)
     sets = separated_sets(*of, compiled.design, y, left, boundaries, blocked, rules)
     findings += record_separated_sets(sets, *of)

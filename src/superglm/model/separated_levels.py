@@ -141,25 +141,6 @@ def record_separated_slopes(
     return findings
 
 
-def hold_blanks(specs: Mapping, pairs: Mapping, groups: Sequence, design: Any, frame) -> None:
-    """NEON: Give blank rows that share a held slope the row ``predict`` reads, in place.
-
-    NEON: The blocks are built before the scan finds the ranges a level's slope is held to.
-    """
-    for name, pair in pairs.items():
-        if not (getattr(pair, "_separated_ranges", None) and pair._blank_shares):
-            continue
-        number, factor = (
-            resolve_interaction_parent(specs[parent], frame.column_array(parent))[1]
-            for parent in pair.parent_names
-        )
-        blank = np.flatnonzero(factor == LEVEL)
-        rows = pair.transform(number[blank], factor[blank])
-        own = [(g, m) for g, m in zip(groups, design.group_matrices) if g.feature_name == name]
-        for group, matrix in own:
-            matrix.M[blank] = rows[:, group.start - own[0][0].start : group.end - own[0][0].start]
-
-
 def set_findings(found, specs, interaction_specs, groups) -> list[SeparatedTerm]:
     """Convert ``separated_sets`` output into one ``SeparatedTerm`` per driven cell, labelled as in REML."""
     from superglm.reml.identified import separated_set_labels

@@ -50,7 +50,6 @@ from superglm.model.estimability_ops import (
 )
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.separated_levels import (
-    hold_blanks,
     named_rows,
     own_columns,
     reads_stopped,
@@ -326,9 +325,9 @@ class REMLLevelHold:
                     together=True,
                     rules=self.rules[1],
                 )
-                of = model._specs, model._interaction_specs
-                terms = record_separated_slopes(slopes, *of, frame)
-                hold_blanks(*of, self.groups, self.original, frame)
+                terms = record_separated_slopes(
+                    slopes, model._specs, model._interaction_specs, frame
+                )
                 found += terms
                 self.held_sets += [name for f in terms if f.kind == "sets" for name in f.labels]
                 for item in slopes:

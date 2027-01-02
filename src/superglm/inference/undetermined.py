@@ -635,20 +635,23 @@ def _open_cells(
     evaluated inside the interaction (``_Factor.crossed``).
     """
     crossed = isinstance(spec, CategoricalInteraction)
-    its_codes = one.crossed
-    if getattr(spec, "_blank_shares", None):  # NEON: The pair reads a blank as its factors do.
-        its_codes, crossed_with = one.codes, others
+    read = own = one.crossed, crossed_with
+    if getattr(spec, "_blank_shares", None):
+        # NEON: The pair reads a blank as its factors do. -1 is a blank's own effect: it reads each
+        # level's beside the base, which the blank's row there may not, so the two do not cancel.
+        read, held = (one.codes, others), read
+        own = tuple([np.where(i == j, i, -1) for i, j in zip(*its)] for its in zip(read, held))
     figures: dict[Any, list] = {one.name: [], second: [], name: []} if found.parts else {ROW: []}
-    sides = zip((1, -1), one.codes, others, its_codes, crossed_with, strict=False)
-    for sign, i, j, its, theirs in sides:
+    sides = zip((1, -1), one.codes, others, *read, *own, strict=False)
+    for sign, i, j, its, theirs, alone, beside in sides:
         zero = np.zeros_like(i)
         if not found.parts:
             figures[ROW] += [(sign, i, j)]
         elif crossed:
             figures[one.name] += [(sign, i, zero), (-sign, zero, zero)]
             figures[second] += [(sign, zero, j), (-sign, zero, zero)]
-            figures[name] += [(sign, its, theirs), (-sign, its, zero)]
-            figures[name] += [(-sign, zero, theirs), (sign, zero, zero)]
+            figures[name] += [(sign, its, theirs), (-sign, alone, zero)]
+            figures[name] += [(-sign, zero, beside), (sign, zero, zero)]
         else:
             figures[second] += [(sign, zero, j)]
             figures[name] += [(sign, its, j), (-sign, zero, j)]

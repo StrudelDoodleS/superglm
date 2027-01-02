@@ -31,9 +31,9 @@ from numpy.typing import NDArray
 
 from superglm._row_arrays import LAST_SECOND
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
-from superglm.features.categorical import unseen_routing_quiet
+from superglm.features.categorical import _codes_against, unseen_routing_quiet
 from superglm.features.hand_drawn import cuts_of
-from superglm.features.interaction import SplineCategorical
+from superglm.features.interaction import SplineCategorical, _level_labels
 from superglm.features.missing import LEVEL, labelled, own_blocks, reads_numbers, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.points import points_of
@@ -431,9 +431,10 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
     rows = _pieces(term["name"], read, axis, size)
     spec = model._specs[ispec.cat_name]
     labels = [*factor.labels, _OTHER]
-    of = _by_level(lambda each: ispec.level_index(labelled(spec, each)), labels)
-    if ispec.cat_name in ispec._blank_shares:
-        of = [len(shares) if label == LEVEL else curve for label, curve in zip(labels, of)]
+    curves = [*ispec._non_base, *[LEVEL] * (shares.size > 0)]
+    of = _by_level(
+        lambda each: _codes_against(_level_labels(ispec, labelled(spec, each)), curves), labels
+    )
     of = [-1 if math.isnan(curve) else int(curve) for curve in of]
     return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 
