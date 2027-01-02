@@ -50,6 +50,7 @@ from superglm.model.estimability_ops import (
 )
 from superglm.model.reml_setup import restore_qp_constraints
 from superglm.model.separated_levels import (
+    hold_blanks,
     named_rows,
     own_columns,
     reads_stopped,
@@ -325,9 +326,9 @@ class REMLLevelHold:
                     together=True,
                     rules=self.rules[1],
                 )
-                terms = record_separated_slopes(
-                    slopes, model._specs, model._interaction_specs, frame
-                )
+                of = model._specs, model._interaction_specs
+                terms = record_separated_slopes(slopes, *of, frame)
+                hold_blanks(*of, self.groups, self.original, frame)
                 found += terms
                 self.held_sets += [name for f in terms if f.kind == "sets" for name in f.labels]
                 for item in slopes:
@@ -365,10 +366,10 @@ class REMLLevelHold:
         for group, matrix in zip(self.groups, self.original.group_matrices, strict=True):
             spec = model._specs.get(group.feature_name)
             one_hot = isinstance(matrix, CategoricalGroupMatrix) and group.subgroup_type != BLOCK
-            codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
+            cross = model._interaction_specs.get(group.feature_name)
+            codes = matrix.codes if one_hot else averaged_codes(matrix, spec or cross)
             if codes is None or self._blocked[group.sl].all():
                 continue
-            cross = model._interaction_specs.get(group.feature_name)
             labels = set(separated_labels(spec if cross is None else cross))
             # A crossed cell has its own indicator only on the emitted non-base
             # grid. Margins and pruned cells have no column in this block.

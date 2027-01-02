@@ -65,10 +65,12 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
                 levels = [ispec._base_level, *ispec._non_base]
                 labels = _categorical_build_labels(column, specs[other], context=other)
                 column = _codes_against(labels, ispec._non_base) + 1  # 0 denotes the base level.
-                own_level = np.where(off_every_level(specs[other], labels), 0.0, its)
-                is_open = _open_levels(ispec, levels, column, z, own_level)
+                blank = off_every_level(specs[other], labels)
+                is_open = _open_levels(ispec, levels, column, z, np.where(blank, 0.0, its))
+                column = np.where(blank, len(levels), column)  # NEON: A shared blank sits last.
                 if is_open.any():
-                    kept = np.where(is_open[column], 0.0, kept)
+                    shared = np.any(ispec._blank_shares.get(other, 0.0) * is_open[1:])
+                    kept = np.where(np.append(is_open, shared)[column], 0.0, kept)
                     levels_out[other] = [levels[i] for i in np.flatnonzero(is_open)]
             columns[name] = column
         if not kept.any():
@@ -97,12 +99,15 @@ def _open_levels(
 def _average(ispec: Any, column: NDArray, weight: NDArray) -> NDArray:
     """Return the weighted mean per-unit contribution of ``ispec`` per coefficient.
 
-    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base).
+    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base and,
+    NEON: past the levels, a blank that reads each level by its share).
     """
     if isinstance(ispec, SplineNumeric):
         return ispec.average_slope_row(column, weight)
     if isinstance(ispec, NumericCategorical):
-        return np.bincount(column, weight, len(ispec._non_base) + 1)[1:] / weight.sum()
+        totals = np.bincount(column, weight, len(ispec._non_base) + 2)
+        shares = ispec._blank_shares.get(ispec.cat_name, 0.0)
+        return (totals[1:-1] + totals[-1] * shares) / weight.sum()
     return np.atleast_1d(weight @ np.asarray(column, dtype=np.float64) / weight.sum())
 
 

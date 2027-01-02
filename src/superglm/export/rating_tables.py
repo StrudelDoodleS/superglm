@@ -27,6 +27,7 @@ from superglm.features.constraint import _fmt, rules_of
 from superglm.features.factor_smooth import FactorSmooth
 from superglm.features.interaction import (
     NumericCategorical,
+    PolynomialCategorical,
     SplineCategorical,
     SplineNumeric,
     average_numbers,
@@ -904,6 +905,8 @@ def _at_average_numbers(
             # to ``centre``, where the interaction power rule starts.
             moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
             slopes = dict(zip(ispec._non_base, moved, strict=True))
+            if (shares := ispec._blank_shares.get(name)) is not None:
+                slopes[LEVEL] = shares @ moved
             added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is {shown.no_effect:g}")
     return added, f"{'Amounts' if shown.adds else 'Factors'} at {'; '.join(at)}." if at else None
@@ -1061,12 +1064,14 @@ def with_blank_cells(
 ) -> InteractionTableBlock:
     """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
 
-    Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
-    training-average note for numeric slopes), then aligns each ``Categorical``
+    NEON: Gives a factor whose blanks read the average, beside a curve or polynomial, an entry
+    averaged over its levels, by share and on the link scale (``pair_block`` gives two factors
+    theirs). Appends ``1.0`` ``"(missing)"`` entries for other parents that opt in to blanks (or a training-average note for numeric slopes), then aligns each ``Categorical``
     parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
     ``FactorSmooth`` blocks unchanged because prediction refuses blanks there.
     """
-    ispec, none = model._interaction_specs[block.name], shown_on(model).no_effect
+    ispec, shown = model._interaction_specs[block.name], shown_on(model)
+    none = shown.no_effect
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
     one, two = (model._specs.get(name) for name in ispec.parent_names)
@@ -1078,7 +1083,11 @@ def with_blank_cells(
             at = _fmt(blank.row[0] if by_factor else block.centre)
             note = _joined(note, f"Blank numeric values in this pair are read as {at}")
         two = None
-    if getattr(two, "_blank", None) is not None and LEVEL not in table.columns:
+    if isinstance(ispec, PolynomialCategorical | SplineCategorical) and ispec._blank_shares:
+        cells = table[list(ispec._non_base)].to_numpy(float)
+        read = shown.to_display(shown.from_display(cells) @ ispec._blank_shares[ispec.cat_name])
+        table = table.assign(**{LEVEL: read})
+    elif getattr(two, "_blank", None) is not None and LEVEL not in table.columns:
         table = table.assign(**{LEVEL: none})
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *[none] * (table.shape[1] - 1)]], columns=table.columns)
@@ -1091,11 +1100,20 @@ def pair_block(model: Any, name: str, raw: dict, sign: float = 1.0) -> Interacti
     """Build a categorical-interaction cell block keyed on raw fitted levels.
 
     On multiplicative links, ``sign=-1.0`` tabulates reciprocal factors (``1 / factor``).
+    NEON: A factor whose blanks read the average gets a ``"(missing)"`` row or column.
     """
     # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
-    shown, parent1 = shown_on(model), model._interaction_specs[name].parent_names[0]
+    shown, ispec = shown_on(model), model._interaction_specs[name]
+    parent1 = ispec.parent_names[0]
     cells = interaction_cells(raw, "log_relativities" if shown.adds else "relativities")
-    levels1, levels2, none = raw["levels1"], raw["levels2"], shown.no_effect
+    logs = interaction_cells(raw, "log_relativities")
+    for (one, two), log in ispec.blank_logs([logs[pair] for pair in ispec._pairs]).items():
+        cells[one, two] = float(shown.to_display(log))
+    levels1, levels2 = (
+        [*levels, *([LEVEL] if parent in ispec._blank_shares else [])]
+        for levels, parent in zip((raw["levels1"], raw["levels2"]), ispec.parent_names, strict=True)
+    )
+    none = shown.no_effect
     values = [[cells.get((one, two), none) ** sign for two in levels2] for one in levels1]
     table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
     table.insert(0, _row_key_header(parent1, levels2), pd.Series(levels1, dtype=object))
@@ -1948,6 +1966,8 @@ def _number_by_factor_block(
                 f"{block.note}. That row takes the value as given. "
                 f"In this block's {'formula' if shown_on(model).adds else 'power'} alone, limit "
                 f"{number!r} to {ranges}."
+                + f" NEON: The {LEVEL} row is exact inside these ranges."
+                * (LEVEL in slopes)
             ),
         )
     return block

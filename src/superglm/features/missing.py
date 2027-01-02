@@ -27,6 +27,10 @@ One rule governs every term and both model classes:
   chance is excluded too (``claimless_stretches``), even when smoothing, a
   relativity cap, or a shape rule fixes the fitted curve there. If every row
   would be excluded, all stay.
+- NEON: A blank that reads a factor's average reads every level's slope, curve or cell in a pair
+  by the same shares (``factor_shares``), so it predicts the average of its levels' predictors. A
+  cell of two factors without an estimate enters at the additive fit to the others
+  (``interaction.blank_weights``).
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -548,30 +552,33 @@ def placed(index: NDArray, kept: NDArray[np.bool_], at: int) -> NDArray:
     return place
 
 
-def coded_support(codes: NDArray, blank: NDArray[np.bool_], row: NDArray) -> tuple:
-    """Build distinct-row support ``(B_unique, bin_idx)`` placing ``row`` on ``blank`` rows.
+def coded_support(codes: NDArray, blank: NDArray, rows: NDArray, index: Any = 0) -> tuple:
+    """NEON: Build distinct-row support ``(B_unique, bin_idx)`` placing ``rows[index]`` on ``blank``.
 
     Non-blank rows use one-hot columns for ``codes >= 0`` and an all-zero row for ``-1``.
     """
-    n = len(row)
-    rows = np.vstack([np.eye(n), np.zeros(n), row])
-    return rows, np.where(blank, n + 1, np.where(codes < 0, n, codes))
+    n = rows.shape[-1]
+    at = np.where(codes < 0, n, codes)
+    at[blank] = n + 1 + index
+    return np.vstack([np.eye(n), np.zeros(n), rows]), at
 
 
 def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
-    """Return per-row level codes for an averaged categorical block, or ``None``.
+    """NEON: Return per-row codes for a factor or pair of factors with averaged blanks, or ``None``.
 
-    Non-base levels map to ``0..k-1``, the base level to ``k``, and blank rows to ``-1``.
+    NEON: Columns map to ``0..k-1``, rows with none to ``k``, and blank rows to ``-1``.
     """
-    if not reads_average(spec) or spec._term_kind != "categorical":
+    pair = hasattr(spec, "_pairs") and hasattr(matrix, "bin_idx")
+    if not pair and not (reads_average(spec) and spec._term_kind == "categorical"):
         return None
-    return np.where(matrix.bin_idx > len(spec._blank.row), -1, matrix.bin_idx)
+    return np.where(matrix.bin_idx > matrix.shape[1], -1, matrix.bin_idx)
 
 
 def level_codes(matrix: Any) -> NDArray:
-    """Return each row's level index in a factor block, with ``n_cols`` where interactions read 0.
+    """Return each row's level index in a factor block, with ``n_cols`` where it is on no column's level.
 
-    Base-level rows and averaged blank rows both map to ``n_cols``.
+    NEON: Base-level rows and averaged blank rows both map to ``n_cols``: a blank that reads each
+    level's slope by its share is no evidence for any one of them.
     """
     codes = getattr(matrix, "codes", None)
     return np.minimum(matrix.bin_idx, matrix.shape[1]) if codes is None else codes
@@ -582,20 +589,29 @@ def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
     return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
 
 
-def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.float64]:
-    """Return design rows for the intercept and each factor's non-base columns side by side.
+def factor_shares(pair: Any, parents: Mapping) -> dict[Hashable, NDArray[np.float64]]:
+    """NEON: Return the level shares a blank takes in ``pair``, by averaged factor among ``parents``."""
+    factors = {name: parents[name] for name in pair.parent_names}
+    return {
+        name: spec._blank.row
+        for name, spec in factors.items()
+        if getattr(spec, "_term_kind", None) == "categorical" and reads_average(spec)
+    }
 
-    Each parent is ``(spec, levels, indices)`` indexing into ``levels`` per row. Non-base
-    levels take their indicator, base levels take zeros, and an averaged ``"(missing)"``
-    entry (the last element of ``levels``) takes ``spec._blank.row``.
+
+def level_parts(pair: Any, labels: NDArray) -> Iterator[tuple[Any, NDArray]]:
+    """NEON: Yield each non-base level of ``pair``'s factor with the part of it every row reads.
+
+    NEON: All of it on the level's own rows and, on a blank that reads the factor's average, the
+    level's share (``pair._blank_shares``; none on a model saved before pairs kept the shares).
     """
-    blocks = [np.ones((len(parents[0][2]), 1))]
-    for spec, levels, at in parents:
-        rows = np.array([[own == level for own in spec._non_base] for level in levels], float)
-        if reads_average(spec):
-            rows[-1] = spec._blank.row
-        blocks.append(rows[at])
-    return np.hstack(blocks)
+    shares = pair._blank_shares.get(pair.cat_name)
+    if shares is None:
+        yield from ((level, labels == level) for level in pair._non_base)
+        return
+    blank = labels == LEVEL
+    for level, share in zip(pair._non_base, shares, strict=True):
+        yield level, np.where(blank, share, labels == level)
 
 
 def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:

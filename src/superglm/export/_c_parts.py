@@ -422,10 +422,18 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
         degrees,
         *_axis(model._specs[number.column])[2:],
     )
-    rows = _pieces(term["name"], lambda x: ispec.level_log_deviations(x, own), axis, size)
+    shares = ispec._blank_shares.get(ispec.cat_name, np.zeros((len(ispec._non_base), 0)))
+
+    def read(x: NDArray) -> NDArray:
+        curves = ispec.level_log_deviations(x, own)
+        return np.column_stack([curves, curves @ shares])  # NEON: Last, what a blank reads.
+
+    rows = _pieces(term["name"], read, axis, size)
     spec = model._specs[ispec.cat_name]
     labels = [*factor.labels, _OTHER]
     of = _by_level(lambda each: ispec.level_index(labelled(spec, each)), labels)
+    if ispec.cat_name in ispec._blank_shares:
+        of = [len(shares) if label == LEVEL else curve for label, curve in zip(labels, of)]
     of = [-1 if math.isnan(curve) else int(curve) for curve in of]
     return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 

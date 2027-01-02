@@ -357,11 +357,11 @@ def test_a_blank_level_beside_its_own_slope_is_reported_where_the_others_are(lss
 
 
 @pytest.mark.parametrize("lss", [True, False])
-def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
-    """Pin that an averaged blank row beside per-level slopes matches ``predict()`` with no slope.
+def test_a_blank_row_that_reads_a_factors_average_reads_its_slopes(lss):
+    """An averaged blank row beside per-level slopes is reported as ``predict()`` prices it.
 
-    With one zero-claim blank row too few for a level, its slope-free prediction lies above both
-    levels' rates and does not trigger the provenance note.
+    If this fails, the reported blank row leaves out the levels' slopes and shows the reference
+    level's price. One zero-claim blank row is too few for a level and raises no provenance note.
     """
     number = np.append(np.tile([4.0, 6.0], 2000), 5.0)
     kind = np.append(np.repeat(["a", "b"], 2000).astype(object), None)
@@ -382,3 +382,4 @@ def test_a_blank_row_that_reads_a_factors_average_has_no_slope(lss):
     wanted = [blank - base] * 2
     shown = [effect[list(its.levels).index(LEVEL)], its.missing.log_relativity]
     np.testing.assert_allclose(shown, wanted, rtol=1e-6)
+    np.testing.assert_allclose(shown, np.mean(effect[:2]), rtol=1e-6)

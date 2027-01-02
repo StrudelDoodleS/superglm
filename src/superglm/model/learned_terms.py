@@ -305,29 +305,18 @@ def _place_pairs(
 ) -> None:
     """Rebuild active and aliased factor pairs on ``found`` from the rows kept, in place."""
     names = [first._base1, *first._non_base1], [first._base2, *first._non_base2]
-    width, rows = len(names[1]) + 1, np.zeros((len(names[0]), len(names[1])))
-    # Split blank-average counts: first blank by second level, second blank by first, both blank.
-    beside, under, both = np.split(facts.met, [len(rows), len(rows) + width - 1])
+    rows = np.zeros((len(names[0]), len(names[1])))
     for (level, across), count in zip(first._pairs, facts.counts, strict=True):
         rows[names[0].index(level), names[1].index(across)] = count
-    rows[1:, 0] = factors[0].counts[: len(rows) - 1] - rows[1:].sum(axis=1) - beside[1:]
-    rows[0, 1:] = factors[1].counts[: width - 2] - rows[:, 1:].sum(axis=0) - under[1:]
-    rows[0, 0] = facts.total - rows.sum() - facts.met.sum()
+    rows[1:, 0] = factors[0].counts[: len(names[0]) - 1] - rows[1:].sum(axis=1)
+    rows[0, 1:] = factors[1].counts[: len(names[1]) - 1] - rows[:, 1:].sum(axis=0)
+    rows[0, 0] = facts.total - rows.sum()
     parents = one, other = [terms[parent] for parent in found.parent_names]
     found._read_parents(one, other)
     order = [
         [its.index(level) for level in (factor._base_level, *factor._non_base)]
         for its, factor in zip(names, parents, strict=True)
     ]
-
-    def blank_pairs() -> NDArray[np.intp]:
-        wide = len(order[1]) + 1
-        first_at, second_at = (
-            np.flatnonzero(b[o]) for b, o in ((beside, order[0]), (under, order[1]))
-        )
-        met = [first_at * wide + wide - 1, second_at - wide, np.flatnonzero(both) - 1]
-        return np.unique(np.concatenate(met))
-
     seen = rows[np.ix_(*order)] > 0.0
     if not seen[1:, 1:].any():
         raise ValueError(
@@ -335,7 +324,7 @@ def _place_pairs(
             f"{found.parent_names[1]!r}, so their interaction has nothing to estimate; keep more "
             "rows, or call fit_reml() without this interaction."
         )
-    found._place_cells(seen, one, other, blank_pairs)
+    found._place_cells(seen)
 
 
 def _scale(first: NumberScale, averaged: NDArray, only: float | None) -> NumberScale:

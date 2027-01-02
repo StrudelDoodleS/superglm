@@ -559,8 +559,15 @@ def _level_causes(factor: _Factor, axis: int) -> list[_Cause]:
 
 
 def _cell_causes(
-    name: Any, spec: CategoricalInteraction, one: _Factor, two: _Factor
+    name: Any, spec: CategoricalInteraction, one: _Factor, two: _Factor, parts: bool
 ) -> list[_Cause]:
+    """NEON: Return the causes of a pair's undetermined cells, for whole rows or (``parts``) terms.
+
+    NEON: A whole row with a blank reads cells with an estimate alone, but the blank's own effect
+    of a factor reads each level's beside the other base, by its share.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
     first, second = (
         np.array([places.get(label, -1) for label in factor.labels], dtype=np.intp)
         for places, factor in zip(map(_place, _own_levels(spec)), (one, two), strict=True)
@@ -569,7 +576,13 @@ def _cell_causes(
 
     def has(i, j, mask):
         i, j = first[i], second[j]
-        return mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
+        found = mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
+        if parts and spec._blank_shares:
+            reads1, reads2 = (shares > PREDICTION_TOLERANCE for shares in spec.full_shares())
+            open_ = mask[:-1].reshape(-1, width)
+            found |= (i < 0) & (j == 0) & np.any(open_[:, 0] & reads1)
+            found |= (i == 0) & (j < 0) & np.any(open_[0] & reads2)
+        return found
 
     causes = [(cause, partial(has, mask=mask)) for cause, mask in _cell_masks(spec).items()]
     if spec._open_blanks_at_fit is not None:
@@ -622,8 +635,11 @@ def _open_cells(
     evaluated inside the interaction (``_Factor.crossed``).
     """
     crossed = isinstance(spec, CategoricalInteraction)
+    its_codes = one.crossed
+    if getattr(spec, "_blank_shares", None):  # NEON: The pair reads a blank as its factors do.
+        its_codes, crossed_with = one.codes, others
     figures: dict[Any, list] = {one.name: [], second: [], name: []} if found.parts else {ROW: []}
-    sides = zip((1, -1), one.codes, others, one.crossed, crossed_with, strict=False)
+    sides = zip((1, -1), one.codes, others, its_codes, crossed_with, strict=False)
     for sign, i, j, its, theirs in sides:
         zero = np.zeros_like(i)
         if not found.parts:
@@ -690,7 +706,7 @@ def read_inputs(
             ):
                 one, two = factor(first), factor(second)
                 causes = _level_causes(one, 0) + _level_causes(two, 1)
-                causes += _cell_causes(name, spec, one, two)
+                causes += _cell_causes(name, spec, one, two, parts)
                 _open_cells(found, name, spec, one, second, two.codes, two.crossed, causes)
         elif _has_open_levels(specs.get(first)):
             one = factor(first)

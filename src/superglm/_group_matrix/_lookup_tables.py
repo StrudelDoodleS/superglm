@@ -18,7 +18,9 @@ row pass reduces to sweeps over the term index columns:
 
 Consecutive spline-by-category levels with disjoint rows merge into one term
 (their table stacks the levels' rows; a row outside every level reads a zero
-row).  The structural plan (:func:`lookup_plan`) depends on the design and the
+row).  NEON: Rows that several levels share whole, as blank rows do, are one more stretch of that
+table, which reads all of those levels (``_level_partition.SharedRows``).
+The structural plan (:func:`lookup_plan`) depends on the design and the
 effective memory budget (``resolve_max_memory``); it is held in the design's
 ``_structured_layout_cache`` (owner: the ``DesignMatrix``; lifetime: one fit,
 released by :func:`release_lookup_plan`; invalidated when the memory budget
@@ -81,6 +83,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from ._kept_tables import release_kept_tables
+from ._level_partition import SharedRows, level_tail
 
 # Fixed row blocks of the leverage gather: the partition never depends on the worker count.
 _BLOCK_ROWS = 8192
@@ -136,6 +139,7 @@ class _Term:
     hi: NDArray  # (m_t,) int32 window stop (raw rows if raw_read, else p_t)
     offset: NDArray  # (p_t,) the rows' common part: a design row is raw[k] + offset
     identity: bool = False  # a categorical: raw is the identity over a zero row
+    cells: bool = False  # NEON: raw + offset is that, over the rows of blanks that read many cells
 
 
 @dataclass
@@ -146,6 +150,9 @@ class _LevelRun:
     tables: list[NDArray] = field(default_factory=list)
     columns: list[NDArray] = field(default_factory=list)
     next: int = 0  # first stacked-table row of the next level
+    # NEON: The rows that levels share, and each level's table for them.
+    shared: SharedRows | None = None
+    tails: list[NDArray] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -327,6 +334,18 @@ def _sweep_bounds(dm) -> tuple[int, int]:
     return _sweeps(lookups + runs, dense), _sweeps(lookups + levels, dense)
 
 
+def _leads_with_cells(raw: NDArray, transform: NDArray) -> bool:
+    """NEON: Whether a support is the cells of two factors, a zero row, then several blanks' rows.
+
+    NEON: A factor alone has one blank row at most, and too few columns to gain.
+    """
+    rows, width = raw.shape
+    each = np.eye(width + 1, width)
+    return rows > width + 2 and all(
+        map(np.array_equal, (raw[: width + 1], transform), (each, each[:-1]))
+    )
+
+
 def _build_plan(dm) -> LookupPlan | None:
     from superglm._group_matrix._group_matrix_centered import _reads_as_float64
     from superglm._parallel import resolve_max_memory
@@ -373,6 +392,7 @@ def _build_plan(dm) -> LookupPlan | None:
         raw_read: bool,
         offset: NDArray | None = None,
         identity: bool = False,
+        cells: bool = False,
     ) -> None:
         if raw_read:
             lo, hi = _windows(raw)
@@ -381,23 +401,28 @@ def _build_plan(dm) -> LookupPlan | None:
             hi = np.full(raw.shape[0], raw.shape[1], dtype=np.int32)
         if offset is None:
             offset = np.zeros(raw.shape[1], dtype=np.float64)
-        terms.append(_Term(columns, np.ascontiguousarray(raw), raw_read, lo, hi, offset, identity))
+        raw = np.ascontiguousarray(raw)
+        terms.append(_Term(columns, raw, raw_read, lo, hi, offset, identity, cells))
 
     def close_run() -> None:
         nonlocal run
         if run is None:
             return
-        tables = run.tables
+        tables, codes = run.tables, run.codes
+        if run.shared is not None:
+            # NEON: Below the levels, one row of all of them for each code of the shared rows.
+            codes[run.shared.rows] = run.next + run.shared.codes
+        m = max(map(len, run.tails))
         stacked = np.zeros(
-            (sum(t.shape[0] for t in tables) + 1, sum(t.shape[1] for t in tables)),
+            (sum(t.shape[0] for t in tables) + m + 1, sum(t.shape[1] for t in tables)),
             dtype=np.float64,
         )
         r = c = 0
-        for table in tables:
+        for table, tail in zip(tables, run.tails, strict=True):
             stacked[r : r + table.shape[0], c : c + table.shape[1]] = table
+            stacked[run.next : run.next + len(tail), c : c + table.shape[1]] = tail
             r += table.shape[0]
             c += table.shape[1]
-        codes = run.codes
         codes[codes < 0] = stacked.shape[0] - 1
         add_term(np.concatenate(run.columns), stacked, True)
         term_codes.append(codes)
@@ -413,7 +438,7 @@ def _build_plan(dm) -> LookupPlan | None:
             dense.append((int(columns[0]), width, gm.M))
             continue
         values, transform, codes, level = part
-        offset = None
+        offset, cells = None, False
         if values is None:  # categorical: the identity, its base level the zero row
             raw = np.vstack((np.eye(width, dtype=np.float64), np.zeros((1, width))))
         else:
@@ -423,8 +448,9 @@ def _build_plan(dm) -> LookupPlan | None:
                 # ``B`` that ``R`` cancels never enters a product; ``B[a] R`` is the shared row.
                 transform = np.asarray(transform, dtype=np.float64)
                 anchor = raw[int(np.argmax(np.bincount(codes, minlength=raw.shape[0])))]
-                offset = anchor @ transform
-                raw = (raw - anchor) @ transform
+                cells = _leads_with_cells(raw, transform)
+                offset = anchor if cells else anchor @ transform
+                raw = raw - anchor if cells else (raw - anchor) @ transform
             elif transform is not None:
                 raw = raw @ np.asarray(transform, dtype=np.float64)
             if not (np.all(np.isfinite(raw)) and (offset is None or np.all(np.isfinite(offset)))):
@@ -438,17 +464,22 @@ def _build_plan(dm) -> LookupPlan | None:
                 return None
         if level is not None:
             level_rows = np.asarray(level[0], dtype=np.intp)
-            if run is not None and np.any(run.codes[level_rows] >= 0):
+            tail = level_tail(gm)
+            taken = 0 if run is None else np.count_nonzero(run.codes[level_rows] >= 0)
+            alike = tail and run is not None and run.shared and run.shared.codes is tail.codes
+            if taken > (len(tail.rows) if alike else 0):
                 close_run()  # rows shared with the open run: a new term
             open_run = run if run is not None else _LevelRun(np.full(n, -1, np.int32))
             run = open_run
             open_run.codes[level_rows] = open_run.next + np.asarray(level[1], dtype=np.int32)
             open_run.next += raw.shape[0]
             open_run.tables.append(raw)
+            open_run.shared = tail or open_run.shared
+            open_run.tails.append(raw[tail.at] if tail else raw[:0])
             open_run.columns.append(columns)
             continue
         close_run()
-        add_term(columns, raw, values is None, offset, values is None)
+        add_term(columns, raw, values is None, offset, values is None, cells)
         term_codes.append(np.asarray(codes, dtype=np.int32))
     close_run()
 
@@ -901,7 +932,14 @@ def table_centred_system(plan: LookupPlan, dm, W: NDArray, z_centered: NDArray, 
     def own_block(t: int) -> None:
         term, (wm, zm) = terms[t], margins[t]
         A, d = centred[t], shifts[t]
-        own = _identity_gram(wm, d) if term.identity else (A * wm[:, None]).T @ A
+        rows = A.shape[1] + 1
+        if term.identity:
+            own = _identity_gram(wm, d)
+        elif term.cells and not _dominated(wm[:rows]):
+            own = _identity_gram(wm[:rows], d + term.offset)
+            own += (A[rows:] * wm[rows:, None]).T @ A[rows:]
+        else:
+            own = (A * wm[:, None]).T @ A
         gram[np.ix_(term.columns, term.columns)] = own
         rhs[term.columns] = _left(term, A, d, zm[:, None])[:, 0]
 

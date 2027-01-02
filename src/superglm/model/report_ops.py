@@ -1118,8 +1118,8 @@ def add_blank_notes(model, rows: list[_CoefRow], model_info: dict, alpha: float)
             continue
         beta, level = [model.result.beta[g.sl] for g in feature_groups(model, name)], None
         slopes = name, model._interaction_specs, model._groups, model.result.beta
-        # Shift factor levels to their numeric slopes' averages (averaged blanks carry no slope).
-        if spec._blank.fitted and (added := slopes_at_averages(*slopes)):
+        # NEON: Shift factor levels to their numeric slopes' averages, as a blank's are.
+        if added := slopes_at_averages(*slopes):
             beta = [beta[0] + np.array([added.get(level, 0.0) for level in spec._non_base])]
         reach[name] = norm.isf(alpha / 2.0)
         if spec._blank.fitted:

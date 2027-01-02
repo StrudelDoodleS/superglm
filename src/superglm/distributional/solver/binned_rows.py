@@ -159,11 +159,11 @@ def _terms(state: PredictorState) -> tuple[_Term, ...]:
         elif type(first) in _SUPPORTS:
             table, codes = first.B_unique @ first.R_inv, first.bin_idx
         else:
-            codes, rows, _ = curves[positions[0]]
+            codes, rows, *_ = curves[positions[0]]
             table, at = np.zeros((rows, width)), 0
             for position, curve in zip(positions, members, strict=True):
                 own = slice(at, at + curve.shape[1])
-                table[curves[position][2], own] = curve.B_unique @ curve.R_inv
+                table[curves[position][2], own] = curves[position][3] @ curve.R_inv
                 at = own.stop
         terms.append(_Term(columns, members, table, codes))
     return tuple(terms)

@@ -13,10 +13,11 @@ import pytest
 import superglm as sg
 from superglm.distributional import GammaLS
 
+from .test_c_header import CC, _arguments, _call
 from .test_missing_level import NUMBER, OPTION, SHORT, book, in_turn, model, warned
 from .test_missing_level_factors import bands
+from .test_missing_level_interactions import averaged_pair, pair, slope
 from .test_missing_level_interactions import book as crossed_book
-from .test_missing_level_interactions import pair, slope
 from .test_missing_level_lss import counts, severity
 from .test_missing_level_reports import FACTOR, LEVEL, MISSING
 
@@ -168,6 +169,27 @@ def test_an_interactions_block_has_the_blank_rows_and_columns(kind, missing):
     gap = X[parents].isna().any(axis=1)
     np.testing.assert_allclose(product(payload, X[gap], names), fitted.predict(X)[gap], rtol=1e-8)
     assert all(block.per is None or LEVEL not in block.table for block in payload.interactions)
+
+
+@pytest.mark.parametrize("kind", ["slope", "factor", "curve"])
+def test_tables_and_c_give_a_factors_blank_the_average_of_its_levels(kind, tmp_path):
+    """The ``(missing)`` entries of a factor and its pair, and ``to_c()``, give ``predict()``'s price.
+
+    If this fails, a rating engine prices a blank at the reference level's slope, cell or curve.
+    """
+    fitted, X, share = averaged_pair(kind, "A")
+    blank = X[X.region.isna()]
+    price = fitted.predict(blank)
+    levels = [np.log(fitted.predict(blank.assign(region=level))) for level in share.index]
+    np.testing.assert_allclose(np.log(price), share.to_numpy() @ levels, atol=1e-9)
+    options = {**FORMS["exact"][0], "impact_bins": ()}
+    payload = warned(lambda: fitted.rating_table_payload(X, np.ones(len(X)), **options))[0]
+    (pair_name,) = fitted._interaction_order
+    parents = {pair_name: fitted._interaction_specs[pair_name].parent_names}
+    np.testing.assert_allclose(product(payload, blank, parents), price, rtol=1e-8)
+    if kind == "curve" and CC is not None:
+        text = fitted.to_c()
+        np.testing.assert_allclose(_call(text, _arguments(text, blank), tmp_path), price, rtol=1e-9)
 
 
 @MISSING

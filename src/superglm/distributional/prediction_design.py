@@ -699,6 +699,8 @@ def _coded_terms(
         name
         for name in compiled.interaction_order
         if isinstance(compiled.interaction_specs[name], CategoricalInteraction)
+        # NEON: A blank that reads its levels' average reads many cells.
+        and not compiled.interaction_specs[name]._blank_shares
     ]
     return [name for name in coded if len(_term_indices(compiled.groups, name)) >= CODED_LEVELS]
 

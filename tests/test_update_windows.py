@@ -108,10 +108,6 @@ WINDOWS = {
     "factors": lambda: [*by_factor(cat("g", base="p")), "z"],
     "nested factors": lambda: [*by_factor(cat("nested", base="p")), "z"],
     "nested from the start": lambda: [*by_factor(cat("inside", base="p")), "z"],
-    "nested with blanks": lambda: [
-        *pair(cat("nested", base="p"), cat("fl", missing="average", **F)),
-        "z",
-    ],
     "flag by one level": lambda: by_factor(number("flag"), "f2"),
     "line by one level": lambda: by_factor(poly("flag", 1), "f2"),
     "slopes at one value": lambda: slopes(curve("a"), number("z1"), cat("f1", **F)),
@@ -125,7 +121,6 @@ WINDOWS = {
         ordered("top", column="oc", missing="average", basis=sg.Polynomial(1)),
         "z",
     ],
-    "curve by blank factor": lambda: pair(curve("b"), cat("fc", missing="average", **F)),
     "still number": lambda: [curve("a"), number("zs"), cat("f", **F)],
     "still number with blanks": lambda: [curve("a"), number("zsc", missing="level")],
     "still number by factor": lambda: [*by_factor(number("zs")), curve("a")],
@@ -134,7 +129,6 @@ WINDOWS = {
     "slopes on a late flag": lambda: slopes(curve("a"), number("late"), cat("f", **F)),
     "whole-number levels": lambda: [curve("a"), cat("code")],
     "true or false": lambda: [curve("a"), cat("yes")],
-    "late blanks by factor": lambda: pair(cat("fl", missing="average", **F), cat("g", base="p")),
     "ordered line at its ends": lambda: [
         ordered("top", column="ends", basis=sg.Polynomial(1)),
         "z",

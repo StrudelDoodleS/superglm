@@ -330,8 +330,9 @@ Rules a loader must implement (and one it must not assume):
    `ppform`, `a` is the log factor with `b = c = d = 0`). It has no numeric
    bounds: match `(missing)` first and read `Relativity` directly. Interaction
    blocks whose curve, polynomial, ordered or categorical parent opted in carry
-   a `(missing)` row or column too (`1.0`, except the crossed cells of a
-   factor's fitted `(missing)` level).
+   a `(missing)` row or column too. NEON: It is `1.0` for a curve, polynomial or
+   ordered parent. NEON: For a factor it holds the crossed cells of the fitted
+   `(missing)` level, or what a blank that reads the levels' average is given there.
    Pairs with a linear `Numeric` slope carry no `(missing)` row or column for
    that slope; instead the block note states the training average to substitute
    for a blank numeric value when evaluating the slope. See

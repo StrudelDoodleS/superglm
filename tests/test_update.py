@@ -421,6 +421,9 @@ def refusals():
     blanks = number("zb", missing="average")
     by_number = [blanks, factor, interaction(blanks, factor)]
     yield "number with blanks", {}, by_number, {}, None, {}, "a parent takes blanks"
+    for partner in curve("a"), poly("a", 2), cat("g", **G):
+        averaged = pair(partner, cat("fb", missing="average", **F))
+        yield "averaged factor", {}, averaged, {}, None, {}, "blank rows read its levels' average"
     other = cat("g", **G)
     pairs = [factor, other, interaction(factor, other)]
     never = {"rows": lambda x: x.assign(g=np.where(x.f == "w", "p", x.g))}

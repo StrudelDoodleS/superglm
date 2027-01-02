@@ -126,6 +126,12 @@ def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
     if isinstance(spec, NumericInteraction | NumericCategorical):
         blanks = [takes_blanks(every.get(parent)) for parent in spec.parent_names]
         return "an interaction of a number where a parent takes blanks" if any(blanks) else ""
+    factors = (every.get(parent) for parent in getattr(spec, "parent_names", ()))
+    asked = any(
+        isinstance(f, Categorical) and getattr(f, "missing", "") == "average" for f in factors
+    )
+    if asked or getattr(spec, "_blank_shares", None):
+        return "NEON: an interaction of a factor whose blank rows read its levels' average"
     return ""
 
 
