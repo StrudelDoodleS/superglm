@@ -903,9 +903,7 @@ def _at_average_numbers(
             # Remove what term_inference added (clamped to a held level's range) and shift
             # to ``centre``, where the interaction power rule starts.
             moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
-            slopes = dict(zip(ispec._non_base, moved, strict=True))
-            if (shares := ispec._blank_shares.get(name)) is not None:
-                slopes[LEVEL] = shares @ moved
+            slopes = ispec.by_level(moved)
             added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is {shown.no_effect:g}")
     return added, f"{'Amounts' if shown.adds else 'Factors'} at {'; '.join(at)}." if at else None
@@ -1103,17 +1101,17 @@ def pair_block(model: Any, name: str, raw: dict, sign: float = 1.0) -> Interacti
     """
     # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
     shown, ispec = shown_on(model), model._interaction_specs[name]
-    parent1 = ispec.parent_names[0]
+    parent1, parent2 = ispec.parent_names
     cells = interaction_cells(raw, "log_relativities" if shown.adds else "relativities")
-    logs = interaction_cells(raw, "log_relativities")
-    for (one, two), log in ispec.blank_logs([logs[pair] for pair in ispec._pairs]).items():
-        cells[one, two] = float(shown.to_display(log))
-    levels1, levels2 = (
-        [*levels, *([LEVEL] if parent in ispec._blank_shares else [])]
-        for levels, parent in zip((raw["levels1"], raw["levels2"]), ispec.parent_names, strict=True)
-    )
-    none = shown.no_effect
+    levels1, levels2, none = raw["levels1"], raw["levels2"], shown.no_effect
     values = [[cells.get((one, two), none) ** sign for two in levels2] for one in levels1]
+    if ispec._blank_shares:  # NEON: Every pair of levels, in the order of ``_pair_places``.
+        logs = interaction_cells(raw, "log_relativities")
+        read = shown.to_display(ispec._pair_rows @ [logs[pair] for pair in ispec._pairs])
+        read = read.reshape(-1, len(levels2) + 1) ** sign
+        levels1 = [*levels1, *[LEVEL] * (parent1 in ispec._blank_shares)]
+        levels2 = [*levels2, *[LEVEL] * (parent2 in ispec._blank_shares)]
+        values = read[: len(levels1), : len(levels2)]
     table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
     table.insert(0, _row_key_header(parent1, levels2), pd.Series(levels1, dtype=object))
     return InteractionTableBlock(name=name, table=table, kind="cells")

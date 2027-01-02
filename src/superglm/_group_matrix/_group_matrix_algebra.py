@@ -908,16 +908,9 @@ class _BlockWeightCache:
 
     def shared_rows_gram(self, left: SharedRows, right: SharedRows, W: NDArray) -> NDArray:
         """NEON: ``basis' W basis`` over the rows two levels share, formed once for all such pairs."""
-
-        def form() -> NDArray:
-            weights = W[left.rows]
-            if left.codes is not right.codes:
-                each = left.basis, left.codes, right.basis, right.codes
-                return _support_support_raw_cross(*each, weights)
-            return left.basis.T @ (np.bincount(left.codes, weights)[:, None] * right.basis)
-
-        read = left.codes, left.basis, right.codes, right.basis, W  # Codes are of one set of rows.
-        return self._once(self._shared_rows, tuple(map(id, read)), form)[0]
+        both = left.basis, left.codes, right.basis, right.codes  # Codes are of one set of rows.
+        store, key = self._shared_rows, tuple(map(id, (*both, W)))
+        return self._once(store, key, lambda: _support_support_raw_cross(*both, W[left.rows]))[0]
 
     def channel_accumulator(self, n_cells: int, width: int) -> NDArray:
         """One ``(n_cells, width)`` scratch per Gram build, grown to the largest request.

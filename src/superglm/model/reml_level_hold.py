@@ -467,7 +467,9 @@ class REMLLevelHold:
         for name, spec in model._interaction_specs.items():
             if isinstance(spec, SplineCategorical):
                 curve, factor = spec.parent_names
-                codes, levels = level_codes(blocks[factor]), model._specs[factor]._non_base
+                levels = model._specs[factor]._non_base
+                # NEON: A blank that reads them all is no evidence for any one: coded as the base.
+                codes = np.minimum(level_codes(blocks[factor]), len(levels))
                 for place in np.setdiff1d(codes[given], codes[used]):
                     own = (name, levels[place]) if place < len(levels) else (curve, None)
                     gone.setdefault(own, []).append(np.flatnonzero(given & (codes == place)))

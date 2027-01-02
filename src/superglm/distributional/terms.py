@@ -1143,7 +1143,7 @@ def _blank_contrast(
     NEON: For a factor with per-level numeric slopes, evaluates the blank row at the numeric
     partners' training averages alongside the other levels.
     """
-    from superglm.features.interaction import numbers_at_a_blank
+    from superglm.features.interaction import average_numbers
     from superglm.model.separated_levels import separated_labels
 
     names = _all_blocks(fitted, parameter, term)
@@ -1159,8 +1159,9 @@ def _blank_contrast(
         row = row - _own_columns(fitted, state, column, base, *blocks)[0]
         runs_off = spec._base_level in held
     specs = _compiled_predictor(fitted, parameter).compiled.interaction_specs
-    for pair, read in numbers_at_a_blank(column, specs).items():
+    for pair in average_numbers(column, specs):
         # Prepend so the blank level's own column stays last for downstream ``own`` checks.
+        read = specs[pair].transform([specs[pair]._number.centre], np.array([LEVEL]))[0]
         at, block = np.flatnonzero(read), _interaction_blocks(fitted, parameter)[pair]
         columns, row = np.append(block.start + at, columns), np.append(read[at], row)
     rows = np.array([row, np.eye(1, len(row), len(row) - 1)[0]])

@@ -418,7 +418,9 @@ def _build_plan(dm) -> LookupPlan | None:
             stacked[r : r + table.shape[0], c : c + table.shape[1]] = table
             if tail:
                 start = starts[id(tail.codes)]
-                stacked[start : start + len(tail.basis), c : c + table.shape[1]] = table[tail.at]
+                stacked[start : start + len(tail.basis), c : c + table.shape[1]] = table[
+                    tail.start :
+                ]
             r += table.shape[0]
             c += table.shape[1]
         codes[codes < 0] = stacked.shape[0] - 1
@@ -464,8 +466,7 @@ def _build_plan(dm) -> LookupPlan | None:
             level_rows = np.asarray(level[0], dtype=np.intp)
             tail = level_tail(gm)
             taken = 0 if run is None else np.count_nonzero(run.codes[level_rows] >= 0)
-            held = [each.codes for each in run.tails if each] if run is not None and tail else []
-            alike = any(codes is tail.codes for codes in held)
+            alike = run and tail and any(tail.codes is each.codes for each in run.tails if each)
             if taken > (len(tail.rows) if alike else 0):
                 close_run()  # rows shared with the open run: a new term
             open_run = run if run is not None else _LevelRun(np.full(n, -1, np.int32))

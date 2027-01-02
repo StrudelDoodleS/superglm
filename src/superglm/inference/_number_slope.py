@@ -23,7 +23,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     _categorical_build_labels,
 )
-from superglm.features.missing import numbers_of, off_every_level, valued, without_level
+from superglm.features.missing import LEVEL, numbers_of, valued, without_level
 from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.inference._term_covariance import Determinacy, withhold_undetermined
 from superglm.inference._term_types import _safe_exp
@@ -64,10 +64,11 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
             elif isinstance(ispec, NumericCategorical):
                 levels = [ispec._base_level, *ispec._non_base]
                 labels = _categorical_build_labels(column, specs[other], context=other)
-                column = _codes_against(labels, ispec._non_base) + 1  # 0 denotes the base level.
-                blank = off_every_level(specs[other], labels)
-                is_open = _open_levels(ispec, levels, column, z, np.where(blank, 0.0, its))
-                column = np.where(blank, len(levels), column)  # NEON: A shared blank sits last.
+                # 0 denotes the base level, NEON: and the last place a blank that reads them all.
+                places = [*ispec._non_base, *[LEVEL] * len(ispec._blank_shares)]
+                column = _codes_against(labels, places) + 1
+                own_level = np.where(column < len(levels), its, 0.0)
+                is_open = _open_levels(ispec, levels, column, z, own_level)
                 if is_open.any():
                     shared = np.any(ispec._blank_shares.get(other, 0.0) * is_open[1:])
                     kept = np.where(np.append(is_open, shared)[column], 0.0, kept)

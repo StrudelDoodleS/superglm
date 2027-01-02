@@ -101,7 +101,7 @@ def learned(
     ``terms`` holds the already-learned main effects needed when rebuilding an interaction.
     """
     found, its = copy.deepcopy(spec), facts[name]
-    for factor in factor_shares(found, terms) if hasattr(found, "parent_names") else ():
+    for factor in factor_shares(found, terms):
         raise ValueError(
             f"NEON: The rows kept have too few blanks in {factor!r} for a level of their own, so a "
             "blank would read the average of its levels, which update() does not yet support in an "

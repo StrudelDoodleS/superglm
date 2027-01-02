@@ -1983,14 +1983,12 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
         n_levels = blocks[factor].shape[1]
         own = [places(first[factor] + j, terms, numbers, j)[None] for j in range(n_levels)]
         own.append(np.concatenate([places(0, numbers, numbers)[None], *own]))
-        every = np.ones(n_levels + 1, dtype=bool)
-        codes = level_codes(blocks[factor])
-        blank = getattr(blocks[factor], "bin_idx", codes) > n_levels
-        by_level = _flagged_rows(np.where(blank, -1, codes), every, weights)
+        every = np.ones(n_levels + 2, dtype=bool)
+        *by_level, blank = _flagged_rows(level_codes(blocks[factor]), every, weights)
         shares = interaction_specs[terms[0]]._blank_shares.get(factor, np.zeros(n_levels))
         shares = np.append(shares, _cut(1.0 - shares.sum()))  # A base left out of them has none.
         for place, (at, rows, share) in enumerate(zip(own, by_level, shares, strict=True)):
-            read = np.flatnonzero(blank & (weights > 0.0)) if share > 0.0 else rows[:0]
+            read = blank if share > 0.0 else blank[:0]
             part = np.repeat([1.0, share], [len(rows), len(read)])
             families.append((terms, numbers, place, at, np.append(rows, read), part))
     return families

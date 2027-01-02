@@ -28,12 +28,12 @@ def _level_types():
 class SharedRows(NamedTuple):
     """NEON: The rows a level shares with others, as its group reads them: ``scale * basis[codes]``.
 
-    NEON: They alone read the group's support at ``at``, its last rows. Groups that read them by the
+    NEON: They alone read the group's support from ``start`` to its end. Groups that read them by the
     same codes hold one ``codes`` array, and those whose rows there are proportional one ``basis``.
     """
 
     rows: np.ndarray
-    at: slice
+    start: int
     codes: np.ndarray
     basis: np.ndarray
     scale: float
@@ -118,7 +118,7 @@ def certify_level_partitions(groups, n: int, *, shared_only: bool = False) -> No
 
 def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
     """NEON: Return each group's ``SharedRows`` by id, ``None`` unless the shared rows are one set."""
-    shared, tails, known, bases = np.flatnonzero(twice), {}, [], []
+    shared, tails = np.flatnonzero(twice), {}
     places = ((group, twice[rows]) for same_level, rows in members for group in same_level)
     for group, at in places if len(shared) else ():
         if not at.any():
@@ -129,26 +129,18 @@ def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
         first = int(codes.min())
         if codes.max() + 1 != group.n_bins or np.any(own >= first):
             return None
-        codes = codes - first
-        codes = next((each for each in known if np.array_equal(each, codes)), codes)
-        basis, scale = _proportional(group.B_unique[first:], bases)
-        last = slice(first, int(group.n_bins))
-        tails[id(group)] = SharedRows(shared, last, codes, basis, scale)
-        known.append(codes)
-        bases.append(basis)
+        codes, basis = codes - first, group.B_unique[first:]
+        codes = next((t.codes for t in tails.values() if np.array_equal(t.codes, codes)), codes)
+        # NEON: Two shares of one basis, each over its largest entry, are six roundings apart.
+        scale = float(basis.flat[np.argmax(np.abs(basis))]) or 1.0
+        basis = basis / scale
+        basis = next((t.basis for t in tails.values() if _alike(t.basis, basis)), basis)
+        tails[id(group)] = SharedRows(shared, first, codes, basis, scale)
     return tails
 
 
-def _proportional(rows: np.ndarray, bases: list) -> tuple[np.ndarray, float]:
-    """NEON: Return one of ``bases`` and its multiple that is ``rows``, or ``rows`` and 1."""
-    at = np.unravel_index(np.argmax(np.abs(rows)), rows.shape)
-    for basis in bases:
-        if basis.shape == rows.shape and basis[at] != 0.0:
-            scale = rows[at] / basis[at]
-            # NEON: Two shares of one basis are six roundings from a multiple, of eps / 2 at most.
-            if np.allclose(rows, scale * basis, rtol=4.0 * np.finfo(np.float64).eps, atol=0.0):
-                return basis, float(scale)
-    return rows, 1.0
+def _alike(one: np.ndarray, two: np.ndarray) -> bool:
+    return one.shape == two.shape and np.allclose(one, two, rtol=2.0**-50, atol=0.0)
 
 
 def carry_level_support(source, target) -> None:

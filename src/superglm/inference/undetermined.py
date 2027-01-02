@@ -202,6 +202,7 @@ class Found:
 class _Factor:
     """Integer-coded categorical levels across sides (0 for base, fitted levels, then unseen).
 
+    NEON: A last entry of ``labels`` and of each mask is a blank's own effect, which no mask opens.
     ``open`` maps each cause to a boolean mask over ``labels``; ``routed`` marks rows on
     each side whose unseen label was mapped onto a configured group. ``crossed`` holds
     the codes used inside interactions, where averaged blank rows act like the base.
@@ -241,14 +242,14 @@ def _factor(spec: Categorical, name: Any, sides: Sequence[Side], n: int) -> _Fac
         codes.append(np.broadcast_to(code, n))
     known = {"no_rows": spec._pinned_levels, "no_claims": spec._separated_levels_at_fit}
     opened = {
-        cause: np.array([*(level in held for level in levels), *([False] * len(new))])
+        cause: np.array([*(level in held for level in levels), *([False] * (len(new) + 1))])
         for cause, held in known.items()
     }
-    opened["base"] = np.arange(len(levels) + len(new)) >= len(levels)
+    opened["base"] = np.repeat([False, True, False], [len(levels), len(new), 1])
     crossed = codes
     if reads_average(spec):
         crossed = [np.where(code == levels.index(LEVEL), 0, code) for code in codes]
-    return _Factor(name, [*levels, *new], codes, opened, routed, crossed)
+    return _Factor(name, [*levels, *new, LEVEL], codes, opened, routed, crossed)
 
 
 def _alike(sides: Sequence[Side], name: Any, n: int) -> list[NDArray[np.intp]]:
@@ -550,7 +551,7 @@ def _level_causes(factor: _Factor, axis: int) -> list[_Cause]:
         (
             cause,
             factor.name,
-            lambda *cell, mask=np.append(mask, False): mask[cell[axis]] & (cell[1] >= 0),
+            lambda *cell, mask=mask: mask[cell[axis]] & (cell[1] >= 0),
             lambda *cell: factor.labels[cell[axis]],
         )
         for cause, mask in factor.open.items()
@@ -569,7 +570,7 @@ def _cell_causes(
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
     first, second = (
-        np.array([*(places.get(label, -1) for label in factor.labels), -1], dtype=np.intp)
+        np.array([places.get(label, -1) for label in factor.labels], dtype=np.intp)
         for places, factor in zip(map(_place, _own_levels(spec)), (one, two), strict=True)
     )
     width = len(spec._non_base2) + 1
@@ -588,8 +589,9 @@ def _cell_causes(
     if spec._open_blanks_at_fit is not None:
         # Averaged blanks are absent from _own_levels and map to -1, the mask's last entry.
         causes.append(("pair", lambda i, j: spec._open_blanks_at_fit[first[i], second[j]]))
-    labels1, labels2 = [*one.labels, LEVEL], [*two.labels, LEVEL]
-    return [(cause, name, mask, lambda i, j: (labels1[i], labels2[j])) for cause, mask in causes]
+    return [
+        (cause, name, mask, lambda i, j: (one.labels[i], two.labels[j])) for cause, mask in causes
+    ]
 
 
 def _open_loadings(found: Found, figures: Mapping[Any, list], causes: Sequence[_Cause]) -> None:

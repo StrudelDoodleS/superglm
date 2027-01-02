@@ -575,23 +575,16 @@ def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
 
 
 def level_codes(matrix: Any) -> NDArray:
-    """Return each row's level index in a factor block, with ``n_cols`` where it is on no column's level.
+    """Return each row's level index in a factor block, with ``n_cols`` on the base level.
 
-    NEON: Base-level rows and averaged blank rows both map to ``n_cols``: a blank that reads each
-    level's slope by its share is no evidence for any one of them.
+    NEON: A blank that reads the factor's average has ``n_cols + 1``.
     """
-    codes = getattr(matrix, "codes", None)
-    return np.minimum(matrix.bin_idx, matrix.shape[1]) if codes is None else codes
-
-
-def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
-    """Return a boolean mask of ``labels`` rows that read the average on an averaged factor."""
-    return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
+    return matrix.bin_idx if hasattr(matrix, "bin_idx") else matrix.codes
 
 
 def factor_shares(pair: Any, parents: Mapping) -> dict[Hashable, NDArray[np.float64]]:
     """NEON: Return the level shares a blank takes in ``pair``, by averaged factor among ``parents``."""
-    factors = {name: parents[name] for name in pair.parent_names}
+    factors = {name: parents[name] for name in getattr(pair, "parent_names", ()) if name in parents}
     return {
         name: spec._blank.row
         for name, spec in factors.items()
@@ -606,12 +599,10 @@ def level_parts(pair: Any, labels: NDArray) -> Iterator[tuple[Any, NDArray]]:
     level's share (``pair._blank_shares``; none on a model saved before pairs kept the shares).
     """
     shares = pair._blank_shares.get(pair.cat_name)
-    if shares is None:
-        yield from ((level, labels == level) for level in pair._non_base)
-        return
-    blank = labels == LEVEL
-    for level, share in zip(pair._non_base, shares, strict=True):
-        yield level, np.where(blank, share, labels == level)
+    blank = shares is not None and labels == LEVEL
+    for j, level in enumerate(pair._non_base):
+        own = labels == level
+        yield level, own if shares is None else np.where(blank, shares[j], own)
 
 
 def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:
