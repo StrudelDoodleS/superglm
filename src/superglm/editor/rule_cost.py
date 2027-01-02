@@ -86,6 +86,8 @@ def rule_cost_job(session, name: str, index: int) -> Callable[[], dict[str, Any]
     source = model.lss if is_lss(model) else model
     median = isinstance(source.family, MedianPredictionFamily)
     validation = session._evaluation_data.get("validation")
+    if validation is not None and not validation.n_obs:
+        validation = None
     splits = {"training": train, "validation": validation}
 
     def run() -> dict[str, Any]:

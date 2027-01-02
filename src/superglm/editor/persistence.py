@@ -15,7 +15,7 @@ import numpy as np
 from superglm._frame import as_eager_frame
 from superglm.distributional.api import SuperLSS
 from superglm.editor.errors import EditorValueError
-from superglm.editor.evaluation import EvaluationDataset, default_metrics_dataset
+from superglm.editor.evaluation import NO_ROWS, EvaluationDataset, default_metrics_dataset
 from superglm.editor.io import (
     jsonable,
     record_from_payload,
@@ -336,7 +336,7 @@ def export_python(session, path: str | Path | None = None) -> str:
 
 
 REPORT_NEEDS_ROWS = (
-    "There are no rows to check. Open the editor with rows in validation_data=(X, y), or "
+    f"{NO_ROWS} Open the editor with rows in validation_data=(X, y), or "
     "train_data=(X, y) without an empty validation table."
 )
 

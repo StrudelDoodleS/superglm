@@ -23,7 +23,7 @@ from superglm.distributional.offsets import offset_columns, prediction_offsets
 from superglm.distributional.prediction_design import _required_columns
 from superglm.distributional.response import unvalidated_response
 from superglm.distributional.weights import LikelihoodWeightError, resolve_likelihood_weights
-from superglm.editor.evaluation import _SPLIT_LABELS
+from superglm.editor.evaluation import _SPLIT_LABELS, NO_ROWS
 from superglm.editor.lss.validation import _label_readers, labels_reason
 from superglm.editor.splice.summary import piece_words
 from superglm.editor.splice.view import SpliceModelView
@@ -148,6 +148,8 @@ def splice_rows_reason(model: Any, dataset: Any, fitted: Any = None) -> str | No
     fitted = SplicedFit.of(splice) if fitted is None else fitted
     split = dataset.label
     frame = as_eager_frame(dataset.X)
+    if not len(frame):
+        return NO_ROWS
     for what, values in (("amounts", dataset.y), ("counts", dataset.sample_weight)):
         try:
             _aligned(frame, values, what)
