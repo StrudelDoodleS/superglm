@@ -105,7 +105,6 @@ from dataclasses import asdict, dataclass, field, fields, replace
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.linalg import eigh
 from scipy.optimize import OptimizeResult, minimize
 
 from superglm._lambda_box import LambdaBox, glm_lambda_box
@@ -692,10 +691,10 @@ def edf_share_start(
     identified, so a column aliased with another term's leaves a term's start where it is
     without the alias.
 
-    Where ``D`` is not positive definite the single ratio ``tr(S) / tr(D)`` stands for the
-    eigenvalues.  A component whose penalty or data Gram has no positive trace has no range
-    this can read, and starts at ``fallback``; so does every component of a fit that carries
-    no data Gram.
+    A direction of ``D`` carrying no data, such as a gap in a skewed column, keeps no degrees of
+    freedom at any ``lambda`` and is omitted.  A component whose penalty or data Gram has no
+    positive trace has no range this can read, and starts at ``fallback``; so does every
+    component of a fit that carries no data Gram.
     """
     rho = np.tile(np.asarray(fallback, dtype=np.float64), (len(shares), 1))
     data = fit.data_gram
@@ -711,13 +710,19 @@ def edf_share_start(
 def _penalty_over_data(
     S: NDArray[np.float64], D: NDArray[np.float64]
 ) -> NDArray[np.float64] | None:
-    """The positive eigenvalues of ``S v = g D v``; None when there is no range to read."""
-    if not (np.trace(S) > 0.0 and np.trace(D) > 0.0):
+    """Return the positive eigenvalues of ``S v = g D v`` on directions with data, or ``None``."""
+    size, mass_size = np.trace(S), np.trace(D)
+    if not (size > 0.0 and mass_size > 0.0):
         return None
-    try:
-        ratios = eigh(S, D, eigvals_only=True, check_finite=False)
-    except np.linalg.LinAlgError:
-        return np.array([np.trace(S) / np.trace(D)])
+    mass, V = np.linalg.eigh(D)
+    # Rounding leaves a direction without data near 1e-15 of D, with either sign.
+    seen = mass > 1000 * EPS * mass[-1]
+    # A rank-one penalty (such as the null-space penalty of ``select=True``) would otherwise take
+    # its sole ratio from whichever retained direction has the least data.
+    if not seen.all() and np.sum(S * S) > 0.999 * size**2:
+        return np.array([size / mass_size])
+    V = V[:, seen] / np.sqrt(mass[seen])
+    ratios = np.linalg.eigvalsh(V.T @ S @ V)
     ratios = ratios[ratios > len(ratios) * EPS * max(float(ratios.max()), 0.0)]
     return ratios if len(ratios) else None
 

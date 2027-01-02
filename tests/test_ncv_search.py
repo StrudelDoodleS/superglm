@@ -519,13 +519,39 @@ def test_penalty_without_a_range_starts_at_its_fallback():
         flat = fit.data_gram.copy()
         flat[columns, columns][0, :] = 0.0
         flat[columns, columns][:, 0] = 0.0
-        got = edf_share_start(problem, replace(fit, data_gram=flat), box, fallback)[0]
-        block = flat[columns, columns]
-        assert got[0] == pytest.approx(np.log(np.trace(block) / np.trace(S)), rel=1e-12)
+        got = edf_share_start(problem, replace(fit, data_gram=flat), box, fallback)
+        own = slice(columns.start + 1, columns.stop)
+        others = replace(problem, blocks=((own, S[1:, 1:]),))
+        np.testing.assert_allclose(got, edf_share_start(others, fit, box, fallback), rtol=1e-9)
         for without in (np.zeros_like(flat), None):
             empty = replace(fit, data_gram=without)
             starts = edf_share_start(problem, empty, box, fallback)
             np.testing.assert_array_equal(starts, [fallback, fallback])
+
+
+@pytest.mark.parametrize("rank_one", [False, True], ids=["curve", "null-space"])
+def test_a_direction_without_data_starts_the_search_alike_however_it_rounds(rank_one):
+    """A direction without data must give the same start regardless of its roundoff sign.
+
+    Rounding leaves a zero-data direction near 1e-15 of the data Gram, above or below zero.
+    Reading a positive residual as data moved the start from 21 to 1e-6 and changed the chosen
+    smoothing across processors. For the rank-one penalty of ``select=True``, the first start
+    balances penalty and data traces regardless of the direction without data.
+    """
+    c, box, starts = curve(), LambdaBox(), []
+    fit, (columns, S) = solve_mode(c.problem, np.zeros(1)), c.problem.blocks[0]
+    line, away = np.random.default_rng(0).normal(size=(2, len(S)))
+    S = np.outer(line, line) if rank_one else S
+    problem, along = replace(c.problem, blocks=((columns, S),)), np.outer(away, away)
+    along, block = along / np.trace(along), fit.data_gram[columns, columns]
+    block = block - along @ block - block @ along + along @ block @ along
+    for rounding in (-3e-15, 0.0, 3e-15):
+        data = fit.data_gram.copy()
+        data[columns, columns] = (block + block.T) / 2 + rounding * np.trace(block) * along
+        starts.append(edf_share_start(problem, replace(fit, data_gram=data), box, np.zeros(1)))
+    np.testing.assert_allclose(starts, [starts[1]] * 3, rtol=1e-9)
+    if rank_one:
+        assert starts[1][0, 0] == pytest.approx(np.log(np.trace(block) / np.trace(S)), rel=1e-9)
 
 
 @pytest.mark.parametrize("start", [None, {"t": 1.0}], ids=["default", "given"])
