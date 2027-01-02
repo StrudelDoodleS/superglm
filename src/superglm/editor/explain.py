@@ -1,7 +1,7 @@
 """Explain-tab rows and steps for a SuperGLM or SuperLSS, built from ``model.explain()``.
 
 ``Inputs`` describes the model's feature columns and completes browser rows from
-``model.typical_row()``. ``explained`` calls ``explain()`` once per model (opened and in force)
+``model.reference_row()``. ``explained`` calls ``explain()`` once per model (opened and in force)
 with every offset at zero, from both the reference row and the first row; ``walks`` formats the
 steps. ``glm_payload`` builds the SuperGLM response and ``risk_row`` returns one training row.
 
@@ -40,7 +40,7 @@ from superglm.inference.explanation import (
     axis_marks,
     label,
     lss_explanation,
-    typical_row,
+    reference_row,
 )
 from superglm.inference.prediction_errors import _glm_predictor
 from superglm.offset_input import OFFSET
@@ -49,14 +49,14 @@ MAX_RISKS = 8
 # A refusal names this many of a column's levels.
 SHOWN_LEVELS = 5
 NO_TRAINING_ROWS = (
-    "Explain starts from the typical training row, and this session holds no training rows. "
+    "Explain builds its reference row from the training rows, and this session holds none. "
     "Open the editor with train_data=(X, y)."
 )
 
 
 @dataclass(eq=False)
 class Inputs:
-    """Training-data column metadata and typical row, cached per fit and training frame."""
+    """Training-data column metadata and reference row, cached per fit and training frame."""
 
     fit: Any
     X: Any
@@ -78,8 +78,8 @@ class Inputs:
         return held
 
     @cached_property
-    def typical(self) -> pd.DataFrame:
-        return typical_row(self.read.compiled_predictors, self.X)
+    def reference(self) -> pd.DataFrame:
+        return reference_row(self.read.compiled_predictors, self.X)
 
     @cached_property
     def columns(self) -> list[str]:
@@ -104,7 +104,7 @@ class Inputs:
 
     def _scan(self, column: str) -> tuple[dict[str, Any], dict[str, Any]]:
         values = as_eager_frame(self.X).column_array(column)
-        usual = as_eager_frame(self.typical).column_array(column)
+        usual = as_eager_frame(self.reference).column_array(column)
         head = {"column": column, "terms": self._terms(column)}
         if self.takes_numbers(column):
             numbers = self.numbers(column, values[~pd.isna(values)])
@@ -140,7 +140,7 @@ class Inputs:
                 features[column] = {**feature, "levels": [str(level) for level in shown]}
         completed = [_complete(features, native, row) for row in asked]
         every = [{c: feature["reference"] for c, feature in features.items()}, *completed]
-        frame = self.typical.loc[np.zeros(len(every), dtype=np.intp)].reset_index(drop=True)
+        frame = self.reference.loc[np.zeros(len(every), dtype=np.intp)].reset_index(drop=True)
         for column in self.columns:
             frame[column] = [native[column].get(row[column], row[column]) for row in every]
         return [*features.values()], completed, frame
@@ -176,7 +176,7 @@ def _complete(features: dict[str, dict], native: dict[str, dict], risk: Mapping)
 
 
 def explained(opened: Any, edited: Any, frame: pd.DataFrame) -> tuple[Explanation, Explanation]:
-    """Return ``(opened, edited)`` explanations from the typical row (0) and the first row (1)."""
+    """Return ``(opened, edited)`` explanations from the reference row (0) and the first row (1)."""
     n = len(frame) - 1
     rows = frame.iloc[[*range(1, n + 1), *range(2, n + 1)]].reset_index(drop=True)
     reference = frame.iloc[[0] * n + [1] * (n - 1)].reset_index(drop=True)

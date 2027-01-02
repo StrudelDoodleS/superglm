@@ -62,8 +62,9 @@ levels; call `model.sandwich_covariance(...)` again on the loaded model.
 
 {py:meth}`~superglm.SuperGLM.explain` lists and draws what moves each row's
 prediction from a reference row's, one input at a time, and
-{py:meth}`~superglm.SuperGLM.typical_row` returns a typical reference row from
-your data (see [Explain one prediction](../../how-to/explain-one-prediction.md)).
+{py:meth}`~superglm.SuperGLM.reference_row` builds a starting row from your
+data, taking each column's median or commonest fitted level (see
+[Explain one prediction](../../how-to/explain-one-prediction.md)).
 
 ```{eval-rst}
 .. autosummary::
@@ -75,7 +76,7 @@ your data (see [Explain one prediction](../../how-to/explain-one-prediction.md))
    ~superglm.SuperGLM.predict_link
    ~superglm.SuperGLM.term_contributions
    ~superglm.SuperGLM.explain
-   ~superglm.SuperGLM.typical_row
+   ~superglm.SuperGLM.reference_row
    ~superglm.SuperGLM.relativities
    ~superglm.SuperGLM.reconstruct_feature
 ```

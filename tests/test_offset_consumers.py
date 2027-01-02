@@ -503,7 +503,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
 
 #: Entry points that take rows and are not walked here, each with the reason.
 EXEMPT = {
-    "SuperGLM.typical_row": "reads the columns of X only and takes no offset",
+    "SuperGLM.reference_row": "reads the columns of X only and takes no offset",
     "SuperGLM.random_effects": "reads only the random effect's own column; means come from predict",
     "EditorSession.reprofile_distribution": (
         "refits a clone through fit: test_offset_input's clone-refit test walks it"

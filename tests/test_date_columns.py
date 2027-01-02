@@ -280,10 +280,10 @@ def one_risk(m, how, row, payload):
 
 
 def explained_risk(m, how, payload):
-    """One risk from the same reference whatever the storage: the typical date is a training
-    date, and the typical number is halfway between two."""
+    """One risk from the same reference whatever the storage: the reference date is a training
+    date, and the reference number is halfway between two."""
     opened = session(m, how)
-    Inputs.of(opened).typical = rows(how).iloc[[5]].reset_index(drop=True)
+    Inputs.of(opened).reference = rows(how).iloc[[5]].reset_index(drop=True)
     return payload(opened, [risk_row(opened, 3)["values"]], edited=opened.model)
 
 

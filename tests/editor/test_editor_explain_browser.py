@@ -104,7 +104,7 @@ def _explain(browser, kind="glm", viewport=None, **open_with):
         )
         page.get_by_role("tab", name="Explain", exact=True).click()
         page.locator("#riskPanel .risk-table tbody tr").first.wait_for()
-        yield page, session, model, model.typical_row(X)
+        yield page, session, model, model.reference_row(X)
 
 
 def _box(page, risk, column):
@@ -147,7 +147,7 @@ def _effects(model, row, start):
 
 
 def test_a_superglm_explains_a_row_the_user_picks_with_python_s_own_figures(chromium_browser):
-    with _explain(chromium_browser) as (page, _session, model, typical):
+    with _explain(chromium_browser) as (page, _session, model, reference):
         assert page.evaluate(_BARS) == []
         assert page.locator("#riskPanel .risk-startbar").is_hidden()
         _set(page, "a", "hour", 17)
@@ -155,8 +155,8 @@ def test_a_superglm_explains_a_row_the_user_picks_with_python_s_own_figures(chro
         _set(page, "b", "hour", 5)
         _set(page, "b", "kind_of_day", "day off")
         _set(page, "b", "wind", 7)
-        a = typical.assign(hour=17.0)
-        b = typical.assign(hour=5.0, kind_of_day="day off", wind=7.0)
+        a = reference.assign(hour=17.0)
+        b = reference.assign(hour=5.0, kind_of_day="day off", wind=7.0)
 
         # Started from the first row, as it opens.
         names, effects = _effects(model, b, a)
@@ -175,7 +175,7 @@ def test_a_superglm_explains_a_row_the_user_picks_with_python_s_own_figures(chro
         page.on("request", lambda request: asked.append(request.url))
         page.locator('#riskPanel button[data-start="reference"]').click()
         page.wait_for_function(f"() => ({_ENDS})()[0] === 'Reference'")
-        names, effects = _effects(model, b, typical)
+        names, effects = _effects(model, b, reference)
         drawn = _numbers(page.evaluate(_BARS))
         assert list(drawn) == names
         assert list(drawn.values()) == pytest.approx(effects, rel=6e-3)
@@ -185,7 +185,7 @@ def test_a_superglm_explains_a_row_the_user_picks_with_python_s_own_figures(chro
 def test_typing_keeps_the_focus_while_an_answer_is_awaited_and_a_late_one_is_dropped(
     chromium_browser,
 ):
-    with _explain(chromium_browser) as (page, _session, model, typical):
+    with _explain(chromium_browser) as (page, _session, model, reference):
         held = []
         page.route("**/risk", lambda route: held.append(route))
         box = _box(page, "a", "hour")
@@ -197,7 +197,7 @@ def test_typing_keeps_the_focus_while_an_answer_is_awaited_and_a_late_one_is_dro
         assert len(held) == 2
         assert box.evaluate("node => node === document.activeElement") and box.input_value() == "9"
         # The newer answer comes first, and the older one changes nothing after it.
-        mean = _figure(model.predict(typical.assign(hour=9.0))[0])
+        mean = _figure(model.predict(reference.assign(hour=9.0))[0])
         for route in reversed(held):
             with page.expect_response(lambda reply: reply.url.endswith("/risk")):
                 route.continue_()
@@ -208,7 +208,7 @@ def test_typing_keeps_the_focus_while_an_answer_is_awaited_and_a_late_one_is_dro
 
 
 def test_a_curve_edited_by_hand_reads_as_held_beside_what_it_was(chromium_browser):
-    with _explain(chromium_browser) as (page, session, model, typical):
+    with _explain(chromium_browser) as (page, session, model, reference):
         size = session.terms["hour"].size
         session.select_indices("hour", list(range(size // 2, size)))
         session.shift("hour", 0.5)
@@ -216,13 +216,13 @@ def test_a_curve_edited_by_hand_reads_as_held_beside_what_it_was(chromium_browse
         (bar,) = [bar for bar in page.evaluate(_BARS) if bar.startswith("hour (")]
         assert "· held: edited by hand)" in bar
         edited = session.to_model()
-        row = typical.assign(hour=17.0)
+        row = reference.assign(hour=17.0)
         assert _numbers([bar])["hour"] == pytest.approx(
-            edited.explain(row, reference=typical).table().set_index("input")["effect"]["hour"],
+            edited.explain(row, reference=reference).table().set_index("input")["effect"]["hour"],
             rel=6e-3,
         )
         texts = page.locator("#riskPanel .risk-plots text").all_text_contents()
-        was = model.explain(row, reference=typical).table().set_index("input")["effect"]["hour"]
+        was = model.explain(row, reference=reference).table().set_index("input")["effect"]["hour"]
         assert any(text == f"was ×{was:.3g}" or text == f"was ×{was:.2f}" for text in texts), texts
 
 
@@ -261,38 +261,38 @@ def test_a_long_walk_is_drawn_whole_with_its_long_labels_told_apart(chromium_bro
 
 
 def test_a_column_of_codes_is_a_list_and_its_step_names_both_codes(chromium_browser):
-    with _explain(chromium_browser, "codes") as (page, _session, model, typical):
+    with _explain(chromium_browser, "codes") as (page, _session, model, reference):
         box = _box(page, "a", "code")
         assert box.evaluate("node => node.tagName") == "SELECT"
         assert box.locator("option").all_text_contents() == ["10001", "10002", "10003"]
-        assert typical["code"].iloc[0] == 10001
+        assert reference["code"].iloc[0] == 10001
         _set(page, "a", "code", "10002")
         (bar,) = page.evaluate(_BARS)
         assert "(10001 → 10002)" in bar
-        assert page.evaluate(_ENDS)[3] == _figure(model.predict(typical.assign(code=10002))[0])
+        assert page.evaluate(_ENDS)[3] == _figure(model.predict(reference.assign(code=10002))[0])
 
 
 def test_a_superlss_has_a_row_for_its_pair_and_the_same_switch(chromium_browser):
-    with _explain(chromium_browser, "lss") as (page, _session, model, typical):
+    with _explain(chromium_browser, "lss") as (page, _session, model, reference):
         _set(page, "a", "hour", 17)
         _copy(page)
         _set(page, "b", "hour", 5)
         _set(page, "b", "kind_of_day", "day off")
         rows = {
-            "a": typical.assign(hour=17.0),
-            "b": typical.assign(hour=5.0, kind_of_day="day off"),
+            "a": reference.assign(hour=17.0),
+            "b": reference.assign(hour=5.0, kind_of_day="day off"),
         }
         steps = """() => [...document.querySelectorAll('#riskPanel .risk-drivers-step')].map(row =>
             [row.querySelector('th').firstChild.textContent, row.querySelector('.risk-drivers-detail').textContent,
              row.querySelector('td:not(.risk-bar-cell)').textContent])"""
-        for start, reference in (("first", rows["a"]), ("reference", typical)):
+        for start, base in (("first", rows["a"]), ("reference", reference)):
             page.locator(f'#riskPanel button[data-start="{start}"]').click()
             title = "A → B" if start == "first" else "Reference → B"
             page.wait_for_function(
                 "title => document.querySelector('#riskPanel .risk-drivers-title').textContent === title",
                 arg=title,
             )
-            names, effects = _effects(model, rows["b"], reference)
+            names, effects = _effects(model, rows["b"], base)
             drawn = page.evaluate(steps)
             assert [label for label, _detail, _figure in drawn] == names
             assert [float(figure[1:]) for *_, figure in drawn] == pytest.approx(effects, rel=6e-3)

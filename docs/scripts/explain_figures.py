@@ -24,9 +24,9 @@ def main() -> None:
     found, model = page["found"], page["model"]
     print(found.table().round(3).to_string(), page["both"].table(parameter="theta").to_string())
     IMAGES.mkdir(parents=True, exist_ok=True)
-    one = found.plot(unit="rides", start="Typical hour", end="Saturday 14:00")
+    one = found.plot(unit="rides", start="Reference hour", end="Saturday 14:00")
     one.savefig(IMAGES / "one_row.png", dpi=120)
-    many = model.explain(page["X"], reference=page["typical"]).plot(start="the typical hour")
+    many = model.explain(page["X"], reference=page["reference"]).plot(start="the reference hour")
     many.savefig(IMAGES / "many_rows.png", dpi=120)
 
 

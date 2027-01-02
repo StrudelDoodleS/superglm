@@ -1435,10 +1435,12 @@ still works: its report appears in Validation, under Assess.
 ## Explain
 
 The **Explain** tab shows what moves the prediction of up to eight rows. Each row at the top holds
-a value for every feature. Row A starts at the reference row, the row `model.typical_row(X)` gives
+a value for every feature. Row A starts at the reference row, the row `model.reference_row(X)` gives
 for the training data: the median of each numeric or date column and the commonest fitted level of
-each level column. Every offset is set to zero on this tab, including for random training rows, so
-a model whose offset is the log of a duration or size is read at one unit.
+each level column. Each column is chosen on its own, so the row need not look like any real row.
+It is a starting row, not a category's base level (the level a fit measures the others against).
+Every offset is set to zero on this tab, including for random training rows, so a model whose
+offset is the log of a duration or size is read at one unit.
 
 - **A `SuperGLM` session** draws the steps to the selected row's mean as a waterfall and lists each
   row's mean with its 95% uncertainty range. It needs the training rows: open a model saved without
