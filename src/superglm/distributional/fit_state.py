@@ -1456,6 +1456,11 @@ def _score_spread(
     moved = transform_natural_derivatives(natural, eta[rows], links, theta=theta)
     own = [at for at, (one, other) in enumerate(packed_pairs(len(links))) if one == other]
     squares, curvature = moved.score_eta**2, moved.curvature_packed[:, own]
+    if layout.lost is not None:
+        # NEON: A row whose spread has no estimate, such as a level of one row, would drown the others.
+        for state in layout.predictors:
+            gone = rows_moved(state, layout.lost[state.coefficient_slice])[rows]
+            squares[gone] = curvature[gone] = 0.0
     weight, meaning = taken.weights.values[:, None], taken.weights.provenance.contract.semantics
     if meaning != "prior":
         squares /= weight

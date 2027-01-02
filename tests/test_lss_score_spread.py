@@ -140,6 +140,21 @@ def test_two_averages_that_hold_the_information_are_no_evidence_against_the_law(
     assert not said and not any(notes.values())
 
 
+def test_a_level_of_one_row_leaves_the_number_of_the_other_rows():
+    """NEON: A level of one row has no spread of its own, and its curvature must not drown the others' misfit."""
+    X, y = _heavy()
+    X["g"], numbers = pd.Categorical(np.where(X["x"] < 0.5, "a", "b"), list("abc")), []
+    X.loc[0, "g"] = "c"
+    terms = {"mean": [sg.cat("g")], "scale": [sg.cat("g")]}
+    for kept in (X.index[1:], X.index):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SuperLSS(sg.GammaLS(), **terms).fit_reml(X.loc[kept], y[kept])
+        numbers.append(_number(model))
+        assert "mean: about" in _said(model, X)[1]["mean"]
+    np.testing.assert_allclose(*numbers, rtol=1e-3)
+
+
 def test_the_number_of_another_parameter_is_not_said_of_the_mean():
     """For a multi-parameter mean, ``mean_interval`` must not emit a single other parameter's spread warning."""
     rng, X, mean = _rows()
