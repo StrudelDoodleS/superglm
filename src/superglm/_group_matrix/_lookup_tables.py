@@ -466,8 +466,10 @@ def _build_plan(dm) -> LookupPlan | None:
             level_rows = np.asarray(level[0], dtype=np.intp)
             tail = level_tail(gm)
             taken = 0 if run is None else np.count_nonzero(run.codes[level_rows] >= 0)
-            alike = tail and run is not None and run.shared and run.shared.codes is tail.codes
-            if taken > (len(tail.rows) if alike else 0):
+            # NEON: A run has one set of rows that its levels share, and reads it by one coding.
+            shared = tail and run is not None and run.shared
+            alike = shared and shared.codes is tail.codes
+            if taken > (len(tail.rows) if alike else 0) or (shared and not alike):
                 close_run()  # rows shared with the open run: a new term
             open_run = run if run is not None else _LevelRun(np.full(n, -1, np.int32))
             run = open_run

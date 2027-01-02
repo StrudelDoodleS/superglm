@@ -1174,11 +1174,12 @@ def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice, NDArra
         if not (_inside(rows, n) and _inside(bins, group.n_bins)):
             return None
         n_own = int(group.n_bins) if tail is None else tail.at.start
-        rows, bins = (rows, bins) if tail is None else (rows[bins < n_own], bins[bins < n_own])
-        apart = tail is not None and shared is not None and tail.codes is not shared.codes
-        if not curves or apart or np.any(index[rows]):
+        alike = tail is not None and shared is not None and tail.codes is shared.codes
+        taken = rows[bins < n_own] if alike else rows
+        if not curves or (tail and shared and not alike) or np.any(index[taken]):
             close()
             index, used, shared = np.zeros(n, dtype=np.intp), 1, None
+        # NEON: No other curve may be on the shared rows, whose levels ``close`` gives them.
         index[rows], shared = used + bins, tail or shared
         curves.append((position, used, group))
         used += n_own

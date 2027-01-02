@@ -689,7 +689,7 @@ class _BlockWeightCache:
         self._profile = profile
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
-        self._shared_rows: dict[tuple[int, int, int], NDArray] = {}
+        self._shared_rows: dict[tuple[int, ...], NDArray] = {}
         self._supports: dict[GroupMatrix, NDArray | FactorRows] = {}
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
@@ -916,7 +916,8 @@ class _BlockWeightCache:
                 return _support_support_raw_cross(*each, weights)
             return left.basis.T @ (np.bincount(left.codes, weights)[:, None] * right.basis)
 
-        return self._once(self._shared_rows, (id(left.basis), id(right.basis), id(W)), form)[0]
+        read = left.codes, left.basis, right.codes, right.basis, W  # Codes are of one set of rows.
+        return self._once(self._shared_rows, tuple(map(id, read)), form)[0]
 
     def channel_accumulator(self, n_cells: int, width: int) -> NDArray:
         """One ``(n_cells, width)`` scratch per Gram build, grown to the largest request.
