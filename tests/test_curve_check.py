@@ -1831,3 +1831,13 @@ def test_a_curve_that_would_follow_half_its_clusters_has_no_figure():
         row = fitted.curve_check(k=40, cluster=x).iloc[0]
         assert np.isfinite(row["saves"]) == figure
         assert (row["note"] == curve_diagnostics._FEW_CLUSTERS) != figure
+
+    # The limit holds where the curve settles (10.1 degrees of freedom), not one step from the fit (9.9).
+    rng = np.random.default_rng(16)
+    x, z = rng.uniform(size=(2, 1_000))
+    X = pd.DataFrame({"x": x, "z": z})
+    y = np.sin(6 * z) + np.exp(0.4 * np.sin(6 * np.pi * x)) * rng.normal(size=len(x))
+    spread = SuperLSS(GaussianLS(), location=[sg.s("z", k=10)], scale=[sg.s("x", k=5)])
+    spread.fit_reml(X, y, initial_lambda=1.0)
+    table = spread.curve_check(k=12, cluster=np.arange(len(x)) % 20).set_index("parameter")
+    assert table.loc["scale", "note"] == curve_diagnostics._FEW_CLUSTERS

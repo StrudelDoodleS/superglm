@@ -51,7 +51,7 @@ The omitted `note` column reads `Spline(k=80, knot_strategy="quantile_tempered")
 
 - `k`: current basis size.
 - `try`: what to type when a change clears the reporting thresholds, which keep small noise silent. It is filled once `saves` exceeds two standard errors, ten dispersions and 0.01% of the model's residual deviance (ten and 0.01% of rows in `SuperLSS`).
-- `saves`, `saves_se`: estimated deviance saved on as many new rows from the same book after paying for extra coefficients, and its standard error. `saves` is always the figure of the best change looked at, whether or not `try` is filled. Read it beside `table.attrs["explained"]`, the deviance the whole model saves over the intercept alone (`8,515.8` here).
+- `saves`, `saves_se`: estimated deviance saved on as many new rows from the same book after paying for extra coefficients, and its standard error. `saves` is the figure of the change in `try`, or of the best change looked at where `try` is empty. Read it beside `table.attrs["explained"]`, the deviance the whole model saves over the intercept alone (`8,515.8` here).
 - `values`: weighted claims over expected per held-off value (mean difference on an identity link; `above` or `below` in `SuperLSS`). Heavy values pull the curve towards themselves, keeping their ratio near 1 (`50` above).
 - `note`: caveats, competing remedies, random-levels advice, or why a term was skipped.
 

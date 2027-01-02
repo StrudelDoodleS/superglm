@@ -1182,6 +1182,8 @@ def _check(book: _Book, curve: _Curve, first: _Totals, k: int | None) -> dict[st
         if not sizes:
             raise _NotCheckedError(prices.why)
         found = prices.carried(sizes[0])
+        if prices.crowded(found.edf):
+            raise _NotCheckedError(_FEW_CLUSTERS)
         return _row(book, curve, found, text=found.text)
     held = prices.held_off()
     if row := _straight(prices, sizes + held):

@@ -2608,8 +2608,8 @@ class SuperLSS:
             ``saves_se``, ``values`` (``above`` or ``below`` the parameter
             curve) and ``note``. Rows with something to type in ``try`` come
             first, then the remaining rows, each group sorted by descending
-            ``saves``; ``saves`` is always the figure of the best change looked
-            at, typed or not. ``attrs["explained"]`` holds
+            ``saves``, the figure of the change in ``try`` or, where that is
+            empty, of the best change looked at. ``attrs["explained"]`` holds
             ``-2 * log_likelihood`` saved against the intercept-only model.
 
         Raises
