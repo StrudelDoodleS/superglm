@@ -828,6 +828,7 @@ class _SmoothingSearch:
 
     def run(self) -> DistributionalEFSResult:
         """Search from the start fit until a phase returns the result."""
+        self.free_fit = None  # NEON: Its rows and matrices are not needed again.
         if not self.estimated_names or not self.state.fit.converged:
             for _ in range(_MOST_ROUNDS):
                 if (result := self._unsearched_result()) is not None:
