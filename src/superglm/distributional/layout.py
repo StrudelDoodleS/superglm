@@ -479,7 +479,7 @@ def _link_moves(
     # Ridge small against one row in a million (1e-6) yet above centring round-off for large
     # origins, keeping the metric positive definite with collinear columns.
     ridge = 1e-10 + 10.0 * np.finfo(np.float64).eps * float(np.sum(np.abs(moves[:beside])))
-    return moves, link_products(state, own, weights) / total + ridge * np.eye(len(columns))
+    return moves, link_products(state, own, weights)[0] / total + ridge * np.eye(len(columns))
 
 
 def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np.float64]:
@@ -492,18 +492,20 @@ def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np
 
 
 def link_products(
-    state: PredictorState, moves: NDArray[np.float64], weights: NDArray[np.float64]
+    state: PredictorState, moves: NDArray[np.float64], *weights: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """Return ``(X moves)' diag(weights) (X moves)`` for ``moves`` in one predictor's coefficients.
+    """NEON: Return ``(X moves)' diag(w) (X moves)`` for ``moves`` in one predictor's coefficients, by ``w``.
 
     Formed one move at a time rather than via the full Gram matrix of ``X``, which
     scales quadratically in random-effect levels and loses precision on large-origin
     columns such as timestamps.
     """
     plan = PredictorExecutionPlan(state.design, state.intercept_index is not None)
-    products = np.zeros_like(moves)
+    products = np.zeros((len(weights), *moves.shape))
     for at, move in enumerate(moves.T):
-        products[:, at] = plan.score(weights * predictor_values(state, move))
+        values = predictor_values(state, move)
+        for product, weight in zip(products, weights, strict=True):
+            product[:, at] = plan.score(weight * values)
     return moves.T @ products
 
 
@@ -517,10 +519,9 @@ def moving_only(
     row are omitted). ``others`` and ``products`` are the mean pairwise link-change products
     over ``~rows`` and over ``rows`` respectively.
     """
-    others, products = (
-        link_products(state, moves, each.astype(np.float64)) / max(np.count_nonzero(each), 1)
-        for each in (~rows, rows)
-    )
+    sides = np.array([~rows, rows], dtype=np.float64)
+    counts = np.maximum(np.sum(sides, axis=1), 1.0)
+    others, products = link_products(state, moves, *sides) / counts[:, None, None]
     shares, vectors = np.linalg.eigh(others)
     found = vectors[:, shares < UNMOVED]
     shares, vectors = np.linalg.eigh(found.T @ products @ found)

@@ -75,7 +75,7 @@ levels.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -298,7 +298,7 @@ def bent_link(
             weights = slopes[:, q] * (link.deriv2_inverse(own) / first - j)
             if np.any(np.abs(weights) > _BENT * j**2):
                 moves = directions[state.coefficient_slice][:, at]
-                found[np.ix_(at, at)] = link_products(state, moves, weights)
+                found[np.ix_(at, at)] = link_products(state, moves, weights)[0]
     return found
 
 
@@ -451,13 +451,22 @@ def informed(
     ended, loose = np.zeros((2, len(response)), dtype=np.bool_)
     level = layout.predictors[0]
     ways: list[NDArray[np.float64]] = []
+    found: dict[tuple[int, bytes], tuple[NDArray, NDArray, NDArray]] = {}
+
+    def moving(state: PredictorState, moves: NDArray, rows: NDArray) -> tuple[Any, Any, Any]:
+        """NEON: Return :func:`moving_only`, which reads every row once a column, formed once for the same rows."""
+        key = state.parameter_index, rows.tobytes()
+        if key not in found:
+            found[key] = moving_only(state, moves, rows)
+        return found[key]
+
     for state, parameter, columns, read in reversed(judged):
         its = np.searchsorted(at, columns + state.coefficient_slice.start)
         q, moves = state.parameter_index, _unit_moves(state, columns)
         its_near = near[:, q]
         own = moves[columns].T @ _following(curvature, curvature[:, its], its) @ moves[columns]
         open_, flat = _open_rows(state, parameter, moves, own, eta[:, q], its_near, read)
-        if not open_.any() or not (lost := moving_only(state, moves, open_)[0]).shape[1]:
+        if not open_.any() or not (lost := moving(state, moves, open_)[0]).shape[1]:
             continue
         ways.append(np.zeros((layout.n_coefficients, lost.shape[1])))
         ways[-1][state.coefficient_slice] = moves @ lost
@@ -465,12 +474,12 @@ def informed(
         # direction moves only these rows (so their mean/scale keeps its error with it held); a
         # shared first parameter is read with the lost direction free.
         own_moves = _unit_moves(level, np.flatnonzero(free[level.coefficient_slice]))
-        follows = moving_only(level, own_moves, open_)[0].shape[1] > 0
+        follows = moving(level, own_moves, open_)[0].shape[1] > 0
         gone = open_ & fit.converged & (flat | (follows & ~its_near))
         block = np.ix_(its, its)
         for turn, rows in ((holds, open_), (drops, gone)):
             if rows.any():
-                lost, others, products = moving_only(state, moves, rows)
+                lost, others, products = moving(state, moves, rows)
                 back = np.linalg.inv(moves[columns])
                 left = back - lost @ (lost.T @ products @ back)
                 # Zero out columns that now change no row, by rounding or collinearity, so they
@@ -489,7 +498,7 @@ def informed(
     if not ways:
         return layout
     ended &= near[:, 0]
-    lone = _lone(family, layout, fit, response, plan, loose & ~ended, ended)
+    lone = _lone(family, layout, fit, response, plan, loose & ~ended, ended, moving)
     ways.append(np.zeros((layout.n_coefficients, lone.shape[1])))
     ways[-1][layout.predictors[0].coefficient_slice] = lone
     return replace(layout, lost=np.hstack(ways), informed=(at, holds, drops))
@@ -581,7 +590,7 @@ def _open_rows(
         return flat, flat
     # Generalised eigenproblem per mean-square link change (solved by whitening): axes are
     # coding-invariant and separate thin levels from healthy ones. Collinear columns are dropped.
-    shares, axes = np.linalg.eigh(link_products(state, moves, np.full(len(eta), 1.0 / len(eta))))
+    shares, axes = np.linalg.eigh(link_products(state, moves, np.full(len(eta), 1.0 / len(eta)))[0])
     axes = axes[:, shares > UNMOVED] / np.sqrt(shares[shares > UNMOVED])
     # Zero columns (such as a parameter that is all offset) move no row, leaving nothing to judge.
     if not axes.size:
@@ -615,6 +624,7 @@ def _lone(
     plan: Any,
     loose: NDArray[np.bool_],
     ended: NDArray[np.bool_],
+    moving: Callable[..., tuple[NDArray, NDArray, NDArray]],
 ) -> NDArray[np.float64]:
     """Return full-rank first-parameter directions without a usable standard error, by column.
 
@@ -627,7 +637,7 @@ def _lone(
     """
     level, at = layout.predictors[0], np.flatnonzero(loose)
     moves = _unit_moves(level, np.flatnonzero(unpenalised(layout)[level.coefficient_slice]))
-    found = moves @ moving_only(level, moves, ended)[0]
+    found = moves @ moving(level, moves, ended)[0] if np.any(ended) else moves[:, :0]
     if not at.size:
         return found
     assert fit.theta is not None and fit.eta is not None
@@ -638,8 +648,8 @@ def _lone(
     moved = transform_natural_derivatives(natural, fit.eta[at], links, theta=fit.theta[at])
     weight = np.zeros(len(loose))
     weight[at] = moved.curvature_packed[:, 0]
-    ways = moves @ moving_only(level, moves, loose)[0]
-    values, vectors = np.linalg.eigh(link_products(level, ways, weight))
+    ways = moves @ moving(level, moves, loose)[0]
+    values, vectors = np.linalg.eigh(link_products(level, ways, weight)[0])
     ways = ways @ (vectors[:, values > 0.0] / np.sqrt(values[values > 0.0]))
     change = np.array([predictor_values(level, way)[at] for way in ways.T]).reshape(-1, len(at))
     share = weight[at] * np.sum(change**2, axis=0)

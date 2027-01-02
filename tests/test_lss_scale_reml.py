@@ -901,6 +901,37 @@ def test_a_scale_on_its_floor_has_no_error_and_stops_no_other(readings, method):
         assert np.isfinite(spread).tolist() == [True, True, False]
 
 
+def test_beside_a_level_of_one_row_the_search_does_nothing_twice(monkeypatch):
+    """NEON: One category with a single row made ``fit_reml()`` of 500 levels ten times slower.
+
+    NEON: The start with free scales fails there. It is fitted once, each pass over the rows that asks
+    which coefficients move only some of them is made once, and a model of factors alone reads its
+    leverages from the levels, never from dense columns.
+    """
+    starts, asked = [], []
+    fit, moving = loop.fit_dense_fixed_lambda, held.moving_only
+
+    def fitted(family, layout, *rest, **how):
+        starts.append(layout.held)
+        return fit(family, layout, *rest, **how)
+
+    def moved(state, moves, rows):
+        asked.append((state.name, rows.tobytes()))
+        return moving(state, moves, rows)
+
+    monkeypatch.setattr(loop, "fit_dense_fixed_lambda", fitted)
+    monkeypatch.setattr(held, "moving_only", moved)
+    monkeypatch.setattr(derivatives, "_leverage_blocks", None)
+    frame = pd.DataFrame({"g": _named(np.r_[np.repeat(np.arange(4), 50), 4])})
+    y = np.r_[np.random.default_rng(13).gamma(4.0, 0.25, 200), 1.7]
+    model = sg.SuperLSS(sg.GammaLS(), mean=[sg.cat("g")], scale=[sg.cat("g")])
+    with pytest.warns(sg.ConvergenceWarning, match="no estimate for 'scale:g"):
+        model.fit_reml(frame, y)
+    assert model.result_.converged
+    assert starts.count(()) == 1
+    assert len(asked) == len(set(asked)) > 0
+
+
 @pytest.mark.parametrize("family", [sg.GaussianLS(), sg.SHASHLSS()], ids=["normal", "shash"])
 def test_each_note_is_about_its_own_rows(family):
     """A single-observation level beside a group near ``scale_floor`` must produce separate warnings, each counting only its own rows.

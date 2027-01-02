@@ -126,8 +126,11 @@ def test_rows_equal_the_dense_design_rows(problem, rows):
         assert _within(got, matrix[start:stop], matrix.shape[1])
 
 
-def _compressed_layout(dense: bool = True):
-    """An exact-mode layout on integer covariates, which compresses each spline to its supports."""
+def _compressed_layout(dense: bool = True, curves: bool = True):
+    """NEON: An exact-mode layout on integer covariates, which compresses each spline to its supports.
+
+    NEON: Without ``curves``, factors alone.
+    """
     rng = np.random.default_rng(3)
     n = 1500
     frame = as_eager_frame(
@@ -147,14 +150,20 @@ def _compressed_layout(dense: bool = True):
         Predictor(
             names[0],
             {
-                "a": Spline(kind="cr", n_knots=6),
+                **({"a": Spline(kind="cr", n_knots=6)} if curves else {}),
                 "g": Categorical(base="a"),
                 "h": Categorical(base="p"),
                 **({"d": Numeric()} if dense else {}),
             },
-            interaction_specs={"a:h": SplineCategorical("a", "h")},
+            interaction_specs={"a:h": SplineCategorical("a", "h")} if curves else {},
         ),
-        Predictor(names[1], {"b": Spline(kind="cr", n_knots=5), "h": Categorical(base="p")}),
+        Predictor(
+            names[1],
+            {
+                **({"b": Spline(kind="cr", n_knots=5)} if curves else {}),
+                "h": Categorical(base="p"),
+            },
+        ),
     ]
     compiled = compile_predictors(
         frame, resolved_prior(np.ones(n)), family.parameters, predictors, model_discrete=False
@@ -328,11 +337,11 @@ def _dense_leverages(matrices, slices, inverse):
     return blocks
 
 
-@pytest.mark.parametrize("case", ["K2", "K3", "compressed"])
+@pytest.mark.parametrize("case", ["K2", "K3", "compressed", "factors"])
 def test_leverages_equal_the_dense_row_products(case, monkeypatch):
     monkeypatch.setattr(lookup_tables, "_GATHER_ROWS", 64)
-    if case == "compressed":
-        layout, matrices, slices, rng = _compressed_layout(dense=False)
+    if case in ("compressed", "factors"):
+        layout, matrices, slices, rng = _compressed_layout(dense=False, curves=case != "factors")
     else:
         layout, matrices, slices, rng = _layout(int(case[1]), dense=False)
     inverse = _inverse(layout, rng)

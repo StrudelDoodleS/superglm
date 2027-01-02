@@ -671,6 +671,8 @@ class _SmoothingSearch:
         # and whether the one-step correction already met the stopping bar.
         self.left: StackedLayout | None = None
         self.settled = False
+        # NEON: The start with the scales free, kept so that the fallback does not fit it again.
+        self.free_fit: DenseSolverResult | None = None
 
     def start_from_the_likelihood(
         self, lambdas: Mapping[str, float] | None, initial: NDArray | None
@@ -810,8 +812,11 @@ class _SmoothingSearch:
             return fit
 
         if scales:
-            beside = tuple(at for at in layout.held if at not in scales)
-            fit = fitted(replace(layout, held=beside), initial)
+            if (fit := self.free_fit) is None:
+                beside = tuple(at for at in layout.held if at not in scales)
+                fit = self.free_fit = fitted(replace(layout, held=beside), initial)
+            else:
+                self.coefficient_fits.append(fit)
             if free:
                 return fit
             if fit.converged:
