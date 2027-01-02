@@ -51,9 +51,7 @@ from superglm.features.missing import (
     averaged_cells,
     averaged_codes,
     centred_on,
-    main_rows,
     numbers_of,
-    reads_average,
     without_level,
 )
 from superglm.features.numeric import Numeric
@@ -634,7 +632,6 @@ def _cross_null(
     bounded: tuple[bool, bool, bool] = (False, False, False),
     sep_row: NDArray | None = None,
     sep_col: NDArray | None = None,
-    averaged: NDArray | None = None,
 ):
     """``(free, kept, N)``: the null space of a crossed block's healthy indicator rows.
 
@@ -642,15 +639,14 @@ def _cross_null(
     cross's. A healthy cell has ones at ``0``, ``node_row`` (``0`` on the base row),
     ``node_col`` (``1 + n1 + n2`` on the base column) and its column ``cross`` (``-1``:
     none). ``bounded = (pin_a, pin_b, pin_c)`` merges pinned parent nodes to their base
-    and ignores cross columns under ``pin_c``. With ``sep_row`` and ``sep_col`` (and
-    ``averaged is None``), keeps only components touched by a separated cell across
-    distinct components, excluding ``ker X_all`` collinearities. When ``averaged`` supplies
-    healthy blank rows over ``0..offset-1``, keeps all components and restricts to their null space.
+    and ignores cross columns under ``pin_c``. With ``sep_row`` and ``sep_col``, keeps
+    only components touched by a separated cell across distinct components, excluding
+    ``ker X_all`` collinearities.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
-    from superglm.diagnostics.separation import _pinning_edges, _unseen_directions
+    from superglm.diagnostics.separation import _pinning_edges
 
     offset = 1 + n1 + n2  # the first cross column, and the base column's node
     pin_c = bounded[2]
@@ -666,7 +662,7 @@ def _cross_null(
         held = np.zeros(width, dtype=bool)
         held[cross[~edge]] = True
         free = np.flatnonzero(~held[offset:]) + offset
-    if sep_row is not None and sep_col is not None and averaged is None:
+    if sep_row is not None and sep_col is not None:
         sr, sc = label[sep_row], label[sep_col]
         diff = sr != sc
         components = np.setdiff1d(np.union1d(sr[diff], sc[diff]), label[offset])
@@ -684,8 +680,6 @@ def _cross_null(
     if cells.any():
         y_at = np.vstack([y, np.zeros((1, components.size))])  # the base column's y is 0
         directions[cross[cells]] = -(x[node_row[cells]] + y_at[node_col[cells] - n1 - 1])
-    if averaged is not None:
-        directions = directions @ _unseen_directions(averaged @ directions[:offset])
     kept = np.flatnonzero(np.any(directions != 0.0, axis=1))
     return free, kept, np.linalg.qr(directions[kept])[0]
 
@@ -727,7 +721,8 @@ def _cross_block(name: str, spec, specs: dict, groups, record: _Record, intercep
                 found[index1[a], index2[b]] = True
         return found
 
-    occ = mask(occupied)
+    # Older saved models may include averaged blank rows in ``occupied``; strip them here.
+    occ = mask(occupied) & ~averaged_cells(first, second, (len(index1), len(index2)))
     healthy = occ & ~mask(held)
     healthy[[index1[a] for a in out1 if a in index1]] = False
     healthy[:, [index2[b] for b in out2 if b in index2]] = False
@@ -739,11 +734,8 @@ def _cross_block(name: str, spec, specs: dict, groups, record: _Record, intercep
             column[index1[a], index2[b]] = offset + g
     row_nodes = np.array([at1.get(a, 0) for a in first._levels], dtype=np.intp)
     col_nodes = np.array([at2.get(b, offset) for b in second._levels], dtype=np.intp)
-    blank = averaged_cells(first, second, healthy.shape)
-    i, j = np.nonzero(healthy & blank)
-    averaged = main_rows((first, first._levels, i), (second, second._levels, j)) if len(i) else None
-    i, j = np.nonzero(healthy & ~blank)
-    si, sj = np.nonzero(occ & ~healthy & ~blank)
+    i, j = np.nonzero(healthy)
+    si, sj = np.nonzero(occ & ~healthy)
     columns = np.array(
         [
             intercept,
@@ -764,7 +756,6 @@ def _cross_block(name: str, spec, specs: dict, groups, record: _Record, intercep
         bounded,
         row_nodes[si],
         col_nodes[sj],
-        averaged,
     )
     if not (free.size or kept.size):
         return None
@@ -1139,14 +1130,10 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         pins = cap_pins(spec1, spec2) if caps_enforced else (False,) * 3
         b = cast(Any, tuple(pin or penalised(t) for pin, t in zip(pins, (p1, p2, name))))
         bounded[name] = b
-        (codes1, labels1), (codes2, labels2) = (
-            (np.where(codes < 0, len(labels), codes), [*labels, LEVEL])
-            if reads_average(spec)
-            else (codes, labels)
-            for spec, (codes, labels) in zip((spec1, spec2), parents)
-        )
+        (codes1, labels1), (codes2, labels2) = cast(list, parents)
         n2 = len(labels2)
-        crossed = codes1 * n2 + codes2
+        # Blank rows reading a factor's average are coded -1 and belong to no crossed cell.
+        crossed = np.where((codes1 < 0) | (codes2 < 0), -1, codes1 * n2 + codes2)
         live, by_boundary = _crossed_boundary_flags(
             crossed,
             labels1,

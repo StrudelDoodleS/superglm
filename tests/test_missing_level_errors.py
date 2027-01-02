@@ -273,7 +273,8 @@ def with_holes(n=2400):
 def test_only_what_the_rows_leave_open_has_no_error_beside_blanks(missing):
     """Estimability checks withhold errors only on empty or separated cells, never on valid blanks.
 
-    Blank or averaged interaction terms that contribute 1.0 report zero contribution and zero error.
+    An averaged blank ``region`` is also estimable because it weights only estimated cells; a
+    blank spline contributes 1.0 (zero log contribution and zero SE) to the pair.
     """
     X, y = with_holes()
     region, fuel = sg.cat("region", base="A", missing=missing), sg.cat("fuel", base="d")
@@ -296,13 +297,31 @@ def test_only_what_the_rows_leave_open_has_no_error_beside_blanks(missing):
     assert len(said) == 1 and "(missing)" not in str(said[0])
 
     parts = said_by(lambda: fit.term_contributions(quotes, reference=None, se_fit=True))[0]
-    averaged = quotes.region.isna() & (missing == "average")
-    for name, at_one in {
-        "age:region": quotes.age.isna() | averaged,
-        "region:fuel": averaged,
-    }.items():
-        for part in parts:
-            assert (part.loc[at_one, name] == 0.0).all()
+    for part in parts:
+        assert (part.loc[quotes.age.isna(), "age:region"] == 0.0).all()
+    cells = parts[0].loc[quotes.region.isna() & (quotes.fuel == "p"), "region:fuel"]
+    assert missing == "level" or (cells != 0.0).all()
+
+
+def test_a_blank_beside_many_levels_has_the_error_of_the_average_it_reads():
+    """Averaged blanks on a wide (>= 64 cells) crossing keep the share-weighted average SE.
+
+    Without excluding averaged blank rows from single-cell coding, the blank's standard error
+    reflects a row in no cell rather than the levels' average, four times too large.
+    """
+    rng = np.random.default_rng(3)
+    region, cover = rng.integers(0, 10, (2, 8000)).astype(str).astype(object)
+    y = rng.poisson(1.0 + 0.5 * (region == cover)).astype(float)
+    rows = pd.DataFrame({"region": np.where(rng.random(8000) < 0.1, None, region), "cover": cover})
+    terms = sg.cat("region", missing="average"), sg.cat("cover")
+    fit = model(*terms, sg.interaction(*terms)).fit(rows, y)
+    asked = pd.DataFrame({"region": [None] * 10, "cover": [*"0123456789"]})
+    link, error = fit.predict_link(asked, se_fit=True)
+    known = errors_of(design_by_predict(fit, asked), dense_covariance(fit))
+    np.testing.assert_allclose(error, known, rtol=1e-7)
+    levels = [fit.predict_link(asked.assign(region=at)) for at in "0123456789"]
+    share = rows.region.value_counts(normalize=True).sort_index().to_numpy()
+    np.testing.assert_allclose(link, share @ levels, atol=1e-9)
 
 
 def test_rows_with_a_blank_region_settle_a_term_beside_regions_without_claims():

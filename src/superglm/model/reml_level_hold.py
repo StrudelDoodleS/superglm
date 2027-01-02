@@ -365,10 +365,10 @@ class REMLLevelHold:
         for group, matrix in zip(self.groups, self.original.group_matrices, strict=True):
             spec = model._specs.get(group.feature_name)
             one_hot = isinstance(matrix, CategoricalGroupMatrix) and group.subgroup_type != BLOCK
-            codes = matrix.codes if one_hot else averaged_codes(matrix, spec)
+            cross = model._interaction_specs.get(group.feature_name)
+            codes = matrix.codes if one_hot else averaged_codes(matrix, spec or cross)
             if codes is None or self._blocked[group.sl].all():
                 continue
-            cross = model._interaction_specs.get(group.feature_name)
             labels = set(separated_labels(spec if cross is None else cross))
             # A crossed cell has its own indicator only on the emitted non-base
             # grid. Margins and pruned cells have no column in this block.
@@ -467,7 +467,9 @@ class REMLLevelHold:
         for name, spec in model._interaction_specs.items():
             if isinstance(spec, SplineCategorical):
                 curve, factor = spec.parent_names
-                codes, levels = level_codes(blocks[factor]), model._specs[factor]._non_base
+                levels = model._specs[factor]._non_base
+                # An averaged blank row shares every level and identifies none; map it to base.
+                codes = np.minimum(level_codes(blocks[factor]), len(levels))
                 for place in np.setdiff1d(codes[given], codes[used]):
                     own = (name, levels[place]) if place < len(levels) else (curve, None)
                     gone.setdefault(own, []).append(np.flatnonzero(given & (codes == place)))

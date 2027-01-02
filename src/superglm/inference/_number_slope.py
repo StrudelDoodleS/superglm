@@ -23,7 +23,7 @@ from superglm.features.interaction import (
     SplineNumeric,
     _categorical_build_labels,
 )
-from superglm.features.missing import numbers_of, off_every_level, valued, without_level
+from superglm.features.missing import LEVEL, numbers_of, valued, without_level
 from superglm.features.ordered_categorical import resolve_interaction_parent
 from superglm.inference._term_covariance import Determinacy, withhold_undetermined
 from superglm.inference._term_types import _safe_exp
@@ -64,11 +64,14 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
             elif isinstance(ispec, NumericCategorical):
                 levels = [ispec._base_level, *ispec._non_base]
                 labels = _categorical_build_labels(column, specs[other], context=other)
-                column = _codes_against(labels, ispec._non_base) + 1  # 0 denotes the base level.
-                own_level = np.where(off_every_level(specs[other], labels), 0.0, its)
+                # 0 denotes the base level, and the trailing index an averaged blank row.
+                places = [*ispec._non_base, *[LEVEL] * len(ispec._blank_shares)]
+                column = _codes_against(labels, places) + 1
+                own_level = np.where(column < len(levels), its, 0.0)
                 is_open = _open_levels(ispec, levels, column, z, own_level)
                 if is_open.any():
-                    kept = np.where(is_open[column], 0.0, kept)
+                    shared = np.any(ispec._blank_shares.get(other, 0.0) * is_open[1:])
+                    kept = np.where(np.append(is_open, shared)[column], 0.0, kept)
                     levels_out[other] = [levels[i] for i in np.flatnonzero(is_open)]
             columns[name] = column
         if not kept.any():
@@ -97,12 +100,15 @@ def _open_levels(
 def _average(ispec: Any, column: NDArray, weight: NDArray) -> NDArray:
     """Return the weighted mean per-unit contribution of ``ispec`` per coefficient.
 
-    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base).
+    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base
+    and, past the non-base levels, an averaged blank reading each level by its share).
     """
     if isinstance(ispec, SplineNumeric):
         return ispec.average_slope_row(column, weight)
     if isinstance(ispec, NumericCategorical):
-        return np.bincount(column, weight, len(ispec._non_base) + 1)[1:] / weight.sum()
+        totals = np.bincount(column, weight, len(ispec._non_base) + 2)
+        shares = ispec._blank_shares.get(ispec.cat_name, 0.0)
+        return (totals[1:-1] + totals[-1] * shares) / weight.sum()
     return np.atleast_1d(weight @ np.asarray(column, dtype=np.float64) / weight.sum())
 
 

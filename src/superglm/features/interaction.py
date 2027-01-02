@@ -33,7 +33,7 @@ from numba import njit  # type: ignore[import-untyped]
 from numpy.typing import NDArray
 
 from superglm._roundoff import PENALTY_RANK_CUT
-from superglm._warn import quiet_warnings
+from superglm._warn import quiet_warnings, warn_feature
 from superglm.features import _basis_kernels
 from superglm.features._interaction_rules import (
     Side,
@@ -96,10 +96,10 @@ from superglm.features.given_curve import (
 from superglm.features.missing import (
     LEVEL,
     Blank,
-    main_rows,
-    off_every_level,
+    coded_support,
+    factor_shares,
+    level_parts,
     paired,
-    reads_average,
     unpaired,
 )
 from superglm.features.numeric import NumberScale, Numeric, number_scale
@@ -206,6 +206,17 @@ def _categorical_predict_labels(
             return levels[codes]
     # The final NaN slot is the unmatched marker for code -1 on the base route.
     return np.asarray([*universe, np.nan], dtype=object)[codes]
+
+
+def _level_labels(pair: Any, x_cat: NDArray) -> NDArray:
+    """Resolve predict labels of the factor of a pair with one curve or slope per level."""
+    return _categorical_predict_labels(
+        x_cat,
+        grouping=pair._cat_grouping,
+        universe=pair._cat_levels,
+        unseen=pair._cat_unseen,
+        context=pair.cat_name,
+    )
 
 
 def _restore_parent_policy(state: dict, prefix: str, non_base: str, base: str) -> None:
@@ -682,6 +693,8 @@ class SplineCategorical:
     _given: Any = (None, None)
     # Whether either parent opts in to blank values (``_zero_where_unpaired``).
     _reads_blanks: bool = False
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
+    _blank_shares: Mapping = {}
     # (axis position, level label) pairs from an ordered spline parent for range formatting.
     _axis_names: tuple = ()
 
@@ -861,6 +874,7 @@ class SplineCategorical:
         self._non_base = list(cat_spec._non_base)
         self._base_level = cat_spec._base_level
         self._projection = getattr(spline_spec, "_interaction_projection", None)
+        self._blank_shares = factor_shares(self, parent_specs)
         self._cat_grouping = cat_spec._grouping
         self._cat_levels = list(cat_spec._levels)
         self._cat_unseen = cat_spec.unseen
@@ -985,14 +999,15 @@ class SplineCategorical:
         self._separated_curves = ()
         self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
-            return self._hold_as_given(
+            groups = self._hold_as_given(
                 groups, x_cat, x_spline, parent_specs, sample_weight, own_effect
             )
+            return self._with_shared_blanks(groups, x_cat, x_spline)
         groups = self._hold_separated_levels(
             groups, x_cat, x_spline, separation, sample_weight, own_effect
         )
         self._held_means = self._held_basis_means(x_spline, sample_weight)
-        return groups
+        return self._with_shared_blanks(groups, x_cat, x_spline)
 
     def build_discrete(
         self,
@@ -1061,9 +1076,10 @@ class SplineCategorical:
         self._level_clip, self._held_means, self._responses = {}, {}, {}
         if separation is None or not separation[2]:
             binned = np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)
-            return self._hold_as_given(
+            groups = self._hold_as_given(
                 groups, x_cat, x_spline, parent_specs, sample_weight, own_effect, binned
             )
+            return self._with_shared_blanks(groups, x_cat, binned[1][binned[0]])
         groups = self._hold_separated_levels(
             groups,
             x_cat,
@@ -1074,7 +1090,46 @@ class SplineCategorical:
             binned=(B_unique, np.asarray(bin_idx, np.intp), np.asarray(support, np.float64)),
         )
         self._held_means = self._held_basis_means(x_spline, sample_weight)
-        return groups
+        return self._with_shared_blanks(groups, x_cat, np.asarray(support, np.float64)[bin_idx])
+
+    def _with_shared_blanks(
+        self, groups: list[GroupInfo], x_cat: NDArray, x_spline: NDArray
+    ) -> list[GroupInfo]:
+        """Append averaged blank rows to every participating level's curve support.
+
+        Each level's curve is declared and held on its own rows beforehand so blank rows do
+        not alter a level's response range. ``x_spline`` carries the covariate values read by
+        the fit (bin values when binned), adding one scaled support row per distinct blank
+        covariate value to match ``predict``.
+        """
+        shares, blank = self._blank_shares.get(self.cat_name), x_cat == LEVEL
+        if shares is None or not np.any(blank):
+            return groups
+        gap, (values, at) = np.flatnonzero(blank), np.unique(x_spline[blank], return_inverse=True)
+        found = []
+        for level, info, share in zip(self._non_base, groups, shares, strict=True):
+            own, index = cast(NDArray, info.spline_cat_mask), cast(NDArray, info.spline_cat_bin_idx)
+            if info.spline_cat_basis_unique is None:
+                own_values, index = np.unique(x_spline[own], return_inverse=True)
+                support, lossless = np.asarray(self._raw_rows(own_values)), True
+            else:
+                support, lossless = info.spline_cat_basis_unique, info.spline_cat_support_lossless
+                index = index if info.spline_cat_bin_idx_is_level else index[own]
+            # A curve held at the one value it is centred on is fitted as zero (see the hold).
+            share = share * np.any(support)
+            rows = self._held_rows(values, self._level_clip.get(level, (-np.inf, np.inf)))
+            between = np.searchsorted(np.flatnonzero(own), gap)
+            held = replace(
+                info,
+                spline_cat_mask=own | blank,
+                spline_cat_basis=None,
+                spline_cat_basis_unique=np.vstack([support, share * rows]),
+                spline_cat_bin_idx=np.insert(np.ravel(index), between, len(support) + np.ravel(at)),
+                spline_cat_bin_idx_is_level=True,
+                spline_cat_support_lossless=lossless,
+            )
+            found.append(held if share else info)
+        return found
 
     def _hold_as_given(
         self,
@@ -1205,8 +1260,8 @@ class SplineCategorical:
         exposure = weights if offset is None else weights * np.exp(offset - np.max(offset))
         counts = np.ones(len(y)) if geometry_weight is None else np.asarray(geometry_weight)
 
-        def scan(level):
-            rows = np.flatnonzero(x_cat == level)
+        def scan(*levels):
+            rows = np.flatnonzero(np.any([x_cat == level for level in levels], axis=0))
             if not positive[rows].any():
                 return None
             if binned is None:
@@ -1247,6 +1302,12 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
+        # Averaged blank rows with positive share also inform a level where its own rows separate.
+        if (shares := self._blank_shares.get(self.cat_name)) is not None:
+            for level, share in zip([*self._non_base, base], [*shares, 1.0 - shares.sum()]):
+                read = share > SHARED_RANK_POLICY.factor_rcond
+                if read and level in scans and scans[level][4] is not None:
+                    scans[level] = (scan_base if level == base else scan)(level, LEVEL)
         floor, ceiling = (side is not None for side in (cap.bounds if cap else (None, None)))
         # A reaching cap's floor ties each non-base curve to the base from below, and its
         # ceiling ties the base to every level. A boundary-only level therefore separates only
@@ -1338,7 +1399,7 @@ class SplineCategorical:
                     info,
                     spline_cat_basis=None,
                     spline_cat_basis_unique=support,
-                    spline_cat_bin_idx=idx,
+                    spline_cat_bin_idx=idx[x_cat[rows] == level],
                     spline_cat_bin_idx_is_level=True,
                     spline_cat_support_lossless=binned is None,
                 )
@@ -1411,7 +1472,7 @@ class SplineCategorical:
                 edges,
                 (-np.inf, np.inf) if stretch is None or stretch[2] else stretch[:2],
             )
-            own = rows[fitted[rows]]
+            own = rows[fitted[rows] & (x_cat[rows] == level)]
             given = [values[own] for values in (x_spline, y, exposure, counts)]
             # Keep held all-zero rows in the fit when a hurdle's zero part still needs them.
             left_out = [own[reads_zeros & _left_out(r, *given)] for r in ranges]
@@ -1710,23 +1771,16 @@ class SplineCategorical:
     @_zero_where_unpaired
     def transform(self, x_spline: NDArray, x_cat: NDArray) -> NDArray:
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
+        x_cat = _level_labels(self, x_cat)
         B = self._raw_rows(x_spline)
         clips = getattr(self, "_level_clip", {})
 
         blocks = []
-        for level in self._non_base:
-            indicator = (x_cat == level).astype(np.float64)
-            B_level = B * indicator[:, None]
-            mask = indicator > 0.0
+        for level, part in level_parts(self, x_cat):
+            B_level = B * part[:, None]
+            mask = part > 0.0
             if level in clips and np.any(mask):
-                B_level[mask] = self._held_rows(x_spline[mask], clips[level])
+                B_level[mask] = self._held_rows(x_spline[mask], clips[level]) * part[mask, None]
             R_inv = self._R_inv_dict.get(level)
             if R_inv is not None:
                 # R_inv already includes projection (P @ R_inv_local)
@@ -1740,13 +1794,7 @@ class SplineCategorical:
     def score(self, x_spline: NDArray, x_cat: NDArray, beta: NDArray) -> NDArray:
         """Score the interaction directly from its public runtime blocks."""
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
+        x_cat = _level_labels(self, x_cat)
         return self._score_resolved(x_spline, x_cat, beta)
 
     @_zero_where_unpaired
@@ -1756,14 +1804,15 @@ class SplineCategorical:
         Measured against the Euclidean norm of each held basis row.
         """
         x_spline = np.asarray(x_spline, dtype=np.float64).ravel()
-        level_of = self.level_index(x_cat)
         found = np.zeros(len(x_spline), dtype=bool)
-        for level, unseen in self._unseen.items():
-            mask = level_of == self._non_base.index(level)
+        for level, part in level_parts(self, _level_labels(self, x_cat)):
+            if (unseen := self._unseen.get(level)) is None:
+                continue
+            mask = part > 0.0
             rows = self._held_rows(x_spline[mask], self._level_clip.get(level, (-np.inf, np.inf)))
             size = np.linalg.norm(rows, axis=1)
             moved = rows @ unseen - self._unseen_constant.get(level, 0.0)
-            found[mask] = np.linalg.norm(moved, axis=1) > tolerance * size
+            found[mask] |= np.linalg.norm(moved, axis=1) > tolerance * size
         return found
 
     def _score_resolved(
@@ -1783,27 +1832,24 @@ class SplineCategorical:
             at, values = pd.factorize(x_spline, use_na_sentinel=False)
             if values.size * width <= x_spline.size:
                 # Column 0 holds zeros for the base level and any label with no curve.
-                table = np.zeros((values.size, width))
-                table[:, 1:] = self.level_log_deviations(values, beta)
+                table = np.column_stack([np.zeros(values.size), self.curves_read(values, beta)])
                 # Match distinct labels as the row-by-row route does; missing labels code as -1
                 # and index the trailing zero entry.
                 label_of, labels = pd.factorize(x_cat)
-                column = np.zeros(len(labels) + 1, dtype=np.intp)
-                for j, level in enumerate(self._non_base, start=1):
-                    column[np.flatnonzero(labels == level)] = j
-                return table[at, column[label_of]]
+                return table[at, np.append(self._curve_of(labels) + 1, 0)[label_of]]
         B = sp.csr_matrix(self._raw_rows(x_spline))
         out = np.zeros(len(x_spline), dtype=np.float64)
 
-        for level, beta_raw in self._level_raw_coefficients(beta):
-            mask = x_cat == level
+        curves = zip(level_parts(self, x_cat), self._level_raw_coefficients(beta), strict=True)
+        for (level, part), (_, beta_raw) in curves:
+            mask = part > 0.0
             if not np.any(mask):
                 continue
             clip = getattr(self, "_level_clip", {}).get(level)
             # A level held past a separated range reads its curve at the
             # clipped covariate there, as its rows did when it was fitted.
             rows_basis = B[mask] if clip is None else self._held_rows(x_spline[mask], clip)
-            out[mask] = np.asarray(rows_basis @ beta_raw, dtype=np.float64).ravel()
+            out[mask] += part[mask] * np.asarray(rows_basis @ beta_raw, dtype=np.float64).ravel()
         return out
 
     def _level_coefficient_maps(self) -> Iterator[tuple[str, NDArray | None, int]]:
@@ -1873,36 +1919,38 @@ class SplineCategorical:
             out[:, j] = np.asarray(basis @ beta_raw, dtype=np.float64).ravel()
         return out
 
+    def curves_read(self, x: NDArray, beta: NDArray) -> NDArray:
+        """Return :meth:`level_log_deviations` with the averaged blank column appended last."""
+        curves, shares = self.level_log_deviations(x, beta), self._blank_shares.get(self.cat_name)
+        return curves if shares is None else np.column_stack([curves, curves @ shares])
+
+    def _curve_of(self, labels: NDArray) -> NDArray[np.intp]:
+        """Return each resolved label's column index in :meth:`curves_read`, or ``-1`` if absent."""
+        index = np.full(len(labels), -1, dtype=np.intp)
+        for j, level in enumerate([*self._non_base, *[LEVEL] * len(self._blank_shares)]):
+            index[np.flatnonzero(labels == level)] = j
+        return index
+
     def level_index(self, x_cat: NDArray) -> NDArray:
         """Each row's position ``j`` in ``_non_base``, or -1 for a row of the base level.
 
         The labels are routed as ``score`` routes them -- grouping, unseen
         policy and all -- so this is the level a row's curve is read for.
         """
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
-        index = np.full(len(x_cat), -1, dtype=np.intp)
-        for j, level in enumerate(self._non_base):
-            index[x_cat == level] = j
-        return index
+        index = self._curve_of(_level_labels(self, x_cat))
+        return np.where(index < len(self._non_base), index, -1)
 
     def banded_deviation(self, band: NDArray, x_cat: NDArray, cells: NDArray) -> NDArray:
-        """Each row's cell: ``cells[band, j]`` for a row of non-base level ``j``, 0 for any other.
+        """Return ``cells[band, j]`` for non-base level ``j``, 0 for base, or blank average.
 
-        ``cells`` is ``(bands, len(non_base))`` in ``_non_base`` order and
-        ``band`` gives each row's band; the row's level is :meth:`level_index`,
-        so a table of cells rates a row on the level its curve would have been
-        read for.
+        Averaged blank rows weight the non-base cells by their factor shares. ``cells`` has
+        shape ``(bands, len(non_base))`` in ``_non_base`` order and ``band`` gives each row's
+        band; participation weights come from ``level_parts()``.
         """
-        index = self.level_index(x_cat)
         out = np.zeros(len(band), dtype=np.float64)
-        rows = index >= 0
-        out[rows] = cells[band[rows], index[rows]]
+        for j, (_, part) in enumerate(level_parts(self, _level_labels(self, x_cat))):
+            rows = part > 0.0
+            out[rows] += part[rows] * cells[band[rows], j]
         return out
 
     def reconstruct(self, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
@@ -1926,22 +1974,16 @@ class SplineCategorical:
         }
 
 
-def _held_to_level_ranges(spec: Any, x: NDArray, labels: NDArray) -> NDArray:
-    """``x`` with each separated level's rows held to the range they covered at fit.
+def _held_to_level_range(spec: Any, level: Hashable, x: Any) -> Any:
+    """Return ``x`` clamped to ``level``'s held range, for both own rows and averaged blanks.
 
-    A ``NumericCategorical`` or ``PolynomialCategorical`` level whose curve
-    separates (``separation.separated_slopes``) is held beyond its rows'
-    range, as ``extrapolation="clip"`` holds a spline.  A model saved before 0.41
-    has no such record and predicts as it did.
+    A ``NumericCategorical`` or ``PolynomialCategorical`` level whose curve separates
+    (``separation.separated_slopes``) is held beyond its training range, as
+    ``extrapolation="clip"`` holds a spline. Older saves without ``_separated_ranges``
+    return ``x`` unchanged.
     """
-    ranges = getattr(spec, "_separated_ranges", None)
-    if not ranges:
-        return x
-    x = np.array(x, dtype=np.float64, copy=True)
-    for level, (lo, hi) in ranges.items():
-        rows = labels == level
-        x[rows] = np.clip(x[rows], lo, hi)
-    return x
+    ranges = getattr(spec, "_separated_ranges", None) or {}
+    return np.clip(x, *ranges[level]) if level in ranges else x
 
 
 # ── PolynomialCategorical ─────────────────────────────────────
@@ -1960,6 +2002,9 @@ class PolynomialCategorical:
     the level-conditional weights, and no per-level re-orthogonalization
     is attempted.
     """
+
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
+    _blank_shares: Mapping = {}
 
     def __init__(self, poly_name: str, cat_name: str):
         self.poly_name = poly_name
@@ -1989,6 +2034,11 @@ class PolynomialCategorical:
                 f"PolynomialCategorical({self.poly_name!r}, {self.cat_name!r}) is not built."
             )
         return self._poly.transform(x_poly)
+
+    def _level_basis(self, level: Hashable, x_poly: NDArray, P: NDArray) -> NDArray:
+        """Return ``level``'s polynomial basis at ``x_poly``, re-evaluating ``P`` if range-held."""
+        held = _held_to_level_range(self, level, x_poly)
+        return P if held is x_poly else self._poly_basis(held)
 
     def build(
         self,
@@ -2030,13 +2080,11 @@ class PolynomialCategorical:
             context=self.cat_name,
         )
         P = self._poly_basis(x_poly)
-
-        groups: list[GroupInfo] = []
-        for level in self._non_base:
-            indicator = (x_cat == level).astype(np.float64)
-            P_level = P * indicator[:, None]
-            groups.append(GroupInfo(columns=P_level, n_cols=self._n_poly_cols))
-        return groups
+        self._blank_shares = factor_shares(self, parent_specs)
+        return [
+            GroupInfo(columns=P * part[:, None], n_cols=self._n_poly_cols)
+            for _, part in level_parts(self, x_cat)
+        ]
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
         """Refuse a cap on the factor that reaches this term (``_reach.UnreachableError``).
@@ -2054,42 +2102,26 @@ class PolynomialCategorical:
 
     def transform(self, x_poly: NDArray, x_cat: NDArray) -> NDArray:
         x_poly = np.asarray(x_poly, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
-        x_poly = _held_to_level_ranges(self, x_poly, x_cat)
+        x_cat = _level_labels(self, x_cat)
         P = self._poly_basis(x_poly)
-
-        blocks = []
-        for level in self._non_base:
-            indicator = (x_cat == level).astype(np.float64)
-            blocks.append(P * indicator[:, None])
-        return np.hstack(blocks)
+        parts = level_parts(self, x_cat)
+        return np.hstack(
+            [self._level_basis(level, x_poly, P) * part[:, None] for level, part in parts]
+        )
 
     def score(self, x_poly: NDArray, x_cat: NDArray, beta: NDArray) -> NDArray:
         x_poly = np.asarray(x_poly, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
-        x_poly = _held_to_level_ranges(self, x_poly, x_cat)
+        x_cat = _level_labels(self, x_cat)
         P = self._poly_basis(x_poly)
         beta = np.asarray(beta, dtype=np.float64).ravel()
         out = np.zeros(len(x_poly), dtype=np.float64)
         offset = 0
-        for level in self._non_base:
+        for level, part in level_parts(self, x_cat):
             b_level = beta[offset : offset + self._n_poly_cols]
             offset += self._n_poly_cols
-            mask = x_cat == level
-            if np.any(mask):
-                out[mask] = P[mask] @ b_level
+            rows = part > 0.0
+            if np.any(rows):
+                out[rows] += part[rows] * (self._level_basis(level, x_poly, P)[rows] @ b_level)
         return out
 
     def reconstruct(self, beta: NDArray, n_points: int = 200) -> dict[str, Any]:
@@ -2102,17 +2134,13 @@ class PolynomialCategorical:
         """
         x_grid = np.linspace(self._lo, self._hi, n_points)
         P_grid = self._poly_basis(x_grid)
-        held = getattr(self, "_separated_ranges", None) or {}
 
         per_level: dict[str, dict[str, Any]] = {}
         offset = 0
         for level in self._non_base:
             b_level = beta[offset : offset + self._n_poly_cols]
             offset += self._n_poly_cols
-            P_level = (
-                P_grid if level not in held else self._poly_basis(np.clip(x_grid, *held[level]))
-            )
-            log_rels = P_level @ b_level
+            log_rels = self._level_basis(level, x_grid, P_grid) @ b_level
             per_level[level] = {
                 "log_relativity": log_rels,
                 "relativity": np.exp(log_rels),
@@ -2143,6 +2171,8 @@ class NumericCategorical:
     # Fitted numeric average (where the factor's levels are reported) and display step;
     # ``None`` when absent from an older save, in which case levels are reported at 0.
     _number: NumberScale | None = None
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
+    _blank_shares: Mapping = {}
 
     def __init__(self, num_name: str, cat_name: str):
         self.num_name = num_name
@@ -2191,6 +2221,7 @@ class NumericCategorical:
             cat_spec,
             context=self.cat_name,
         )
+        self._blank_shares = factor_shares(self, parent_specs)
         there = np.isfinite(x_num)
         mass = None if sample_weight is None else np.asarray(sample_weight)[there]
         self._number = number_scale(x_num[there], mass)
@@ -2200,12 +2231,7 @@ class NumericCategorical:
             rows, _ = knot_geometry_data(x_num, sample_weight)
             self._num_range = num_spec.held_range(float(rows.min()), float(rows.max()))
 
-        cols = []
-        for level in self._non_base:
-            indicator = (x_cat == level).astype(np.float64)
-            cols.append(x_num * indicator)
-
-        columns = np.column_stack(cols)
+        columns = np.column_stack([x_num * part for _, part in level_parts(self, x_cat)])
         return GroupInfo(columns=columns, n_cols=len(self._non_base))
 
     def _reach_corners(self, parent: str, spec: Any, partner: Any, intervals: int) -> Any:
@@ -2229,53 +2255,39 @@ class NumericCategorical:
 
     def transform(self, x_num: NDArray, x_cat: NDArray) -> NDArray:
         x_num = np.asarray(x_num, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
-        x_num = _held_to_level_ranges(self, x_num, x_cat)
-
-        cols = []
-        for level in self._non_base:
-            indicator = (x_cat == level).astype(np.float64)
-            cols.append(x_num * indicator)
+        x_cat = _level_labels(self, x_cat)
+        parts = level_parts(self, x_cat)
+        cols = [_held_to_level_range(self, level, x_num) * part for level, part in parts]
         return np.column_stack(cols)
 
     def score(self, x_num: NDArray, x_cat: NDArray, beta: NDArray) -> NDArray:
         x_num = np.asarray(x_num, dtype=np.float64).ravel()
-        x_cat = _categorical_predict_labels(
-            x_cat,
-            grouping=self._cat_grouping,
-            universe=self._cat_levels,
-            unseen=self._cat_unseen,
-            context=self.cat_name,
-        )
-        x_num = _held_to_level_ranges(self, x_num, x_cat)
+        x_cat = _level_labels(self, x_cat)
         beta = np.asarray(beta, dtype=np.float64).ravel()
         out = np.zeros(len(x_num), dtype=np.float64)
-        for i, level in enumerate(self._non_base):
-            mask = x_cat == level
-            if np.any(mask):
-                out[mask] = x_num[mask] * beta[i]
+        for (level, part), slope in zip(level_parts(self, x_cat), beta, strict=True):
+            rows = part > 0.0
+            if np.any(rows):
+                out[rows] += _held_to_level_range(self, level, x_num[rows]) * part[rows] * slope
         return out
 
+    def by_level(self, slopes: NDArray) -> dict[Any, float]:
+        """Return each non-base level's value from ``slopes``, plus the averaged blank if active."""
+        levels, shares = self._non_base, self._blank_shares.get(self.cat_name)
+        if shares is not None:
+            levels, slopes = [*levels, LEVEL], np.append(slopes, shares @ slopes)
+        return dict(zip(levels, slopes.tolist(), strict=True))
+
     def reconstruct(self, beta: NDArray) -> dict[str, Any]:
-        log_rels_per_unit: dict[str, float] = {}
-        rels_per_unit: dict[str, float] = {}
-        for i, level in enumerate(self._non_base):
-            b = float(beta[i])
-            log_rels_per_unit[level] = b
-            rels_per_unit[level] = float(np.exp(b))
+        log_rels_per_unit = self.by_level(np.ravel(beta))
+        rels_per_unit = {level: float(np.exp(b)) for level, b in log_rels_per_unit.items()}
         return {
             "levels": self._non_base,
             "base_level": self._base_level,
             "log_relativities_per_unit": log_rels_per_unit,
             "relativities_per_unit": rels_per_unit,
             # a level whose slope separates at fit is held to its rows' range
-            # (``_held_to_level_ranges``); the per-unit rate is that of the
+            # (``_held_to_level_range``); the per-unit rate is that of the
             # curve inside it, and the line stops there
             "held_ranges": dict(getattr(self, "_separated_ranges", None) or {}),
             "interaction": True,
@@ -2291,10 +2303,8 @@ def average_numbers(name: Any, interaction_specs: Any) -> dict[Any, NDArray]:
     or the model stores no numeric averages.
     """
     return {
-        pair: _held_to_level_ranges(
-            spec,
-            np.full(len(spec._non_base), spec._number.centre),
-            np.array(spec._non_base, object),
+        pair: np.array(
+            [_held_to_level_range(spec, level, spec._number.centre) for level in spec._non_base]
         )
         for pair, spec in (interaction_specs or {}).items()
         if isinstance(spec, NumericCategorical)
@@ -2316,12 +2326,12 @@ def average_note(name: Any, interaction_specs: Any) -> str:
 def slopes_at_averages(
     name: Any, interaction_specs: Any, groups: Any, beta: NDArray
 ) -> dict[Any, float]:
-    """Return the total log-effect shift added to each non-base level at ``average_numbers``."""
+    """Return total log-effect shifts at ``average_numbers``, keyed by non-base level and blank."""
     added: dict[Any, float] = {}
     for pair, average in average_numbers(name, interaction_specs).items():
         slopes = np.concatenate([beta[g.sl] for g in groups if g.feature_name == pair])
-        for level, at in zip(interaction_specs[pair]._non_base, average * slopes, strict=True):
-            added[level] = added.get(level, 0.0) + float(at)
+        for level, at in interaction_specs[pair].by_level(average * slopes).items():
+            added[level] = added.get(level, 0.0) + at
     return added
 
 
@@ -2342,64 +2352,56 @@ def _pair_codes(
     """
     from superglm.features.categorical import _codes_against
 
-    return _grid_codes(
-        _codes_against(x_cat1, non_base1), _codes_against(x_cat2, non_base2), len(non_base2)
-    )
-
-
-def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
-    """Map pre-coded parent non-base indices onto flat pair codes, or ``-1`` off the grid."""
+    idx1, idx2 = _codes_against(x_cat1, non_base1), _codes_against(x_cat2, non_base2)
     on_grid = (idx1 >= 0) & (idx2 >= 0)
-    return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
+    return np.where(on_grid, idx1 * len(non_base2) + idx2, -1).astype(np.intp, copy=False)
 
 
-def _unseen_shifts(nested: NDArray, blanks: NDArray) -> NDArray:
-    """Return orthonormal shifts of ``nested`` main effects unseen by ``blanks``, one per column.
+def blank_weights(
+    shares: Sequence[NDArray], mass: NDArray, told: NDArray[np.bool_]
+) -> tuple[NDArray, NDArray, NDArray]:
+    """Return blank-pair indices, cell weights and undetermined flags for a two-factor crossing.
 
-    A nested level has no non-blank training row at the other factor's base level, so its
-    crossed cells can cancel a shift of its main effect on every non-blank row. ``nested``
-    marks non-base main-effect columns of both parents; ``blanks`` holds the distinct
-    blank training rows over those columns (and may be empty).
-    """
-    shifts = np.zeros((len(nested), np.count_nonzero(nested)))
-    shifts[nested] = np.eye(shifts.shape[1])
-    # Use working precision so a rare level with a tiny blank-row share still counts as seen.
-    return shifts @ scipy.linalg.null_space(blanks[:, nested]) if len(blanks) else shifts
+    ``shares`` holds each factor's level shares for a blank (base first), ``mass`` holds
+    each pair's row weight, and ``told`` marks pairs with informative rows (base first,
+    blank last). Returned ``pairs`` index the blank entries of ``told``.
 
-
-def _copied_cells(shifts: NDArray, first: NDArray, second: NDArray) -> NDArray:
-    """Return indices of occupied crossed cells to drop, one per independent cell shift.
-
-    ``first`` and ``second`` give each occupied cell's two main-effect column indices in
-    ``shifts``. Two levels that occur only together shift oppositely and move no cell,
-    leaving that data alias to the solver.
-    """
-    moved = shifts[first] + shifts[second]
-    r, order = scipy.linalg.qr(moved.T, mode="r", pivoting=True)
-    # Columns of shifts have unit length, so compare |diag(r)| against factor_rcond directly.
-    return order[: np.count_nonzero(np.abs(np.diag(r)) > SHARED_RANK_POLICY.factor_rcond)]
-
-
-def _open_blanks(shifts: NDArray, *parents: Any) -> NDArray[np.bool_]:
-    """Return a boolean mask of averaged blank pairs whose prediction reads an unseen shift.
-
-    Each axis orders the base level first, then the non-base levels, then the blank slot
-    last. A blank pair reads the parents' main effects with no crossed cell, so a non-zero
-    projection onto ``shifts`` means the training rows leave its prediction undetermined.
+    Each blank weights estimated cells by its factor shares, substituting the
+    ``mass``-weighted least-squares additive two-way fit to the estimated cells for any
+    unestimated cell (estimable marginal means: Searle, Speed and Milliken, *Am. Stat.*
+    34(4), 1980). The resulting cell weights preserve both parents' shares, so a blank's
+    design row is that weighted sum of cell rows. A level seen only beside blanks keeps its
+    own effect there while its missing cells take the other levels' pattern; a level with
+    rows but no informative non-blank cell is left to its own effect. A blank pair is marked
+    open when estimated cells split into disconnected components whose shares differ, or
+    when a level's informative rows all occur beside that blank.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
-    base = np.zeros((1, shifts.shape[1]))
-    one, two = (
-        np.vstack([base, own, spec._blank.row @ own if reads_average(spec) else base])
-        for spec, own in zip(parents, np.split(shifts, [len(parents[0]._non_base)]), strict=True)
-    )
-    found = np.zeros((len(one), len(two)), dtype=np.bool_)
-    if reads_average(parents[1]):
-        found[:, -1] = np.linalg.norm(one + two[-1], axis=1) > PREDICTION_TOLERANCE
-    if reads_average(parents[0]):
-        found[-1] = np.linalg.norm(one[-1] + two, axis=1) > PREDICTION_TOLERANCE
-    return found
+    n1, n2 = map(len, shares)
+    pairs = np.flatnonzero(np.pad(np.zeros((n1, n2)), (0, 1), constant_values=1.0))
+    i, j = np.divmod(pairs, n2 + 1)
+    one, two = np.vstack([np.eye(n1), shares[0]])[i], np.vstack([np.eye(n2), shares[1]])[j]
+    met, mass, told = told[i, j], mass[:n1, :n2], told[:n1, :n2]
+
+    def of_level(first, second):
+        return np.append(first, False)[i] | np.append(second, False)[j]
+
+    alone = of_level(~mass.any(axis=1), ~mass.any(axis=0))
+    bare1, bare2 = (mass.any(axis=axis) & ~told.any(axis=axis) for axis in (1, 0))
+    gone = ~(told | bare1[:, None] | bare2)
+    lost = np.hstack([one * (two @ gone.T), two * (one @ gone)])
+    beside, lost[alone] = lost[alone], 0.0
+    mass = np.where(told, mass, 0.0)
+    links = np.block([[np.diag(mass.sum(axis=1)), mass], [mass.T, np.diag(mass.sum(axis=0))]])
+    links += (mass.sum() or 1.0) * beside.T @ beside
+    # Scaled to a unit diagonal, so that rare cells do not decide the rank.
+    size = np.where(np.diag(links) > 0.0, np.diag(links), np.inf) ** -0.5
+    effects = (lost * size) @ scipy.linalg.pinvh(size[:, None] * links * size) * size
+    is_open = np.abs(effects @ links - lost).max(axis=1) > PREDICTION_TOLERANCE
+    corrected = mass * (effects[:, :n1, None] + effects[:, None, n1:])
+    weights = told * one[:, :, None] * two[:, None, :] + corrected
+    return pairs, weights, is_open | (met & of_level(bare1, bare2))
 
 
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
@@ -2474,8 +2476,12 @@ class CategoricalInteraction:
     _bounded_groups_at_fit: tuple[bool, bool, bool] = (False, False, False)
     # The interaction its cap is against (``given_curve.read_given_crossing``).
     _given: Any = (None, None)
-    # Mask of averaged blank pairs left undetermined at fit time (``_open_blanks``), or None.
+    # Mask of averaged blank pairs left undetermined at fit time (``blank_weights``), or None.
     _open_blanks_at_fit: NDArray | None = None
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
+    _blank_shares: Mapping = {}
+    # Sparse design rows for all level pairs ordered by ``_pair_places``, including blank pairs.
+    _pair_rows: Any = None
 
     def __init__(
         self,
@@ -2523,8 +2529,9 @@ class CategoricalInteraction:
         parent_specs: dict,
         sample_weight: NDArray | None = None,
         alias_prune: bool = True,
+        informative: Sequence[NDArray[np.bool_]] = (),
     ) -> GroupInfo:
-        from superglm.features.categorical import Categorical, _codes_against
+        from superglm.features.categorical import Categorical
 
         cat1_spec = parent_specs[self.cat1_name]
         cat2_spec = parent_specs[self.cat2_name]
@@ -2546,37 +2553,53 @@ class CategoricalInteraction:
         )
         # One-hot over the occupied cells, carried as codes so the builder makes a
         # CategoricalGroupMatrix and reaches the structured Gram kernels.
-        idx1 = _codes_against(x_cat1, self._non_base1)
-        idx2 = _codes_against(x_cat2, self._non_base2)
-        nb2 = len(self._non_base2)
-        codes = _grid_codes(idx1, idx2, nb2)
+        place, nb2 = self._pair_places(x_cat1, x_cat2), len(self._non_base2)
 
-        positive = (
-            np.ones(len(codes), bool) if sample_weight is None else np.asarray(sample_weight) > 0
-        )
         # Record every observed cell, including base-level cells not represented by fitted columns.
         # Blank rows reading an averaged categorical parent belong to no cell.
-        blank1, blank2 = off_every_level(cat1_spec, x_cat1), off_every_level(cat2_spec, x_cat2)
-        out = blank1 | blank2
-        cells = ((idx1 + 1) * (nb2 + 1) + idx2 + 1)[positive & ~out]
-        seen = np.bincount(cells, minlength=(len(self._non_base1) + 1) * (nb2 + 1)) > 0
+        weight = np.ones(len(place)) if sample_weight is None else np.asarray(sample_weight)
+        size = (len(self._non_base1) + 2) * (nb2 + 2)
 
-        def met() -> NDArray[np.intp]:
-            at1, at2 = np.where(blank1, -1, idx1 + 1), np.where(blank2, nb2 + 1, idx2 + 1)
-            return np.unique((at1 * (nb2 + 2) + at2)[positive & out])
+        def met(rows: NDArray[np.bool_]) -> NDArray[np.bool_]:
+            return np.bincount(place[rows], minlength=size).reshape(-1, nb2 + 2) > 0
 
-        self._place_cells(seen.reshape(-1, nb2 + 1), cat1_spec, cat2_spec, met, alias_prune)
-        if self._grid_to_col is not None:
-            codes = np.where(codes >= 0, self._grid_to_col[np.maximum(codes, 0)], -1)
-
+        seen = met(weight > 0)
+        self._place_cells(seen[:-1, :-1], alias_prune)
+        width = len(self._pairs)
+        column = np.arange(width) if self._grid_to_col is None else self._grid_to_col
+        code_of = np.pad(column.reshape(-1, nb2), 1, constant_values=-1).ravel()
+        codes, support = code_of[place], None
+        if self._blank_shares:
+            told = np.all([seen, *map(met, informative)], axis=0)
+            mass = np.bincount(place, weight, size).reshape(told.shape)
+            pairs, weights, is_open = blank_weights(self.full_shares(), mass, told)
+            read = sp.csr_matrix(weights[:, 1:, 1:].reshape(len(pairs), -1)[:, column >= 0])
+            code_of[code_of < 0] = width  # Zero row, followed by rows for pairs with a blank.
+            code_of[pairs] = width + 1 + np.arange(len(pairs))
+            self._pair_rows = sp.vstack([sp.eye(width + 1, width), read], format="csr")[code_of]
+            if is_open.any():
+                is_open = np.isin(np.arange(size), pairs[is_open]).reshape(told.shape)
+                self._open_blanks_at_fit = is_open
+                warn_feature(
+                    "informative level pairs do not determine every blank-row prediction: they "
+                    "split into disconnected groups sharing no level, or a level's informative "
+                    "rows all occur beside a blank. Those blank-row predictions depend on the "
+                    "base levels and carry no standard error. Refit with missing='level' to "
+                    "estimate blank rows separately.",
+                    f"{self.cat1_name}:{self.cat2_name}",
+                )
+            if len(gap := np.flatnonzero(np.isin(place, pairs))):
+                met_pairs, at = np.unique(place[gap], return_inverse=True)
+                support = coded_support(codes, gap, self._pair_rows[met_pairs].toarray(), at)
         # Report the width this term spans alongside the emitted width (the
         # identifiable rank).  Whether the group-lasso ``sqrt(p_g)`` weight and the df
         # ledger price the rank (``group_pricing="rank"``, default) or the spanned width
         # is the builder's decision (``_predictor_compiler._priced_group_dimension``).
         return GroupInfo(
             columns=None,
-            n_cols=len(self._pairs),
+            n_cols=width,
             cat_codes=codes,
+            row_support=support,
             penalty_width=len(self._all_pairs),
         )
 
@@ -2587,6 +2610,9 @@ class CategoricalInteraction:
         self._cat1_grouping, self._cat2_grouping = cat1_spec._grouping, cat2_spec._grouping
         self._cat1_levels, self._cat2_levels = list(cat1_spec._levels), list(cat2_spec._levels)
         self._cat1_unseen, self._cat2_unseen = cat1_spec.unseen, cat2_spec.unseen
+        self._blank_shares = factor_shares(
+            self, {self.cat1_name: cat1_spec, self.cat2_name: cat2_spec}
+        )
         self._pairs = [(lev1, lev2) for lev1 in self._non_base1 for lev2 in self._non_base2]
         if not self._pairs:
             raise ValueError(
@@ -2597,16 +2623,11 @@ class CategoricalInteraction:
     def _place_cells(
         self,
         seen: NDArray[np.bool_],
-        cat1_spec: Any,
-        cat2_spec: Any,
-        blank_pairs: Callable[[], NDArray[np.intp]],
         alias_prune: bool = True,
     ) -> None:
-        """Prune unobserved and aliased non-base pairs, recording cell maps and open blank shifts.
+        """Prune unobserved and aliased non-base pairs, recording cell maps.
 
-        ``seen`` flags occupied cells with each parent's base level at index ``0``. ``blank_pairs``
-        returns distinct codes ``i * (n_2 + 2) + j`` for rows where a parent reads its blank
-        average (coded ``-1`` for the first parent and ``n_2 + 1`` for the second).
+        ``seen`` flags occupied cells with each parent's base level at index ``0``.
         """
         # Prune the cells this fit cannot identify, as Categorical.build pins levels
         # with no effective rows:
@@ -2618,11 +2639,9 @@ class CategoricalInteraction:
         #   non-base level of one parent sits on the other parent's non-base grid, its
         #   main effect matches the sum of its occupied cells on every non-blank row.
         #   Dropping one cell per nested level matches earliest-representative zeroing
-        #   without forcing the dense streamed-QR fallback. When either parent reads
-        #   averaged blanks (which carry main-effect shares without a crossed cell),
-        #   ``_open_blanks`` records blank pairs that read any unseen nested shift, and
-        #   if blank training rows are present, ``_copied_cells`` drops one cell per
-        #   independent unseen shift that moves a cell.
+        #   without forcing the dense streamed-QR fallback. Averaged blank rows do not affect
+        #   this rule: they combine occupied cell rows, and any residual from ``blank_weights``
+        #   lies in the retained main-effect space.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs, n_pairs = list(self._pairs), len(self._pairs)
@@ -2635,20 +2654,7 @@ class CategoricalInteraction:
         nested = np.r_[
             seen[1:, 1:].any(axis=1) & ~seen[1:, 0], seen[1:, 1:].any(axis=0) & ~seen[0, 1:]
         ]
-        pruned, met = alias_prune and nested.any(), np.empty(0, dtype=np.intp)
-        if pruned and (reads_average(cat1_spec) or reads_average(cat2_spec)):
-            width, met = nb2 + 2, blank_pairs()
-            blanks = main_rows(
-                (cat1_spec, [self._base1, *self._non_base1, LEVEL], met // width),
-                (cat2_spec, [self._base2, *self._non_base2, LEVEL], met % width),
-            )[:, 1:]
-            shifts = _unseen_shifts(nested, blanks)
-            self._open_blanks_at_fit = _open_blanks(shifts, cat1_spec, cat2_spec)
-        if len(met):
-            cells = np.flatnonzero(grid_occupied)
-            mains = cells // nb2, len(self._non_base1) + cells % nb2
-            drop[cells[_copied_cells(shifts, *mains)]] = True
-        elif pruned:
+        if alias_prune and nested.any():
             grid = np.arange(n_pairs).reshape(-1, nb2)
             lines = [*grid, *grid.T]
             for level in np.flatnonzero(nested):
@@ -2718,6 +2724,26 @@ class CategoricalInteraction:
         never[seen] = never[-1] = False
         return never
 
+    def _pair_places(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray[np.intp]:
+        """Return each row's flat index ``i * (len(_non_base2) + 2) + j`` in the full pair grid.
+
+        Each axis places base at ``0``, non-base levels at ``1..len(_non_base)``, and an
+        averaged blank at the trailing slot ``len(_non_base) + 1``.
+        """
+        one, two = (
+            _codes_against(labels, [*own, *[LEVEL] * (name in self._blank_shares)]) + 1
+            for name, own, labels in zip(
+                self.parent_names, (self._non_base1, self._non_base2), (x_cat1, x_cat2), strict=True
+            )
+        )
+        return one * (len(self._non_base2) + 2) + two
+
+    def full_shares(self) -> list[NDArray[np.float64]]:
+        """Return each parent's blank-row level shares with base first (``[1, 0, ...]`` if none)."""
+        sides = zip(self.parent_names, (self._non_base1, self._non_base2), strict=True)
+        own = [self._blank_shares.get(name, np.zeros(len(levels))) for name, levels in sides]
+        return [np.append(1.0 - its.sum(), its) for its in own]
+
     def _pruned_codes(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
         """Row codes in EMITTED column space; ``-1`` off-grid or pruned.
 
@@ -2735,6 +2761,9 @@ class CategoricalInteraction:
 
     def prediction_cells(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray[np.intp]:
         """Validate parent labels and return each row's emitted interaction column index, or ``-1``."""
+        return self._pruned_codes(*self._predict_labels(x_cat1, x_cat2))
+
+    def _predict_labels(self, x_cat1: NDArray, x_cat2: NDArray) -> tuple[NDArray, NDArray]:
         x_cat1 = _categorical_predict_labels(
             x_cat1,
             grouping=self._cat1_grouping,
@@ -2749,18 +2778,24 @@ class CategoricalInteraction:
             unseen=self._cat2_unseen,
             context=self.cat2_name,
         )
-        return self._pruned_codes(x_cat1, x_cat2)
+        return x_cat1, x_cat2
 
     def transform(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray:
-        codes = self.prediction_cells(x_cat1, x_cat2)
+        labels = self._predict_labels(x_cat1, x_cat2)
+        if self._blank_shares:
+            return self._pair_rows[self._pair_places(*labels)].toarray()
+        codes = self._pruned_codes(*labels)
         out = np.zeros((len(codes), len(self._pairs)), dtype=np.float64)
         on_grid = codes >= 0
         out[np.flatnonzero(on_grid), codes[on_grid]] = 1.0
         return out
 
     def score(self, x_cat1: NDArray, x_cat2: NDArray, beta: NDArray) -> NDArray:
-        codes = self.prediction_cells(x_cat1, x_cat2)
+        labels = self._predict_labels(x_cat1, x_cat2)
         beta = np.asarray(beta, dtype=np.float64).ravel()
+        if self._blank_shares:
+            return (self._pair_rows @ beta[: len(self._pairs)])[self._pair_places(*labels)]
+        codes = self._pruned_codes(*labels)
         # Pad with a zero sink so the off-grid rows (-1) gather 0.0.
         beta_ext = np.zeros(len(self._pairs) + 1, dtype=np.float64)
         beta_ext[: len(self._pairs)] = beta[: len(self._pairs)]

@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         GroupMatrix,
         SplineCategoricalGroupMatrix,
     )
+    from ._level_partition import SharedRows
 else:
     GroupMatrix = Any
 
@@ -660,6 +661,7 @@ class _BlockWeightCache:
         "_profile",
         "_channel_scratch",
         "_cell_weights",
+        "_shared_rows",
         "_supports",
         "_sparse_grams",
         "_nonnegative_weights",
@@ -687,6 +689,7 @@ class _BlockWeightCache:
         self._profile = profile
         self._channel_scratch = np.empty(0)
         self._cell_weights: dict[tuple[int, int], NDArray] = {}
+        self._shared_rows: dict[tuple[int, ...], NDArray] = {}
         self._supports: dict[GroupMatrix, NDArray | FactorRows] = {}
         self._sparse_grams: dict[tuple[SparseSSPGroupMatrix, int], tuple] = {}
         self._nonnegative_weights: dict[int, tuple[NDArray, bool]] = {}
@@ -711,6 +714,7 @@ class _BlockWeightCache:
             "_hist_orientation",
             "_hist_retention",
             "_cell_weights",
+            "_shared_rows",
             "_supports",
             "_sparse_grams",
             "_nonnegative_weights",
@@ -901,6 +905,12 @@ class _BlockWeightCache:
         if not formed:
             _profile_count(self._profile, "block_cell_weight_reuses")
         return permuted
+
+    def shared_rows_gram(self, left: SharedRows, right: SharedRows, W: NDArray) -> NDArray:
+        """Return ``basis' W basis`` on shared tail rows, cached across level pairs sharing them."""
+        both = left.basis, left.codes, right.basis, right.codes  # Codes are of one set of rows.
+        store, key = self._shared_rows, tuple(map(id, (*both, W)))
+        return self._once(store, key, lambda: _support_support_raw_cross(*both, W[left.rows]))[0]
 
     def channel_accumulator(self, n_cells: int, width: int) -> NDArray:
         """One ``(n_cells, width)`` scratch per Gram build, grown to the largest request.
@@ -2291,12 +2301,17 @@ def _cross_gram_spline_categorical_spline_categorical(
     gm_i: SplineCategoricalGroupMatrix | DiscretizedSplineCategoricalGroupMatrix,
     gm_j: SplineCategoricalGroupMatrix | DiscretizedSplineCategoricalGroupMatrix,
     W: NDArray,
+    cache: _BlockWeightCache | None = None,
 ) -> NDArray:
     """Cross-gram between compact spline-category level groups."""
-    from ._level_partition import certified_disjoint
+    from ._level_partition import level_tails
 
-    if certified_disjoint(gm_i, gm_j):
+    tails = level_tails(gm_i, gm_j)
+    if tails is not None and None in tails:
         return np.zeros((gm_i.shape[1], gm_j.shape[1]))
+    if tails is not None:  # Disjoint own rows; only the shared tail rows overlap.
+        raw = (cache or _BlockWeightCache()).shared_rows_gram(*tails, W)
+        return tails[0].scale * tails[1].scale * (gm_i.R_inv.T @ raw @ gm_j.R_inv)
     same_cat_parent = getattr(gm_i, "spline_cat_feature", None) is not None and getattr(
         gm_i, "spline_cat_feature", None
     ) == getattr(gm_j, "spline_cat_feature", None)
@@ -2778,7 +2793,7 @@ def _cross_gram(
 
     if isinstance(gm_i, SplineCatTypes) and isinstance(gm_j, SplineCatTypes):
         t0 = perf_counter() if profile is not None else 0.0
-        result = _cross_gram_spline_categorical_spline_categorical(gm_i, gm_j, W)
+        result = _cross_gram_spline_categorical_spline_categorical(gm_i, gm_j, W, cache)
         _profile_elapsed(profile, "block_cross_spline_cat_spline_cat_s", t0)
         return result
     # Tensor × tensor (same marginals, e.g. decomposed bilinear/wiggly)

@@ -335,9 +335,8 @@ def test_a_level_held_in_a_search_beside_an_average_counts_as_in_a_fit(base, dis
 def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_average(quiet, base):
     """Detect genuinely separated levels and cells quietly under ``separation="ignore"`` beside an averaged factor.
 
-    Averaged blank rows neither hide truly separated columns nor trigger warnings on ``region``;
-    where a base-level cell shares only ``area``'s column and averaged blank rows in that area
-    carry responses, no column is separated.
+    Averaged blank rows neither hide separated columns nor emit false warnings on ``region``:
+    they contribute no evidence on boundary-only cells regardless of which region is base.
     """
     X, y, rows = book()
     X["area"] = np.where(np.arange(len(X)) % 3, "east", "west")
@@ -347,8 +346,7 @@ def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_avera
     fit = model(region, area, sg.s("age", k=8), *crossed, separation="ignore").fit_reml
     fitted, said, _ = warned(lambda: fit(X, y, **rows))
     assert not [text for text in said if "region" in text]
-    found = separated_columns(fitted, y, rows["sample_weight"])
-    assert bool(found) == ((quiet, base) != ("a cell", "D"))
+    assert separated_columns(fitted, y, rows["sample_weight"])
 
 
 # -- groupings, declared levels, bindings ------------------------------------------------

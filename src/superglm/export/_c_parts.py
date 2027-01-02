@@ -33,7 +33,7 @@ from superglm._row_arrays import LAST_SECOND
 from superglm.export._ppform import _EXACTNESS_TOLERANCE
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.hand_drawn import cuts_of
-from superglm.features.interaction import SplineCategorical
+from superglm.features.interaction import SplineCategorical, _level_labels
 from superglm.features.missing import LEVEL, labelled, own_blocks, reads_numbers, takes_blanks
 from superglm.features.numeric import Numeric
 from superglm.features.points import points_of
@@ -422,10 +422,10 @@ def _factor_part(model: Any, term: dict[str, Any], inputs: dict, size: float) ->
         degrees,
         *_axis(model._specs[number.column])[2:],
     )
-    rows = _pieces(term["name"], lambda x: ispec.level_log_deviations(x, own), axis, size)
+    rows = _pieces(term["name"], lambda x: ispec.curves_read(x, own), axis, size)
     spec = model._specs[ispec.cat_name]
     labels = [*factor.labels, _OTHER]
-    of = _by_level(lambda each: ispec.level_index(labelled(spec, each)), labels)
+    of = _by_level(lambda each: ispec._curve_of(_level_labels(ispec, labelled(spec, each))), labels)
     of = [-1 if math.isnan(curve) else int(curve) for curve in of]
     return Part(term["name"], number, tuple(rows), blank=0.0, values=tuple(of), by=factor)
 

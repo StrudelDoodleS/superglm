@@ -34,6 +34,7 @@ from superglm.features.missing import (
     LEVEL,
     blank_rows,
     check_numbers,
+    factor_shares,
     has_level,
     naming_blanks,
     reads_average,
@@ -126,6 +127,8 @@ def _why_not(spec: Any, every: Mapping[Hashable, Any]) -> str:
     if isinstance(spec, NumericInteraction | NumericCategorical):
         blanks = [takes_blanks(every.get(parent)) for parent in spec.parent_names]
         return "an interaction of a number where a parent takes blanks" if any(blanks) else ""
+    if factor_shares(spec, every):
+        return "an interaction of a factor whose blank rows read its levels' average"
     return ""
 
 

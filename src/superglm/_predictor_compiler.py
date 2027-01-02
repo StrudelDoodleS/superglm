@@ -24,6 +24,7 @@ from superglm._frame import EagerFrame
 from superglm._group_matrix._group_matrix_bins import discretize_positive_support, one_value_a_bin
 from superglm._group_matrix._group_matrix_core import _bincount_levels
 from superglm._group_matrix._group_matrix_support import gather_rows
+from superglm._group_matrix._level_partition import certify_level_partitions
 from superglm._parallel import pooled_map
 from superglm._warn import feature_build_messages, warn_caller, warn_feature
 from superglm.features._change_point_rows import stretch_at, stretches_to_find
@@ -80,6 +81,7 @@ from superglm.features.missing import (
     numbers_of,
     off_stretches,
     placed,
+    reads_average,
     refuse_blanks,
     require_pair,
     require_value,
@@ -1319,6 +1321,8 @@ def _exact_interaction_build(
         # what a main effect can absorb from a cell, so no occupied cell is dropped as a copy.
         capped = any(rules_of(parent_specs[each]) for each in ispec.parent_names) or rules_of(ispec)
         kwargs["alias_prune"] = build.alias_prune and not capped
+        if any(reads_average(parent_specs[each]) for each in ispec.parent_names):
+            kwargs["informative"] = [rows for _, rows in build.stops]
     separation = _curve_separation(build, ispec)
     if separation is not None:
         kwargs["separation"] = separation
@@ -1921,6 +1925,8 @@ def compile_predictor_design(
     attach_interaction_rows(specs, interaction_specs, assembly.groups, assembly.matrices)
     validate_term_name_namespace(specs, interaction_specs)
     validate_fitted_group_names(assembly.groups)
+    if any(getattr(spec, "_blank_shares", None) for spec in interaction_specs.values()):
+        certify_level_partitions(assembly.matrices, n, shared_only=True)
     compiled = CompiledPredictorDesign(
         design=DesignMatrix(assembly.matrices, n, assembly.width),
         groups=tuple(assembly.groups),

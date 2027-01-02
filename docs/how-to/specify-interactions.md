@@ -104,7 +104,7 @@ margin already lives on at most one score point per level and there is nothing
 for binning to compress. Such pairs also screen — as `ti`, `spline_cat` and
 `spline_numeric` rows on the mapped scores; see [Interaction Screening](screen-interactions.md).
 
-When interaction parents opt in to blank values (`missing="level"` or `"average"`), a categorical parent's fitted `(missing)` level interacts like any other level (with its own cells or deviation curve), while a categorical blank with no fitted level contributes `1.0`. A blank linear `Numeric` parent evaluates at its training average in the pair, and a blank spline, polynomial or ordered parent contributes `1.0` so the prediction is the two main effects alone. Any pair with no training row holding values in both columns is refused; see [Rate policies with a blank value](rate-blank-values.md).
+When interaction parents opt in to blank values (`missing="level"` or `"average"`), a categorical parent's fitted `(missing)` level interacts like any other level (with its own cells, slope or deviation curve), while an averaged categorical blank weights every level's cells, slope or curve by that level's share, matching the main effect so its prediction on the linear-predictor scale is the share-weighted average of its levels' predictions at the same partner value. In a two-factor interaction, a pair of levels with no rows or no informative responses enters that average at the additive main-effects value fitted by weighted least squares to the estimated pairs. A blank linear `Numeric` parent evaluates at its training average in the pair, and a blank spline, polynomial or ordered parent contributes `1.0` so the prediction is the two main effects alone. Any pair with no training row holding values in both columns is refused; see [Rate policies with a blank value](rate-blank-values.md).
 
 ## A yearly trend that varies along a curve
 
@@ -1250,10 +1250,10 @@ A crossed cell whose separating directions are all blocked by capped or
 penalised parents (or a selection penalty on the crossed term, or a cap that
 reaches it with `.with_interactions`) is exempt as
 well; a cell that can still separate through unpenalised, uncapped parents or
-its own free cross column is still reported. Where a parent reads blank rows as
-the average (`missing="average"`), blank rows with responses can also tie down
-a cell that has no free cross column of its own, leaving it estimable with
-standard errors and no warning.
+its own free cross column is still reported. Where a categorical parent reads
+blank rows as the average (`missing="average"`), blank rows belong to no crossed
+cell and weight only estimated cells, so blank training rows do not tie down a
+boundary-only cell.
 That exemption covers these categorical cells only: the spline-by-factor hold
 described below applies to a term whatever penalty bounds it.
 A cell with few rows but at least one positive response is *not* separated

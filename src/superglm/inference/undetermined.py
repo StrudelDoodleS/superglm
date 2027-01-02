@@ -202,9 +202,11 @@ class Found:
 class _Factor:
     """Integer-coded categorical levels across sides (0 for base, fitted levels, then unseen).
 
-    ``open`` maps each cause to a boolean mask over ``labels``; ``routed`` marks rows on
-    each side whose unseen label was mapped onto a configured group. ``crossed`` holds
-    the codes used inside interactions, where averaged blank rows act like the base.
+    The trailing entry of ``labels`` and each mask represents an averaged blank's own
+    effect, which no factor-level mask marks open. ``open`` maps each cause to a boolean mask
+    over ``labels``; ``routed`` marks rows on each side whose unseen label mapped onto a
+    configured group. ``crossed`` holds the codes used inside interactions, where averaged
+    blank rows act like the base.
     """
 
     name: Any
@@ -241,14 +243,14 @@ def _factor(spec: Categorical, name: Any, sides: Sequence[Side], n: int) -> _Fac
         codes.append(np.broadcast_to(code, n))
     known = {"no_rows": spec._pinned_levels, "no_claims": spec._separated_levels_at_fit}
     opened = {
-        cause: np.array([*(level in held for level in levels), *([False] * len(new))])
+        cause: np.array([*(level in held for level in levels), *([False] * (len(new) + 1))])
         for cause, held in known.items()
     }
-    opened["base"] = np.arange(len(levels) + len(new)) >= len(levels)
+    opened["base"] = np.repeat([False, True, False], [len(levels), len(new), 1])
     crossed = codes
     if reads_average(spec):
         crossed = [np.where(code == levels.index(LEVEL), 0, code) for code in codes]
-    return _Factor(name, [*levels, *new], codes, opened, routed, crossed)
+    return _Factor(name, [*levels, *new, LEVEL], codes, opened, routed, crossed)
 
 
 def _alike(sides: Sequence[Side], name: Any, n: int) -> list[NDArray[np.intp]]:
@@ -559,8 +561,15 @@ def _level_causes(factor: _Factor, axis: int) -> list[_Cause]:
 
 
 def _cell_causes(
-    name: Any, spec: CategoricalInteraction, one: _Factor, two: _Factor
+    name: Any, spec: CategoricalInteraction, one: _Factor, two: _Factor, parts: bool
 ) -> list[_Cause]:
+    """Return causes of undetermined interaction cells for whole rows or (``parts``) terms.
+
+    Whole rows with an averaged blank read only estimated cells, whereas a factor's own
+    blank term effect reads each level beside the other parent's base by share.
+    """
+    from superglm.model.estimability_ops import PREDICTION_TOLERANCE
+
     first, second = (
         np.array([places.get(label, -1) for label in factor.labels], dtype=np.intp)
         for places, factor in zip(map(_place, _own_levels(spec)), (one, two), strict=True)
@@ -569,7 +578,13 @@ def _cell_causes(
 
     def has(i, j, mask):
         i, j = first[i], second[j]
-        return mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
+        found = mask[np.where((i >= 0) & (j >= 0), i * width + j, -1)]
+        if parts and spec._blank_shares:
+            reads1, reads2 = (shares > PREDICTION_TOLERANCE for shares in spec.full_shares())
+            open_ = mask[:-1].reshape(-1, width)
+            found |= (i < 0) & (j == 0) & np.any(open_[:, 0] & reads1)
+            found |= (i == 0) & (j < 0) & np.any(open_[0] & reads2)
+        return found
 
     causes = [(cause, partial(has, mask=mask)) for cause, mask in _cell_masks(spec).items()]
     if spec._open_blanks_at_fit is not None:
@@ -622,17 +637,23 @@ def _open_cells(
     evaluated inside the interaction (``_Factor.crossed``).
     """
     crossed = isinstance(spec, CategoricalInteraction)
+    read = own = one.crossed, crossed_with
+    if getattr(spec, "_blank_shares", None):
+        # The interaction evaluates blanks using factor codes; ``-1`` marks a factor's own blank
+        # effect (each level beside the other base), which need not cancel with the blank row.
+        read, held = (one.codes, others), read
+        own = tuple([np.where(i == j, i, -1) for i, j in zip(*its)] for its in zip(read, held))
     figures: dict[Any, list] = {one.name: [], second: [], name: []} if found.parts else {ROW: []}
-    sides = zip((1, -1), one.codes, others, one.crossed, crossed_with, strict=False)
-    for sign, i, j, its, theirs in sides:
+    sides = zip((1, -1), one.codes, others, *read, *own, strict=False)
+    for sign, i, j, its, theirs, alone, beside in sides:
         zero = np.zeros_like(i)
         if not found.parts:
             figures[ROW] += [(sign, i, j)]
         elif crossed:
             figures[one.name] += [(sign, i, zero), (-sign, zero, zero)]
             figures[second] += [(sign, zero, j), (-sign, zero, zero)]
-            figures[name] += [(sign, its, theirs), (-sign, its, zero)]
-            figures[name] += [(-sign, zero, theirs), (sign, zero, zero)]
+            figures[name] += [(sign, its, theirs), (-sign, alone, zero)]
+            figures[name] += [(-sign, zero, beside), (sign, zero, zero)]
         else:
             figures[second] += [(sign, zero, j)]
             figures[name] += [(sign, its, j), (-sign, zero, j)]
@@ -690,7 +711,7 @@ def read_inputs(
             ):
                 one, two = factor(first), factor(second)
                 causes = _level_causes(one, 0) + _level_causes(two, 1)
-                causes += _cell_causes(name, spec, one, two)
+                causes += _cell_causes(name, spec, one, two, parts)
                 _open_cells(found, name, spec, one, second, two.codes, two.crossed, causes)
         elif _has_open_levels(specs.get(first)):
             one = factor(first)

@@ -27,6 +27,11 @@ One rule governs every term and both model classes:
   chance is excluded too (``claimless_stretches``), even when smoothing, a
   relativity cap, or a shape rule fixes the fitted curve there. If every row
   would be excluded, all stay.
+- In an interaction, a blank reading a factor's average weights every level's
+  slope, curve or cell by the same shares (``factor_shares``), predicting the
+  share-weighted average of its levels' linear predictors. In a two-factor
+  interaction, any pair without an estimate enters at the weighted least-squares
+  additive fit to the estimated pairs (``interaction.blank_weights``).
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -548,54 +553,58 @@ def placed(index: NDArray, kept: NDArray[np.bool_], at: int) -> NDArray:
     return place
 
 
-def coded_support(codes: NDArray, blank: NDArray[np.bool_], row: NDArray) -> tuple:
-    """Build distinct-row support ``(B_unique, bin_idx)`` placing ``row`` on ``blank`` rows.
+def coded_support(codes: NDArray, blank: NDArray, rows: NDArray, index: Any = 0) -> tuple:
+    """Build distinct-row support ``(B_unique, bin_idx)`` placing ``rows[index]`` on ``blank``.
 
     Non-blank rows use one-hot columns for ``codes >= 0`` and an all-zero row for ``-1``.
     """
-    n = len(row)
-    rows = np.vstack([np.eye(n), np.zeros(n), row])
-    return rows, np.where(blank, n + 1, np.where(codes < 0, n, codes))
+    n = rows.shape[-1]
+    at = np.where(codes < 0, n, codes)
+    at[blank] = n + 1 + index
+    return np.vstack([np.eye(n), np.zeros(n), rows]), at
 
 
 def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
-    """Return per-row level codes for an averaged categorical block, or ``None``.
+    """Return per-row codes for a factor or factor pair with averaged blanks, or ``None``.
 
-    Non-base levels map to ``0..k-1``, the base level to ``k``, and blank rows to ``-1``.
+    Emitted columns map to ``0..k-1``, the zero row maps to ``k``, and averaged blank rows
+    map to ``-1``.
     """
-    if not reads_average(spec) or spec._term_kind != "categorical":
+    pair = hasattr(spec, "_pairs") and hasattr(matrix, "bin_idx")
+    if not pair and not (reads_average(spec) and spec._term_kind == "categorical"):
         return None
-    return np.where(matrix.bin_idx > len(spec._blank.row), -1, matrix.bin_idx)
+    return np.where(matrix.bin_idx > matrix.shape[1], -1, matrix.bin_idx)
 
 
 def level_codes(matrix: Any) -> NDArray:
-    """Return each row's level index in a factor block, with ``n_cols`` where interactions read 0.
+    """Return each row's level index in a factor block, with ``n_cols`` on the base level.
 
-    Base-level rows and averaged blank rows both map to ``n_cols``.
+    An averaged blank row is coded ``n_cols + 1``.
     """
-    codes = getattr(matrix, "codes", None)
-    return np.minimum(matrix.bin_idx, matrix.shape[1]) if codes is None else codes
+    return matrix.bin_idx if hasattr(matrix, "bin_idx") else matrix.codes
 
 
-def off_every_level(spec: Any, labels: NDArray) -> NDArray[np.bool_]:
-    """Return a boolean mask of ``labels`` rows that read the average on an averaged factor."""
-    return (labels == LEVEL) if reads_average(spec) else np.zeros(len(labels), dtype=bool)
+def factor_shares(pair: Any, parents: Mapping) -> dict[Hashable, NDArray[np.float64]]:
+    """Return averaged-blank level shares for ``pair``, keyed by each averaged parent factor."""
+    factors = {name: parents[name] for name in getattr(pair, "parent_names", ()) if name in parents}
+    return {
+        name: spec._blank.row
+        for name, spec in factors.items()
+        if getattr(spec, "_term_kind", None) == "categorical" and reads_average(spec)
+    }
 
 
-def main_rows(*parents: tuple[Any, Sequence[Hashable], NDArray]) -> NDArray[np.float64]:
-    """Return design rows for the intercept and each factor's non-base columns side by side.
+def level_parts(pair: Any, labels: NDArray) -> Iterator[tuple[Any, NDArray]]:
+    """Yield each non-base level of ``pair``'s factor with its per-row participation weight.
 
-    Each parent is ``(spec, levels, indices)`` indexing into ``levels`` per row. Non-base
-    levels take their indicator, base levels take zeros, and an averaged ``"(missing)"``
-    entry (the last element of ``levels``) takes ``spec._blank.row``.
+    Rows on the level take ``1.0`` (or ``True`` when no blank shares exist) and averaged
+    blank rows take the level's share from ``pair._blank_shares``.
     """
-    blocks = [np.ones((len(parents[0][2]), 1))]
-    for spec, levels, at in parents:
-        rows = np.array([[own == level for own in spec._non_base] for level in levels], float)
-        if reads_average(spec):
-            rows[-1] = spec._blank.row
-        blocks.append(rows[at])
-    return np.hstack(blocks)
+    shares = pair._blank_shares.get(pair.cat_name)
+    blank = shares is not None and labels == LEVEL
+    for j, level in enumerate(pair._non_base):
+        own = labels == level
+        yield level, own if shares is None else np.where(blank, shares[j], own)
 
 
 def averaged_cells(first: Any, second: Any, shape: tuple[int, int]) -> NDArray[np.bool_]:

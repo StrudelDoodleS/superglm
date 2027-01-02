@@ -99,6 +99,7 @@ from superglm._group_matrix._group_matrix_discretized import (
     SupportCompressedSSPGroupMatrix,
 )
 from superglm._group_matrix._group_matrix_kernels import _native
+from superglm._group_matrix._level_partition import level_tail
 from superglm._parallel import pooled_for, pooled_row_blocks, resolve_max_memory
 from superglm._row_arrays import row_array
 from superglm.distributional.layout import StackedLayout
@@ -544,6 +545,7 @@ class _Side:
     factors: tuple[NDArray[np.float64], NDArray[np.float64]] | None
     group: int
     margins: _Margins | None = None
+    gap: slice = slice(0, 0)  # zero-padded gap in ``levels`` before shared tail bins
 
     @property
     def n_levels(self) -> int:
@@ -1139,32 +1141,51 @@ class JointTablePlan:
         return all(k != last for k, _term in (*self.terms, *self.offsets))
 
 
-def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice]] | None:
-    """``{position: (index column, its levels, the curve's own)}`` for the level curves of a design.
+def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice, NDArray, slice]] | None:
+    """``{position: (index column, its levels, the curve's, its support over them, a gap in them)}``.
 
-    A curve joins the column of the curve before it if no row is on both. None for a row or a
-    bin out of its range.
+    One entry per level curve of a design. A curve joins the column of the curve before it if no
+    row is on both, except for shared tail rows read alike across curves (``level_tail``). Those
+    rows occupy the column's trailing levels, so each participating curve spans its own levels
+    and the shared tail across a zero-padded gap. Returns ``None`` if any row or bin is out of
+    range.
     """
-    columns: list[tuple[NDArray, dict[int, slice]]] = []
-    used = 0
+    found: dict[int, tuple] = {}
+    curves: list[tuple[int, int, Any]] = []
+    index, used, shared = np.zeros(0), 0, None
+
+    def close() -> None:
+        """Append shared tail bins to the open column and record each queued curve."""
+        stop = used + (0 if shared is None else len(shared.basis))
+        if shared is not None:
+            index[shared.rows] = used + shared.codes
+        for position, start, group in curves:
+            tail, support = level_tail(group), group.B_unique
+            own, gap = slice(start, start + int(group.n_bins)), slice(0, 0)
+            if tail is not None:
+                own, gap = slice(start, stop), slice(tail.start, used - start)
+                support = np.insert(support, [tail.start] * (gap.stop - gap.start), 0.0, axis=0)
+            found[position] = index, stop, own, support, gap
+        curves.clear()
+
     for position, group in enumerate(groups):
         if type(group) not in _CURVES:
             continue
-        rows, bins = group.row_idx, group.bin_idx_level
+        rows, bins, tail = group.row_idx, group.bin_idx_level, level_tail(group)
         if not (_inside(rows, n) and _inside(bins, group.n_bins)):
             return None
-        if not columns or np.any(columns[-1][0][rows]):
-            columns.append((np.zeros(n, dtype=np.intp), {}))
-            used = 1
-        index, curves = columns[-1]
-        index[rows] = used + bins
-        curves[position] = slice(used, used + int(group.n_bins))
-        used += int(group.n_bins)
-    return {
-        position: (index, max(levels.stop for levels in curves.values()), own)
-        for index, curves in columns
-        for position, own in curves.items()
-    }
+        n_own = int(group.n_bins) if tail is None else tail.start
+        alike = tail is not None and shared is not None and tail.codes is shared.codes
+        taken = rows[bins < n_own] if alike else rows
+        if not curves or (tail and shared and not alike) or np.any(index[taken]):
+            close()
+            index, used, shared = np.zeros(n, dtype=np.intp), 1, None
+        # Mark shared rows occupied so unrelated curves cannot join before ``close`` assigns them.
+        index[rows], shared = used + bins, tail or shared
+        curves.append((position, used, group))
+        used += n_own
+    close()
+    return found
 
 
 def _level_per_cell(cell: NDArray, n_cells: int, level: NDArray) -> NDArray[np.intp] | None:
@@ -1269,17 +1290,17 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
                 cursor += width
                 continue
             if kind in _SUPPORTS or kind in _CURVES or kind in _TENSORS:
-                factors = (group.B_unique, group.R_inv)
+                if kind in _CURVES:
+                    index, count, covered, basis, gap = curves[position]
+                else:
+                    index, count, basis = group.bin_idx, int(group.n_bins), group.B_unique
+                    covered, gap = slice(0, count), slice(0, 0)
+                factors = (basis, group.R_inv)
                 if not all(_plain_float(factor) for factor in factors):
                     return None
                 support = factors[0] @ factors[1]
-                if kind in _CURVES:
-                    index, count, covered = curves[position]
-                else:
-                    index, count = group.bin_idx, int(group.n_bins)
-                    covered = slice(0, count)
             elif kind in _LEVELS:
-                factors = None
+                factors, gap = None, slice(0, 0)
                 index, count, support = group.codes, int(group.n_levels) + 1, None
                 covered = slice(0, count)
             else:
@@ -1294,7 +1315,8 @@ def joint_table_plan(layout: StackedLayout, budget: int) -> JointTablePlan | Non
                 if margins is None:
                     return None
             columns = slice(cursor, cursor + width)
-            row.append(_Side(column, covered, support, width, columns, factors, position, margins))
+            side = _Side(column, covered, support, width, columns, factors, position, margins, gap)
+            row.append(side)
             cursor += width
         terms.append(tuple(row))
     if max(levels, default=0) > 1 << 16:
@@ -1676,6 +1698,8 @@ class JointTables:
         for k, row in enumerate(plan.sides):
             for side in row:
                 sums = self._sums(side.column, plan.n_inputs + k)[side.levels]
+                if side.gap.stop:  # Drop zero-padded gap bins so own and shared bins are adjacent.
+                    sums = np.delete(sums, side.gap)
                 if side.margins is not None:
                     # A tensor's statistic reads the whole grid of its margins' bins.
                     (first, second), (n_1, n_2) = side.margins.bins, side.margins.shape

@@ -200,13 +200,17 @@ class LevelShares:
         #: Entries ``(feature_name, first_column, n_levels, last_is_base)`` for cluster notes.
         self.terms: list[tuple[Any, int, int, bool]] = []
         by_factor: dict[Any, dict[Any, tuple[NDArray, list]]] = {}
+        every = {**model._specs, **model._interaction_specs}
+        shared: dict[Any, NDArray] = {}
         for group, matrix in zip(groups, design.group_matrices, strict=True):
             name = group.feature_name
-            averaged = averaged_codes(matrix, model._specs.get(name))
+            averaged = averaged_codes(matrix, every.get(name))
             if averaged is not None:  # Averaged blank rows belong to no level.
                 n_levels = matrix.shape[1] + 1
                 first = add(np.where(averaged < 0, n_levels, averaged), n_levels + 1)
-                self.terms.append((name, first, n_levels, True))
+                shared[name] = averaged < 0
+                based = name in model._specs  # Interaction cells have no trailing base level.
+                self.terms.append((name, first, n_levels - (not based), based))
             elif type(matrix) in ONE_HOT_CODE_TYPES or isinstance(matrix, FactorSmoothGroupMatrix):
                 first = add(
                     matrix.codes, matrix.n_levels + 1, _on_curves(model, name, matrix, weights)
@@ -229,6 +233,7 @@ class LevelShares:
             codes = np.full(len(clusters), len(levels), dtype=np.intp)
             for level, (rows, _) in enumerate(levels.values()):
                 codes[rows] = level
+            codes[shared.get(every[name].cat_name, [])] = len(levels)
             first = add(codes, len(levels) + 1)
             self.terms.append((name, first, len(levels) + 1, True))
             for level, (_, curves) in enumerate(levels.values()):

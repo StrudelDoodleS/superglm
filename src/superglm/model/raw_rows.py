@@ -25,7 +25,6 @@ from numpy.typing import NDArray
 
 from superglm.features.categorical import unseen_routing_quiet
 from superglm.features.interaction import (
-    CategoricalInteraction,
     NumericCategorical,
     PolynomialCategorical,
     PolynomialInteraction,
@@ -83,11 +82,8 @@ def averaged_rows(spec: Any, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
 
     Column ``0`` marks rows with a value (in both parents for interactions); remaining columns are
     zero elsewhere and carry ordered-term level indicators, raw tensor or level-curve margins, or
-    numeric-scale summaries (normalised position, its square and a non-integer flag). A
-    ``CategoricalInteraction`` returns ``_blank_pairs`` alone.
+    numeric-scale summaries (normalised position, its square and a non-integer flag).
     """
-    if isinstance(spec, CategoricalInteraction):
-        return _blank_pairs(spec, inputs)
     if getattr(spec, "_blank", None) is not None:
         there = ~blank_rows(spec, inputs[0])
         return np.column_stack([there, *_ordered_levels(spec, inputs[0])]).astype(np.float64)
@@ -107,19 +103,6 @@ def _ordered_levels(spec: Any, column: NDArray) -> list[NDArray]:
         return []
     labels = spec._resolved_labels(column)
     return [labels == level for level in spec._ordered_levels[:-1]]
-
-
-def _blank_pairs(spec: CategoricalInteraction, inputs: Sequence[NDArray]) -> NDArray[np.float64]:
-    """Mark rows where one or both factors of a pair read their blank average.
-
-    Columns list the first factor's levels (base first) with the second blank, then the second
-    factor's levels (base first) with the first blank, then both blank.
-    """
-    levels, others = np.arange(len(spec._non_base1) + 1), np.arange(len(spec._non_base2) + 1)
-    first, second = (place[:, None] for place in inputs)
-    one, other = first == len(levels), second == len(others)
-    marks = [other & (first == levels), one & (second == others), one & other]
-    return np.hstack(marks).astype(np.float64)
 
 
 def numbers_by_level(spec: Any, inputs: Sequence[NDArray]) -> list[NDArray[np.float64]]:

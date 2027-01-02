@@ -469,8 +469,9 @@ class _CoefTable:
             self.interaction_specs,
             held=getattr(result, "held_directions", None),
         )
+        every = {**self.specs, **self.interaction_specs}
         self.level_diag = self.level_experience or _level_diagnostics(
-            self.groups, self.group_matrices, self.specs, self.sample_weights, self.weight_semantics
+            self.groups, self.group_matrices, every, self.sample_weights, self.weight_semantics
         )
         self.repaired = self.monotone_repairs or {}
         self._moments = self.precomputed_design_moments

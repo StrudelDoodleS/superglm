@@ -655,13 +655,10 @@ def _crossed_boundary_flags(
     column adds ``r <-> k`` when healthy, ``r -> k`` when all-0, or ``k -> r`` when all-1;
     ``bounded = (pin_a, pin_b, pin_c)`` adds pinning edges and ignores cross columns under
     ``pin_c``. A boundary cell separates iff it has an unpinned cross column or its
-    endpoints lie in distinct strongly connected components. Averaged blank-row cells are
-    never flagged, and any that a recession direction moves are excluded from ``occ_mask``.
+    endpoints lie in distinct strongly connected components.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-
-    from superglm.features.missing import averaged_cells, main_rows
 
     n_l2 = len(levels2)
     n_grid = len(levels1) * n_l2
@@ -696,8 +693,6 @@ def _crossed_boundary_flags(
     zero = raw["zero"][occ_idx] if "zero" in raw else np.zeros(len(occ_idx), dtype=bool)
     one = raw["one"][occ_idx] if "one" in raw else np.zeros(len(occ_idx), dtype=bool)
     no_cross = np.ones(len(occ_idx), dtype=bool) if bounded[2] else ~has_cross
-    averaged = averaged_cells(spec1, spec2, (len(levels1), n_l2)).ravel()[occ_idx]
-    edge, no_cross = no_cross, no_cross & ~averaged
     healthy = no_cross & ~zero & ~one
     lower = no_cross & zero
     upper = no_cross & one
@@ -710,19 +705,8 @@ def _crossed_boundary_flags(
     )
     graph = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(offset + 1, offset + 1))
     _, scc = connected_components(graph, directed=True, connection="strong")
-    moved = ~edge | (scc[node_row] != scc[node_col])
-    # Averaged blank rows carry parent-level shares with no cross column, so they
-    # add no graph edge; re-check remaining uncrossed boundary cells on design rows.
-    if averaged.any() and (moved & no_cross & (zero | one)).any():
-        cells = occ_idx[edge]
-        rows = main_rows((spec1, levels1, cells // n_l2), (spec2, levels2, cells % n_l2))
-        free = np.repeat([True, not bounded[0], not bounded[1]], [1, n1, n2])
-        ends = zero[edge], one[edge], ~(zero | one)[edge]
-        found = separated_curve_support(rows, np.eye(len(free))[:, free], *ends)
-        moved[edge] = False if found is None else found[0]
-        occ_mask[occ_idx[averaged & moved]] = False
     can_sep = np.zeros(n_grid, dtype=bool)
-    can_sep[occ_idx] = moved & ~averaged
+    can_sep[occ_idx] = ~no_cross | (scc[node_row] != scc[node_col])
     return occ_mask, {b: f & can_sep for b, f in raw.items()}
 
 
@@ -740,7 +724,12 @@ def scan_interaction_term(
     cross_spec: Any = None,
     bounded: tuple[bool, bool, bool] = (False, False, False),
 ) -> list[SeparatedTerm]:
-    """Scan one CategoricalInteraction term for separated crossed cells."""
+    """Scan one CategoricalInteraction term for separated crossed cells.
+
+    Blank rows reading a factor's average belong to no crossed cell and weight only
+    estimated cells (``interaction.blank_weights``), so they provide no evidence on
+    unestimated cells.
+    """
     from superglm.features.missing import averaged_cells
 
     codes1, levels1 = _level_codes(x1, spec1, context=p1)
@@ -748,6 +737,8 @@ def scan_interaction_term(
     n2 = len(levels2)
     on_grid = (codes1 >= 0) & (codes2 >= 0)
     cell_codes = np.where(on_grid, codes1 * n2 + codes2, -1)
+    averaged = averaged_cells(spec1, spec2, (len(levels1), n2)).ravel()
+    cell_codes[averaged[cell_codes]] = -1
     occ_mask, by_boundary = _crossed_boundary_flags(
         cell_codes,
         levels1,
@@ -761,8 +752,7 @@ def scan_interaction_term(
         bounded,
     )
     occupied = tuple((levels1[i // n2], levels2[i % n2]) for i in np.flatnonzero(occ_mask))
-    averaged = averaged_cells(spec1, spec2, (len(levels1), n2)).ravel()
-    n_occupied = int(np.count_nonzero(occ_mask & ~averaged))
+    n_occupied = len(occupied)
     findings: list[SeparatedTerm] = []
     for boundary in boundaries:
         flags = by_boundary[boundary]
@@ -1430,7 +1420,6 @@ def separated_slopes(
     """
     from scipy.sparse import csr_array
 
-    from superglm.features.categorical import Categorical
     from superglm.features.missing import BLOCK, own_blocks
     from superglm.features.ordered_categorical import OrderedCategorical
     from superglm.group_matrix import DesignMatrix
@@ -1440,10 +1429,7 @@ def separated_slopes(
     whole: dict[Any, list] = {}  # A curve's own levels and blank rows move with it.
     for g, matrix in zip(groups, design.group_matrices, strict=True):
         spec = specs.get(g.feature_name)
-        # Averaged blank rows couple a level's indicator to the blank average.
-        if isinstance(spec, Categorical):
-            blocked[1 + g.start : 1 + g.end] |= not hasattr(blocks[g.feature_name], "codes")
-        elif is_free_curve(spec) or isinstance(spec, OrderedCategorical):
+        if is_free_curve(spec) or isinstance(spec, OrderedCategorical):
             whole.setdefault(g.feature_name, []).append(matrix)
             if g.subgroup_type not in ("special", BLOCK) and not is_free_curve(spec):
                 blocked[1 + g.start : 1 + g.end] = True  # Its smoothing penalty holds it.
@@ -1452,7 +1438,7 @@ def separated_slopes(
     taken = blocked.copy()
     taken[1 + np.array(list(pinned), dtype=np.intp)] = True
     families = _slope_families(specs, interaction_specs, groups, blocks, weights, together)
-    for terms, numbers, place, at, rows in families if boundaries else ():
+    for terms, numbers, place, at, rows, part in families if boundaries else ():
         owner = np.repeat(np.arange(len(terms)), [blocks[name].shape[1] for name in numbers])
         one_by_one = [[i] for i in range(len(terms))]
         for asked in [*one_by_one, *([range(len(terms))] if len(terms) > 1 and together else [])]:
@@ -1477,6 +1463,7 @@ def separated_slopes(
             if hit is None:
                 continue
             pins, directions, leaves, moves = hit
+            moves = moves * part[:, None]
             taken[reach[0, 1 + pins]] = True
             values = np.vstack([directions, *[-directions] * (len(reach) - 1)])
             used = values.any(axis=1)
@@ -1588,7 +1575,7 @@ def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) ->
         table = eye_array(width + 1, width, format="csr")
         return _Coded(start, matrix.codes[rows], table, [*range(width), None])
     if hasattr(matrix, "bin_idx"):  # Averaged blank rows map to no level; label as missing.
-        table = csr_array(matrix.B_unique @ matrix.R_inv)
+        table = csr_array(matrix.B_unique) @ csr_array(matrix.R_inv)
         blank = [LEVEL] * (table.shape[0] - width - 1)
         return _Coded(start, matrix.bin_idx[rows], table, [*range(width), None, *blank])
     codes, values = rows, np.zeros(4)
@@ -1949,9 +1936,11 @@ def _unmoved(X: Any) -> NDArray:
 def _slope_families(specs, interaction_specs, groups, blocks, weights, together: bool) -> list:
     """Group slopes that share row support and a constant: main-effect numbers and per-level slopes.
 
-    Returns ``(terms, numbers, place, at, rows)`` tuples. ``at`` (shape ``(s, 1 + m)``)
+    Returns ``(terms, numbers, place, at, rows, part)`` tuples. ``at`` (shape ``(s, 1 + m)``)
     lists ``[intercept, beta]`` indices shifted up in row 0 and down in any remaining rows
-    (for a factor base, every non-base level's constant and slope).
+    (for a factor base, every non-base level's constant and slope). ``part`` gives each row's
+    share of the shift: ``1.0`` on a level's own rows, or the level's share on an averaged
+    blank row, which therefore contributes evidence to every level with a positive share.
     """
     from superglm.features.interaction import (
         NumericCategorical,
@@ -1978,7 +1967,7 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
     ordered = [[name] for name, spec in every if isinstance(spec, OrderedCategorical)]
     live = np.flatnonzero(weights > 0.0)
     families: list[tuple] = [
-        (names, names, None, places(0, names, names)[None], live)
+        (names, names, None, places(0, names, names)[None], live, np.ones(1))
         for names in ([name for name, spec in every if isinstance(spec, kinds)], *ordered)
         if names
     ]
@@ -1995,12 +1984,14 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
         n_levels = blocks[factor].shape[1]
         own = [places(first[factor] + j, terms, numbers, j)[None] for j in range(n_levels)]
         own.append(np.concatenate([places(0, numbers, numbers)[None], *own]))
-        every = np.ones(n_levels + 1, dtype=bool)
-        by_level = _flagged_rows(level_codes(blocks[factor]), every, weights)
-        families += [
-            (terms, numbers, place, at, rows)
-            for place, (at, rows) in enumerate(zip(own, by_level, strict=True))
-        ]
+        every = np.ones(n_levels + 2, dtype=bool)
+        *by_level, blank = _flagged_rows(level_codes(blocks[factor]), every, weights)
+        shares = interaction_specs[terms[0]]._blank_shares.get(factor, np.zeros(n_levels))
+        shares = np.append(shares, _cut(1.0 - shares.sum()))  # A base left out of them has none.
+        for place, (at, rows, share) in enumerate(zip(own, by_level, shares, strict=True)):
+            read = blank if share > 0.0 else blank[:0]
+            part = np.repeat([1.0, share], [len(rows), len(read)])
+            families.append((terms, numbers, place, at, np.append(rows, read), part))
     return families
 
 

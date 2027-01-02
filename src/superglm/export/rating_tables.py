@@ -903,7 +903,7 @@ def _at_average_numbers(
             # Remove what term_inference added (clamped to a held level's range) and shift
             # to ``centre``, where the interaction power rule starts.
             moved = (centre - received.get(pair, 0.0)) * _interaction_beta(model, pair)
-            slopes = dict(zip(ispec._non_base, moved, strict=True))
+            slopes = ispec.by_level(moved)
             added += np.array([slopes.get(key, 0.0) for key in keys])
             at.append(f"{ispec.num_name} = {_fmt(centre)}, where {pair} is {shown.no_effect:g}")
     return added, f"{'Amounts' if shown.adds else 'Factors'} at {'; '.join(at)}." if at else None
@@ -1059,14 +1059,17 @@ def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd
 def with_blank_cells(
     block: InteractionTableBlock, model: Any, spell: Callable = as_cell
 ) -> InteractionTableBlock:
-    """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
+    """Return ``block`` with ``"(missing)"`` entries, notes and parent main-table levels.
 
-    Appends ``1.0`` ``"(missing)"`` entries for parents that opt in to blanks (or a
-    training-average note for numeric slopes), then aligns each ``Categorical``
+    For a spline-by-categorical pair with averaged blanks, adds a ``"(missing)"`` column
+    averaging the non-base levels by share on the link scale (``pair_block`` handles
+    categorical pairs). Appends no-effect ``"(missing)"`` entries for other opted-in parents
+    (or a training-average note for numeric slopes), then aligns each ``Categorical``
     parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
     ``FactorSmooth`` blocks unchanged because prediction refuses blanks there.
     """
-    ispec, none = model._interaction_specs[block.name], shown_on(model).no_effect
+    ispec, shown = model._interaction_specs[block.name], shown_on(model)
+    none = shown.no_effect
     if isinstance(ispec, FactorSmooth):
         return block  # Prediction refuses blanks in either FactorSmooth column.
     one, two = (model._specs.get(name) for name in ispec.parent_names)
@@ -1078,7 +1081,11 @@ def with_blank_cells(
             at = _fmt(blank.row[0] if by_factor else block.centre)
             note = _joined(note, f"Blank numeric values in this pair are read as {at}")
         two = None
-    if getattr(two, "_blank", None) is not None and LEVEL not in table.columns:
+    if isinstance(ispec, SplineCategorical) and ispec._blank_shares:
+        cells = table[list(ispec._non_base)].to_numpy(float)
+        read = shown.to_display(shown.from_display(cells) @ ispec._blank_shares[ispec.cat_name])
+        table = table.assign(**{LEVEL: read})
+    elif getattr(two, "_blank", None) is not None and LEVEL not in table.columns:
         table = table.assign(**{LEVEL: none})
     if getattr(one, "_blank", None) is not None and LEVEL not in set(table.iloc[:, 0]):
         row = pd.DataFrame([[LEVEL, *[none] * (table.shape[1] - 1)]], columns=table.columns)
@@ -1091,12 +1098,21 @@ def pair_block(model: Any, name: str, raw: dict, sign: float = 1.0) -> Interacti
     """Build a categorical-interaction cell block keyed on raw fitted levels.
 
     On multiplicative links, ``sign=-1.0`` tabulates reciprocal factors (``1 / factor``).
+    Each factor whose blanks read the levels' average gets a ``"(missing)"`` row or column.
     """
     # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
-    shown, parent1 = shown_on(model), model._interaction_specs[name].parent_names[0]
+    shown, ispec = shown_on(model), model._interaction_specs[name]
+    parent1, parent2 = ispec.parent_names
     cells = interaction_cells(raw, "log_relativities" if shown.adds else "relativities")
     levels1, levels2, none = raw["levels1"], raw["levels2"], shown.no_effect
     values = [[cells.get((one, two), none) ** sign for two in levels2] for one in levels1]
+    if ispec._blank_shares:  # All level pairs ordered as in ``_pair_places``.
+        logs = interaction_cells(raw, "log_relativities")
+        read = shown.to_display(ispec._pair_rows @ [logs[pair] for pair in ispec._pairs])
+        read = read.reshape(-1, len(levels2) + 1) ** sign
+        levels1 = [*levels1, *[LEVEL] * (parent1 in ispec._blank_shares)]
+        levels2 = [*levels2, *[LEVEL] * (parent2 in ispec._blank_shares)]
+        values = read[: len(levels1), : len(levels2)]
     table = pd.DataFrame(values, columns=pd.Index(levels2, dtype=object))
     table.insert(0, _row_key_header(parent1, levels2), pd.Series(levels1, dtype=object))
     return InteractionTableBlock(name=name, table=table, kind="cells")
@@ -1942,6 +1958,13 @@ def _number_by_factor_block(
             for at, (lo, hi) in held.items()
             for level in members.get(at, [at])
         )
+        if parent in ispec._blank_shares:
+            raise NotImplementedError(
+                f"Interaction {name!r} cannot be exported: a blank {parent!r} averages its "
+                f"levels' slopes, which are clamped to separate ranges ({ranges}), so no single "
+                f"per-unit factor represents that row. Use model.predict(), or refit {parent!r} "
+                "with missing='level'."
+            )
         block = replace(
             block,
             note=(
