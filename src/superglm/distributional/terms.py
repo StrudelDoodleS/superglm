@@ -153,7 +153,14 @@ from superglm.features.factor_smooth import (
 )
 from superglm.features.hand_drawn import drawn_at_base, drawn_on, drawn_part, point_change
 from superglm.features.interaction import SplineNumeric, declared_group_names
-from superglm.features.missing import BLOCK, LEVEL, number_readers, numbers_of, reads_average
+from superglm.features.missing import (
+    BLOCK,
+    LEVEL,
+    blanks_pass,
+    number_readers,
+    numbers_of,
+    reads_average,
+)
 from superglm.features.numeric import Numeric
 from superglm.features.piecewise import Piecewise
 from superglm.features.points import Point, TermPoint, found_points, points_of, with_points_on
@@ -957,8 +964,19 @@ def _reference_value(fitted: Any, frame: EagerFrame, name: Hashable) -> Any:
 
 
 def centre_row(fitted: Any, frame: EagerFrame, names: Sequence[Hashable]) -> pd.DataFrame:
-    """Return a one-row DataFrame holding each column in ``names`` at its training centre."""
-    row = {name: [_reference_value(fitted, frame, name)] for name in names}
+    """Return a one-row DataFrame holding each column in ``names`` at its training centre.
+
+    An all-blank column keeps a blank where every term reading it accepts blanks.
+    """
+    passing = blanks_pass(designs_of(fitted.compiled_predictors))
+
+    def centre(name: Hashable) -> Any:
+        values = frame.column_array(name)
+        if name in passing and len(values) and pd.isna(values).all():
+            return values[0]
+        return _reference_value(fitted, frame, name)
+
+    row = {name: [centre(name)] for name in names}
     return pd.DataFrame(row, index=[0])  # One row, even for a model that reads no column.
 
 

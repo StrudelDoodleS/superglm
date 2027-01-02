@@ -94,8 +94,16 @@ class Inputs:
 
     def names(self, column: str) -> dict[Any, str]:
         """Return the label of every level the terms on ``column`` have: 1.0 finds that of 1."""
+        return {level: label for label, level in self._levels(column)}
+
+    def labels(self, column: str, shown: Any) -> list[str]:
+        """Return ``shown`` with each level's one label in ``names``: a term may write 1 as 1.0."""
+        names, levels = self.names(column), dict(self._levels(column))
+        return [names.get(levels.get(str(level)), str(level)) for level in shown]
+
+    def _levels(self, column: str) -> list[tuple[str, Any]]:
         specs = (self.view._specs.get(key) for key in self._terms(column).values())
-        return {v: k for spec in specs if spec for k, v in _native_levels(spec).items()}
+        return [pair for spec in specs if spec for pair in _native_levels(spec).items()]
 
     @cached_property
     def features(self) -> dict[str, tuple[dict, dict]]:
@@ -137,7 +145,7 @@ class Inputs:
             keys = [key for key in feature["terms"].values() if key in session.terms]
             shown = next(filter(None, (session.terms[key].levels for key in keys)), None)
             if native[column] and shown:
-                features[column] = {**feature, "levels": [str(level) for level in shown]}
+                features[column] = {**feature, "levels": self.labels(column, shown)}
         completed = [_complete(features, native, row) for row in asked]
         every = [{c: feature["reference"] for c, feature in features.items()}, *completed]
         frame = self.reference.loc[np.zeros(len(every), dtype=np.intp)].reset_index(drop=True)

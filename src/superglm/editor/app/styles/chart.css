@@ -1070,6 +1070,11 @@
   text-align: left;
 }
 
+.risk-drivers-table tbody th {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .risk-table .risk-unit {
   font-weight: 400;
   text-align: left;

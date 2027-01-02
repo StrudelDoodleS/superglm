@@ -36,12 +36,9 @@ import pandas as pd
 
 from superglm._frame import as_eager_frame
 from superglm.distributional.prediction_design import _required_columns
-from superglm.distributional.predictor import on_fitted_axis
-from superglm.distributional.terms import _held_as_number
 from superglm.editor.errors import EditorValueError
 from superglm.editor.evaluation import default_metrics_dataset
-from superglm.editor.explain import MAX_RISKS, _complete
-from superglm.editor.lss.apply import _native_levels
+from superglm.editor.explain import MAX_RISKS, Inputs, _complete
 from superglm.editor.lss.panel import (
     AXIS_QUANTILES,
     MAX_AXIS_DECADES,
@@ -255,19 +252,31 @@ def _terms_reading(view: SpliceModelView, column: str) -> dict[str, str]:
     return found
 
 
+class _SpliceInputs(Inputs):
+    """``Inputs`` of every fitted piece's terms, over the rows of positive weight; not cached."""
+
+    @classmethod
+    def of(cls, session: Any) -> _SpliceInputs:
+        view = _view(session)
+        read = _every_piece_terms({piece: view.piece_model(piece) for piece in view.pieces})
+        return cls(view.splice, _counted_frame(view), view, read)
+
+    def _terms(self, column: str) -> dict[str, str]:
+        return _terms_reading(self.view, column)
+
+
 def _describe(
-    session: Any, view: SpliceModelView, frame: Any, fitted: Any, reference: Any, column: str
+    session: Any, inputs: _SpliceInputs, reference: Any, column: str
 ) -> tuple[dict[str, Any], dict[str, Any], set[str]]:
     """The column's entry of ``features``, each label's training value, and the labels some
     piece fitted no rows at (``_left_out``); read as ``lss.risk`` reads a SuperLSS's, over the
     rows of positive count and every piece's terms. The entry offers only the levels every piece
     reads, and its ``note`` names the others."""
-    terms = _terms_reading(view, column)
+    terms = inputs._terms(column)
     head = {"column": column, "terms": terms}
-    values = frame.column_array(column)
-    if frame.column_kind(column) == "numeric" or _held_as_number(fitted, frame, column):
-        present = values[~pd.isna(values)]
-        numbers = on_fitted_axis(fitted.compiled_predictors, column, present)
+    values = inputs.X.column_array(column)
+    if inputs.takes_numbers(column):
+        numbers = inputs.numbers(column, values[~pd.isna(values)])
         return (
             {
                 **head,
@@ -281,16 +290,9 @@ def _describe(
             {},
             set(),
         )
-    seen = {str(v): v for v in pd.unique(values) if pd.notna(v)}
-    native = {
-        **{
-            label: level
-            for key in terms.values()
-            if key in view._specs
-            for label, level in _native_levels(view._specs[key]).items()
-        },
-        **seen,
-    }
+    names = inputs.names(column)
+    seen = {names.get(v, str(v)): v for v in pd.factorize(values, sort=True)[1]}
+    native = {label: level for level, label in names.items()} | seen
     opened = next(
         (
             session.terms[key].levels
@@ -299,10 +301,11 @@ def _describe(
         ),
         None,
     )
-    ordered = [str(level) for level in pd.factorize(values, sort=True)[1]]
-    labels = [str(level) for level in opened] if opened else ordered
+    labels = dict.fromkeys([*inputs.labels(column, opened or ()), *seen])
     candidates = list(dict.fromkeys([*labels, *native]))
-    left_out, note = _left_out(view, column, candidates, [native.get(c, c) for c in candidates])
+    left_out, note = _left_out(
+        inputs.view, column, candidates, [native.get(c, c) for c in candidates]
+    )
     unread = {candidates[i] for i in left_out}
     return (
         {
@@ -310,7 +313,7 @@ def _describe(
             "kind": "levels",
             "min": None,
             "max": None,
-            "reference": str(reference),
+            "reference": names.get(reference, str(reference)),
             "levels": [label for label in labels if label not in unread],
             "note": note,
         },
@@ -478,11 +481,10 @@ def risk_payload(
     if not isinstance(risks, list) or not 1 <= len(risks) <= MAX_RISKS:
         raise EditorValueError(f"Give between 1 and {MAX_RISKS} rows to compare.")
     facts = splice_facts(view)
-    frame = _counted_frame(view)
-    fitted_terms = _every_piece_terms({p: view.piece_model(p) for p in view.pieces})
+    inputs = _SpliceInputs.of(session)
     reference_row = view.reference_row()
     described = {
-        column: _describe(session, view, frame, fitted_terms, reference_row[column].iloc[0], column)
+        column: _describe(session, inputs, reference_row[column].iloc[0], column)
         for column in _feature_columns(view)
     }
     features = {column: feature for column, (feature, _, _) in described.items()}
@@ -499,7 +501,7 @@ def risk_payload(
     asked = reference_row.loc[np.zeros(len(rows), dtype=np.intp)].reset_index(drop=True)
     for column in features:
         asked[column] = [native[column].get(row[column], row[column]) for row in rows]
-    # A number some piece reads by levels is read only at a level that piece fitted.
+    # The reference row itself may hold a level some piece never fitted.
     met = unread(view._reading.models, asked)
     if met.rows.any():
         raise EditorValueError(_not_read(met))
@@ -562,12 +564,7 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
     complete = counts > 0
     for array in arrays.values():
         complete &= np.asarray(pd.notna(array))
-    fitted = _every_piece_terms({p: view.piece_model(p) for p in view.pieces})
-    counted = _counted_frame(view)
-    numeric = {
-        column: frame.column_kind(column) == "numeric" or _held_as_number(fitted, counted, column)
-        for column in columns
-    }
+    inputs = _SpliceInputs.of(session)
     # A row some piece cannot read is never drawn, and asking for it is refused.
     models = view._reading.models
     if index is None:
@@ -581,11 +578,11 @@ def risk_row(session: Any, index: int | None = None) -> dict[str, Any]:
         raise EditorValueError(f"Row {index} has a missing value or no count; choose another row.")
     elif (met := unread(models, frame.take_rows(np.array([index])))).rows.any():
         raise EditorValueError(_not_read(met))
-    terms, at = fitted.compiled_predictors, slice(index, index + 1)
+    at = slice(index, index + 1)
     values = {
-        column: float(on_fitted_axis(terms, column, array[at])[0])
-        if numeric[column]
-        else str(array[index])
+        column: float(inputs.numbers(column, array[at])[0])
+        if inputs.takes_numbers(column)
+        else inputs.names(column).get(array[index], str(array[index]))
         for column, array in arrays.items()
     }
     return {"values": values, "index": index}

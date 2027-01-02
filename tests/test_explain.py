@@ -292,6 +292,30 @@ def test_the_reference_row():
         fitted.reference_row(rows.drop(columns="g"))
 
 
+@pytest.mark.parametrize("missing", ["level", "average"])
+@pytest.mark.parametrize("kind", ["number", "date", "label"])
+def test_the_reference_of_an_all_blank_column_is_a_blank_where_its_term_reads_blanks(kind, missing):
+    day = pd.Timestamp("2026-01-01") + pd.to_timedelta(np.arange(N) % 50, unit="D")
+    values = {"number": X.a, "date": pd.Series(day), "label": X.g.astype(object)}[kind]
+    rows = pd.DataFrame({"v": values.where(np.arange(N) % 11 != 0), "h": X.h})
+    term = functools.partial(sg.cat, "v") if kind == "label" else functools.partial(sg.s, "v", k=5)
+    model = sg.SuperGLM(
+        family="poisson", terms=[term(missing=missing), sg.cat("h")], selection_penalty=0.0
+    ).fit_reml(rows, COUNT)
+    blank = rows.assign(v=rows.v[:0].reindex(rows.index))
+    row = model.reference_row(blank)
+    assert row.v.isna().all()
+    assert model.predict(row)[0] == model.predict(blank[blank.h == row.h[0]])[0]
+
+
+@pytest.mark.pins_behaviour
+def test_the_reference_row_refuses_a_blank_column_its_term_cannot_read():
+    """Pins that a column of blanks is still refused where a term on it does not accept blanks."""
+    model = sg.SuperGLM(family="poisson", terms=[a], selection_penalty=0.0).fit(X, COUNT)
+    with pytest.raises(ValueError, match="no non-missing values"):
+        model.reference_row(X.assign(a=np.nan))
+
+
 def test_the_reference_row_of_a_duration():
     rows = pd.DataFrame({"wait": pd.to_timedelta(np.arange(N) % 51, unit="D")})
     model = sg.SuperGLM(family="poisson", terms=[sg.s("wait", k=5)], selection_penalty=0.0)

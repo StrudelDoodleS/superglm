@@ -317,6 +317,50 @@ def test_explain_offers_every_trained_level_unless_the_splice_was_saved_before(
         assert status == 200 and answer["values"]["group"] != "body-only", answer
 
 
+_DECLARED, _NUMBER = (
+    sg.term("zone", sg.Categorical(levels=[1, 2, 3])),
+    sg.term("zone", sg.Numeric()),
+)
+
+
+@pytest.mark.parametrize(
+    "body_reads, tail_reads",
+    [
+        (_DECLARED, _DECLARED),
+        (_DECLARED, _NUMBER),
+        (sg.cat("zone"), _DECLARED),
+        (_NUMBER, sg.cat("zone")),
+    ],
+    ids=["declared", "tail reads numbers", "two spellings", "level 2 only below the threshold"],
+)
+@pytest.mark.parametrize("storage", [int, float])
+def test_whole_numbers_any_piece_reads_as_levels_are_a_list(storage, body_reads, tail_reads):
+    """A level has one label, whichever way a piece writes it: 1, or 1.0 in a column of decimals."""
+    rng = np.random.default_rng(516)
+    X = pd.DataFrame({"zone": np.resize([1, 2, 3, 2], 400).astype(storage)})
+    y = np.minimum(rng.gamma(3.0, 25.0, size=len(X)), 220.0)
+    above = rng.random(len(X)) < 0.3
+    if body_reads is _NUMBER:
+        above &= (X["zone"] != 2).to_numpy()
+    y[above] = 250.0 + rng.pareto(5.0, size=above.sum()) * 1000.0
+    body, tail = sg.GammaLS(), sg.GeneralizedParetoLSS()
+    splice = sg.Splice.from_models(
+        body=sg.SuperLSS(body, body.mean(body_reads), body.scale()),
+        tail=sg.SuperLSS(tail, tail.scale(tail_reads), tail.shape()),
+        exceedance=sg.SuperGLM(family="binomial", terms=[_DECLARED]),
+        threshold=250.0,
+    ).fit(X, y)
+    session = ed.edit(splice, train_data=(X, y), with_se=False)
+    third = splice_risk.risk_row(session, 2)["values"]
+    payload = splice_risk.risk_payload(session, [{}, third], edited=None)
+    (feature,) = payload["features"]
+    labels = {float(label): label for label in feature["levels"]}
+    assert (feature["kind"], len(feature["levels"]), {*labels}) == ("levels", 3, {1.0, 2.0, 3.0})
+    assert (feature["reference"], third) == (labels[2.0], {"zone": labels[3.0]})
+    frame = pd.DataFrame({"zone": np.array([2, 3], dtype=storage)})
+    _assert_pieces_are_the_pieces_own(splice, frame, payload, "fitted")
+
+
 # --------------------------------------------------------------------------- unavailable
 
 

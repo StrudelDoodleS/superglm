@@ -183,7 +183,8 @@ def _walk(widget, session, X) -> dict[str, dict]:
             assert answer.status_code in (200, 400), (asked, answer.json())
             if answer.status_code == 400:
                 error = answer.json()["error"]
-                assert error.startswith(NOT_DRAWN) or "missing value" in error, (asked, error)
+                refused = error.startswith(NOT_DRAWN) or "is not a level of" in error
+                assert refused or "missing value" in error, (asked, error)
             answers[asked] = answer.json() if path != "/download_export?format=joblib" else None
     return answers
 
