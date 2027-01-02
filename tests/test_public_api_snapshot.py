@@ -126,6 +126,7 @@ PUBLIC_API = [
     "RatingTableBaseNotRepresentableError",
     "RedundantInteractionWarning",
     "RefitUndo",
+    "Report",
     "ResidualBins",
     "Ridge",
     "SCOPRetiredWarning",

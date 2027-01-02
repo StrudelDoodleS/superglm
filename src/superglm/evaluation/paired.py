@@ -91,13 +91,17 @@ def _same_rows(a: Forecast, b: Forecast) -> None:
         )
 
 
+class _HeavyTail(str):
+    """Note string for a heavy-tailed difference, marked so a caller can reword it."""
+
+
 def _heavy_note(centred: NDArray, units: PairedUnits, what: str) -> str | None:
     shape = tail_shape(
         units.weight / np.where(units.mass > 0.0, units.mass, 1.0) * centred, units.mass
     )
     if shape is None or shape < _HEAVY_TAIL:
         return None
-    return (
+    return _HeavyTail(
         f"the {what} differences have a heavy tail (shape about {shape:.2f}, at or above 0.5), "
         "so their variance may not be finite: the standard error, t and bands may understate "
         "the uncertainty"

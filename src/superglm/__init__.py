@@ -187,6 +187,7 @@ if _typing.TYPE_CHECKING:
     from superglm.inference.factor_smooths import FactorSmoothResult
     from superglm.inference.metrics import ModelMetrics
     from superglm.inference.random_effects import RandomEffectResult
+    from superglm.inference.report import Report
     from superglm.inference.summary import ModelSummary
     from superglm.links import (
         CauchitLink,
@@ -413,6 +414,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
     "superglm.inference.factor_smooths": ("FactorSmoothResult",),
     "superglm.inference.metrics": ("ModelMetrics",),
     "superglm.inference.random_effects": ("RandomEffectResult",),
+    "superglm.inference.report": ("Report",),
     "superglm.inference.summary": ("ModelSummary",),
     "superglm.links": (
         "CauchitLink",
@@ -673,6 +675,7 @@ __all__ = [
     "ModelMetrics",
     "ModelSummary",
     "RandomEffectResult",
+    "Report",
     "SandwichCovariance",
     "SuperGLMRegressor",
     "SuperGLMClassifier",

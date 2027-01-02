@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from superglm.inference.factor_smooths import FactorSmoothResult
     from superglm.inference.metrics import ModelMetrics
     from superglm.inference.random_effects import RandomEffectResult
+    from superglm.inference.report import Report
     from superglm.model.fit_ops import PathResult
     from superglm.types import GroupSlice
 
@@ -3532,6 +3533,59 @@ class SuperGLM:
         own = {"offset": offset, "random_effects": random_effects}
         its = {"reference": reference, "reference_offset": reference_offset}
         return glm_explanation(self, X, own, its)
+
+    def report(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        *,
+        against: Any = None,
+        clusters: Any = None,
+        average_limit: float | None = None,
+        chance_limit: float | None = None,
+        sample_weight: ArrayLike | None = None,
+        offset: ArrayLike | None = None,
+        exposure: Any = None,
+        held_out: bool = True,
+        rows: Sequence[int] = (),
+        seed: int = 42,
+    ) -> Report:
+        """Report how far the model misses on ``X``, ``y``, ideally on held-out rows.
+
+        Checks averages, spread, surprises (outer 1% of each row's predicted range) and (when
+        common) zeros across all rows, each input's levels or bins, and up to ten prediction bins.
+        Each check's 95% ranges share one 5% error rate on rows like these when ``clusters`` names
+        which rows belong together (or ``False`` if none do). Nothing is refitted.
+
+        Parameters
+        ----------
+        X, y : DataFrame, array-like
+            Rows and outcomes.
+        against : SuperGLM, SuperLSS, Splice, Forecast or array-like, optional
+            Model or predicted averages compared on the same rows.
+        clusters : str, array-like or False, optional
+            Column of ``X`` or per-row labels for related rows (e.g. a day); ``False`` if none.
+        average_limit, chance_limit : float, optional
+            Accepted miss as a fraction (``0.05`` = 5% of an average, or 5 in 100 on spread,
+            surprises and zeros). Answers ``"over your limit"``, ``"within your limit"`` or
+            ``"could be either"`` once ``clusters`` is set; ``average_limit`` skips below/near 0.
+        sample_weight, offset : array-like, optional
+            As in :meth:`metrics`; whole frequency weights count as that many rows (spread and
+            surprises sample up to 100,000).
+        exposure : str or array-like, optional
+            Rate denominator (column or array) for per-unit averages; offsets are never exposure.
+        held_out : bool, default True
+            Whether rows were held out (printed unless all training rows match in order).
+        rows : sequence of int, optional
+            Positions in ``X`` to explain one by one (see :meth:`explain`).
+        seed : int, default 42
+            Seed for randomised residuals and subsampling.
+        """
+        from superglm.inference.report import build
+
+        own = {"sample_weight": sample_weight, "offset": offset}
+        asked = against, clusters, exposure, held_out, rows, seed
+        return build(self, X, y, own, (average_limit, chance_limit), *asked)
 
     def mean_interval(
         self,

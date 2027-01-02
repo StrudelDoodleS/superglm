@@ -37,7 +37,7 @@ from superglm.distributional.response import response_spec
 from superglm.distributional.surfaces import _json_vector
 from superglm.distributional.terms import _fitted_levels, _held_as_number, centre_row
 from superglm.features.constraint import rules_of
-from superglm.inference.prediction_errors import _glm_rows, fill, reference_frame
+from superglm.inference.prediction_errors import _glm_predictor, _glm_rows, fill, reference_frame
 from superglm.inference.undetermined import Side, rows_differ, warn_of
 from superglm.model.base import predicted_mean
 from superglm.offset_input import OFFSET
@@ -292,17 +292,9 @@ def _moves(
     moves, unsettled = {}, {}
     for name in inputs:
         moves[(name,)], unsettled[(name,)] = moved(name)
-    compiled, held, joined = predictor.predictor.compiled, {}, {}
-    for name, spec in {**compiled.specs, **compiled.interaction_specs}.items():
-        its = tuple(getattr(spec, "parent_names", (name,)))
-        key = pairs.setdefault(frozenset(its), its)
-        if len(key) > 1:
-            joined[key] = [(one,) for one in key]
-        if name in edited or f"{predictor.name}:{name}" in edited:
-            held[key] = "edited by hand"
-        elif rules_of(spec):
-            held.setdefault(key, "shape rule")
-    for pair, (one, two) in joined.items():
+    terms = held_terms(predictor.predictor, edited, None if added is None else its_column, pairs)
+    for pair in (key for key in terms if len(key) > 1):
+        one, two = ((name,) for name in pair)
         both, unclear = moved(*pair)
         # With one input at the reference's value the joint move is the other's own: no extra.
         apart = np.all([rows_differ(compared, key, len(frame)) for key in (one, two)], axis=0)
@@ -313,14 +305,46 @@ def _moves(
         moves[pair] = extra
     if added is not None:
         key = (its_column if its_column in inputs else OFFSET,)
-        if key not in moves:  # Else a term already fits it.
-            held[key] = "offset"
+        if key not in moves:
             moves[key], unsettled[key] = 0.0, np.zeros(len(frame), dtype=np.bool_)
         moves[key], start = moves[key] + added, start - added
-    return start, moves, unsettled, held
+    return start, moves, unsettled, {key: why for key, why in terms.items() if why}
 
 
-def _as_number(read: Sequence[Any], frame: EagerFrame, name: Hashable) -> bool:
+def held_terms(predictor: Any, edited: Any, offset: Hashable | None, pairs: dict) -> dict[Key, str]:
+    """Return why each term's inputs are held (``""`` if free), and the offset unless a term fits it.
+
+    ``offset`` is the column it is read from, ``OFFSET`` beside the rows, or ``None`` without one.
+    """
+    compiled, held = predictor.compiled, {}
+    for name, spec in {**compiled.specs, **compiled.interaction_specs}.items():
+        its = tuple(getattr(spec, "parent_names", (name,)))
+        key = pairs.setdefault(frozenset(its), its)
+        by_hand = name in edited or f"{predictor.name}:{name}" in edited
+        why = "edited by hand" if by_hand else "shape rule" if rules_of(spec) else ""
+        held[key] = why if by_hand else held.get(key) or why
+    if offset is not None and offset not in _required_columns((predictor,)):
+        held[(OFFSET,)] = "offset"
+    return held
+
+
+def described(model: Any) -> list[tuple[Any, ...]]:
+    """Return each parameter's name, label, scale, offset column (or ``OFFSET``) and predictor."""
+    if hasattr(model, "_distribution"):
+        return [("mean", "Mean", shown_on(model), OFFSET, _glm_predictor(model).predictor)]
+    fitted, parts = model._require_fitted(), []
+    read = fitted.fit_state.predictor_templates, fitted.layout.predictors
+    read = zip(fitted.family.parameters, *read, fitted.compiled_predictors, strict=True)
+    for spec, template, state, predictor in read:
+        size, columns = spec.role == "size", offset_columns([template])
+        shown = transform_for_link(state.link, reciprocal=size)
+        said = spec.name if size and shown.increasing else spec.label or spec.name
+        column = columns[0] if len(columns) == 1 else OFFSET
+        parts.append((spec.name, said, shown, column, predictor))
+    return parts
+
+
+def as_number(read: Sequence[Any], frame: EagerFrame, name: Hashable) -> bool:
     """Return whether ``read`` treats ``name`` as numbers or dates rather than levels."""
     fitted = SimpleNamespace(compiled_predictors=read)
     dates = holds_dates(frame.column_array(name)) and _fitted_levels(fitted, name) is None
@@ -337,7 +361,7 @@ def reference_row(read: Sequence[Any], X: Any, offsets: Sequence[str] = ()) -> p
         values = frame.column_array(name)
         if name in offsets:
             row[name] = np.nanmedian(on_fitted_axis(read, name, values))
-        elif holds_dates(values) and row[name].notna()[0] and _as_number(read, frame, name):
+        elif holds_dates(values) and row[name].notna()[0] and as_number(read, frame, name):
             values = np.sort(values[~pd.isna(values)])
             row[name] = values[(len(values) - 1) // 2]
     return row
@@ -353,7 +377,7 @@ def _explanation(
     with quiet_warnings(message="" if causes else "Blank |Every row |X column "):  # Said already.
         interval = model.mean_interval(X, **own) if averaged and len(frame) == 1 else None
     rows, its = ({name: side.column_array(name) for name in names} for side in sides)
-    numbers = {c: on_fitted_axis(read, c, rows[c]) for c in names if _as_number(read, frame, c)}
+    numbers = {c: on_fitted_axis(read, c, rows[c]) for c in names if as_number(read, frame, c)}
     return Explanation(
         pd.DataFrame(rows, index=row_index(X, len(frame))),
         pd.DataFrame(its, index=range(len(sides[1]))),
@@ -403,12 +427,8 @@ def lss_explanation(
     predictors = links._with_directions(fitted, links.link_predictors(fitted), errors=False)
     sides, edited = (frame, beside), model._hand_edited_terms
     pairs, causes, parameters = {}, Counter(), []
-    for spec, template, predictor in zip(family.parameters, templates, predictors, strict=True):
-        name, size, columns = spec.name, spec.role == "size", offset_columns([template])
-        shown = transform_for_link(predictor.state.link, reciprocal=size)
-        said = name if size and shown.increasing else spec.label or name
-        alone = len(columns) == 1 and name not in (by_hand or {})
-        offset = offsets[name], added[name], columns[0] if alone else OFFSET
+    for (name, said, shown, column, _), predictor in zip(described(model), predictors, strict=True):
+        offset = offsets[name], added[name], OFFSET if name in (by_hand or {}) else column
         found = _moves(predictor, sides, offset, edited, pairs, causes)
         natural = partial(_parameter_values, fitted, predictor.state.parameter_index)
         parameters.append(ParameterMoves(name, said, shown, natural, *found))

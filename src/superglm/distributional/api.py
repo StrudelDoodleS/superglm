@@ -157,6 +157,7 @@ from superglm.terms import check_column_texts, resolve_label
 if TYPE_CHECKING:
     from superglm.inference._sandwich_core import SandwichCovariance
     from superglm.inference.explanation import Explanation
+    from superglm.inference.report import Report
 
 
 @dataclass(frozen=True)
@@ -1755,6 +1756,33 @@ class SuperLSS:
 
         its = {"reference": reference, "reference_offsets": reference_offsets}
         return lss_explanation(self, X, {"offsets": offsets}, its)
+
+    def report(
+        self,
+        X: FrameLike,
+        y: ArrayLike,
+        *,
+        against: Any = None,
+        clusters: Any = None,
+        average_limit: float | None = None,
+        chance_limit: float | None = None,
+        sample_weight: ArrayLike | None = None,
+        offsets: Mapping[str, NDArray] | None = None,
+        exposure: Any = None,
+        held_out: bool = True,
+        rows: Sequence[int] = (),
+        seed: int = 42,
+    ) -> Report:
+        """Report how far the model misses on ``X``, ``y``, ideally on held-out rows.
+
+        See :meth:`SuperGLM.report`; ``offsets`` matches :meth:`predict_parameters`. Rows are read
+        as complete, so fits with truncation or censoring record a note in ``report.notes``.
+        """
+        from superglm.inference.report import build
+
+        own = {"sample_weight": sample_weight, "offsets": offsets}
+        asked = against, clusters, exposure, held_out, rows, seed
+        return build(self, X, y, own, (average_limit, chance_limit), *asked)
 
     def mean_interval(
         self,

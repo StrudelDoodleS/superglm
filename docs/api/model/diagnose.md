@@ -30,6 +30,10 @@ only when called (`summary()` does not run it); see
 against another fitted model or array of predictions via
 {py:func}`~superglm.compare`, with paired or clustered standard errors,
 optional mean Murphy diagrams and a Tweedie power sweep.
+{py:meth}`~superglm.SuperGLM.report` checks averages, spread, surprises and
+(when common) zeros across groups — and optionally compares with another model —
+on rows the model was not fitted on, writing one HTML file; see
+[Report on a model](../../how-to/report-on-a-model.md).
 
 ```{eval-rst}
 .. autosummary::
@@ -48,4 +52,5 @@ optional mean Murphy diagrams and a Tweedie power sweep.
    ~superglm.SuperGLM.ncv_heldout_groups
    ~superglm.SuperGLM.training_telemetry
    ~superglm.SuperGLM.compare
+   ~superglm.SuperGLM.report
 ```
