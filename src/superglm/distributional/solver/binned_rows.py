@@ -86,7 +86,7 @@ _CROSS_JOB_CELLS = 1 << 16
 
 
 def binned_layout(layout: StackedLayout) -> bool:
-    """Whether every group reads its rows as a lookup or dense values, and one is binned.
+    """Return whether every group is a lookup or dense matrix and at least one is a lookup.
 
     The tables are the product ``B R`` the dense rows form, on the same operands,
     so any range or dtype a support has reads the same rows either way; any
@@ -96,7 +96,7 @@ def binned_layout(layout: StackedLayout) -> bool:
         return False
     groups = [group for state in layout.predictors for group in state.design.group_matrices]
     return all(type(group) in _GROUPS for group in groups) and any(
-        type(group) in (*_SUPPORTS, *_LEVELS) for group in groups
+        type(group) is not DenseGroupMatrix for group in groups
     )
 
 

@@ -671,6 +671,9 @@ class _SmoothingSearch:
         # and whether the one-step correction already met the stopping bar.
         self.left: StackedLayout | None = None
         self.settled = False
+        # Free-scale start fit retained from ``start_from_the_likelihood`` so a fallback
+        # ``fit_start`` reuses it without refitting; cleared at the start of ``run``.
+        self.free_fit: DenseSolverResult | None = None
 
     def start_from_the_likelihood(
         self, lambdas: Mapping[str, float] | None, initial: NDArray | None
@@ -810,8 +813,11 @@ class _SmoothingSearch:
             return fit
 
         if scales:
-            beside = tuple(at for at in layout.held if at not in scales)
-            fit = fitted(replace(layout, held=beside), initial)
+            if (fit := self.free_fit) is None:
+                beside = tuple(at for at in layout.held if at not in scales)
+                fit = self.free_fit = fitted(replace(layout, held=beside), initial)
+            else:
+                self.coefficient_fits.append(fit)
             if free:
                 return fit
             if fit.converged:
@@ -823,6 +829,7 @@ class _SmoothingSearch:
 
     def run(self) -> DistributionalEFSResult:
         """Search from the start fit until a phase returns the result."""
+        self.free_fit = None  # Release retained row arrays and matrices once the start ends.
         if not self.estimated_names or not self.state.fit.converged:
             for _ in range(_MOST_ROUNDS):
                 if (result := self._unsearched_result()) is not None:
