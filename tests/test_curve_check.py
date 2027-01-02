@@ -1240,6 +1240,30 @@ def test_a_superlss_curve_lost_to_a_straight_line_is_named_with_the_refit_that_f
     assert not fitted.curve_check()["try"].str.startswith("fit_reml").any()
 
 
+def test_a_straight_curve_over_few_values_is_told_apart_from_places_that_differ():
+    """A user with a 15-step rating would be sent to ``RandomEffect()``, or one with 80 places to a curve through them."""
+
+    def checked(seed, values, log_scale, **start):
+        rng = np.random.default_rng(seed)
+        log_scale = log_scale(rng)
+        at = rng.integers(0, len(values), 2_000)
+        X = pd.DataFrame({"x": values[at], "z": rng.uniform(size=len(at))})
+        y = np.sin(4 * X["z"]) + np.exp(log_scale[at]) * rng.normal(size=len(at))
+        terms = {"location": [sg.s("z", k=10)], "scale": [sg.s("x", k=12)]}
+        table = SuperLSS(GaussianLS(), **terms).fit_reml(X, y, **start).curve_check()
+        return table[table["parameter"] == "scale"].iloc[0]
+
+    steps = np.arange(1.0, 16.0)
+    wave = checked(0, steps, lambda _: 0.17 * np.sin(6 * np.pi * (steps - 0.5) / 15))
+    assert wave["try"].startswith("fit_reml(X, y, lambdas={")
+    assert "RandomEffect()" not in wave["note"]
+
+    shifts, start = lambda rng: rng.normal(0.0, 0.45, 80), {"initial_lambda": 1e6}
+    places = checked(4009, np.linspace(0.0, 1.0, 80), shifts, **start)
+    assert places["try"] == ""
+    assert "RandomEffect()" in places["note"]
+
+
 def test_a_superlss_check_reads_the_rows_that_were_fitted():
     """A SuperLSS user pickling a model, dropping zero-weight rows with ``cluster=``, setting ``retain_rows=False``, or hand-editing coefficients would hit wrong results or missing errors."""
     X, y, _ = _amounts(3, 6_000)
