@@ -192,6 +192,27 @@ def test_tables_and_c_give_a_factors_blank_the_average_of_its_levels(kind, tmp_p
         np.testing.assert_allclose(_call(text, _arguments(text, blank), tmp_path), price, rtol=1e-9)
 
 
+@pytest.mark.skipif(CC is None, reason="no C compiler (cc, gcc or clang) here")
+def test_to_c_gives_a_spelling_grouped_with_the_blanks_their_average(tmp_path):
+    """NEON: "UNK" is grouped with the blanks, and beside a curve it reads the levels' average too.
+
+    If this fails, the C function prices it on the base level's curve, here 8% off.
+    """
+    X, y, rows = crossed_book()
+    X = X.assign(age=X.age.fillna(30.0), region=X.region.replace("C", "UNK"))
+    groups = {"A": ["A"], "B": ["B"], "D": ["D"], LEVEL: ["UNK", LEVEL]}
+    merged = sg.collapse_levels(X.region, groups=groups)
+    age, region = sg.s("age", k=6), sg.cat("region", missing="average", grouping=merged)
+    fitted = model(age, region, sg.interaction(age, region)).fit_reml(X, y, **rows)
+    asked = X[X.region.isna() | (X.region == "UNK")][:80]
+    text = fitted.to_c()
+    price = _call(text, _arguments(text, asked), tmp_path)
+    np.testing.assert_allclose(price, fitted.predict(asked), rtol=1e-9)
+    share = pd.Series(rows["sample_weight"]).groupby(X.region.to_numpy()).sum()[["A", "B", "D"]]
+    levels = [np.log(fitted.predict(asked.assign(region=level))) for level in share.index]
+    np.testing.assert_allclose(np.log(price), share / share.sum() @ np.array(levels), atol=1e-9)
+
+
 @MISSING
 def test_a_factor_at_the_average_of_a_number_is_centred_on_its_levels(missing):
     """Mean-centred rating tables exclude an averaged ``(missing)`` row from the factor mean.

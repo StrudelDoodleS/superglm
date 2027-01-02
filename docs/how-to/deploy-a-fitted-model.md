@@ -332,7 +332,9 @@ Rules a loader must implement (and one it must not assume):
    blocks whose curve, polynomial, ordered or categorical parent opted in carry
    a `(missing)` row or column too. NEON: It is `1.0` for a curve, polynomial or
    ordered parent. NEON: For a factor it holds the crossed cells of the fitted
-   `(missing)` level, or what a blank that reads the levels' average is given there.
+   `(missing)` level, or what a blank that reads the levels' average is given there. NEON: Where
+   such a blank reads a number's slope in a level whose slope is held at the ends of its rows, no
+   one factor gives that row, and the export is refused by name.
    Pairs with a linear `Numeric` slope carry no `(missing)` row or column for
    that slope; instead the block note states the training average to substitute
    for a blank numeric value when evaluating the slope. See

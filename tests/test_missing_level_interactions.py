@@ -5,16 +5,17 @@ every level's by its share, a numeric slope margin reads its training average, a
 polynomial or ordered margins contribute 1.0.
 """
 
-import itertools
-
 import numpy as np
 import pandas as pd
 import pytest
 
 import superglm as sg
-from superglm._group_matrix._group_matrix_algebra import _cross_gram
+from superglm._group_matrix._group_matrix_algebra import PassFactors
 from superglm._group_matrix._lookup_tables import lookup_plan, table_centred_system
 from superglm.distributional import NegativeBinomialLS
+from superglm.distributional.family import COMPLETE_OBSERVATION
+from superglm.distributional.solver.chunks import assemble_chunked_geometry
+from superglm.distributional.weights import WeightContract, resolve_likelihood_weights
 
 from .test_missing_level import EITHER, OPTION, in_turn, model, warned
 from .test_missing_level_factors import typed
@@ -259,6 +260,9 @@ def test_a_factors_blank_reads_its_levels_average_in_a_pair(kind, engine, discre
             np.ravel(fitted.predict_link(blank.assign(region=level))) for level in share.index
         ]
         np.testing.assert_allclose(link, share.to_numpy() @ levels, rtol=1e-9, atol=1e-9)
+        moves = fitted.explain(blank, reference=X.iloc[[0]]).parameters[0].moves.values()
+        start = np.ravel(fitted.predict_link(X.iloc[[0]]))
+        np.testing.assert_allclose(start + sum(map(np.ravel, moves)), link, atol=1e-9)
         price, error = [*price, link], [*error, shown]
     # A smoothed curve per level is pulled towards the reference level's: no price is free of it.
     if not PARTNERS[kind][2]:
@@ -266,86 +270,163 @@ def test_a_factors_blank_reads_its_levels_average_in_a_pair(kind, engine, discre
         np.testing.assert_allclose(*error, rtol=1e-5)
 
 
-def test_a_blank_beside_a_held_slope_reads_it_where_it_is_held():
-    """A level with claims only at 0 is held to its rows' range (0 to 4), and so is its share of a blank.
+def claims_by_year(blanks):
+    """Return rows of ten years: region B has claims in year 0 alone, a blank ``blanks[year]``."""
+    claims = {"A": 20 + np.arange(10), "B": 16 * (np.arange(10) == 0), None: blanks}
+    size = {"A": 100, "B": 100, None: 40}
+    rows = [(r, t, i < claims[r][t]) for r in claims for t in range(10) for i in range(size[r])]
+    X = pd.DataFrame(rows, columns=["region", "years", "y"]).astype({"years": float, "y": float})
+    X["age"] = np.random.default_rng(16).integers(18, 76, len(X)).astype(float)
+    return X, X.pop("y").to_numpy()
 
-    If this fails, blank rows beyond that range are fitted on the slope as it runs on and predicted
-    on the held one, so their fitted and predicted prices differ.
+
+@in_turn("kind, engine", [slope, cubic], ["glm", "lss"])
+def test_claims_on_blank_rows_tell_of_every_levels_slope(kind, engine):
+    """NEON: Blank rows have claims in every year, which a slope of B alone could not follow.
+
+    The reference gives the shares by hand, as numbers. If this fails, B's slope is held as if no row
+    told of it, and the price of a blank in year 9 is 0.0007 with base A and 0.053 with base B.
     """
-    number, region = np.tile(np.arange(10.0), 300), np.repeat(["A", "B", None], 1000)
-    number = np.where(region == "B", np.minimum(number, 4.0), number)
-    y = np.where((region != "B") | (number == 0.0), np.arange(3000) % 3 == 0, 0.0).astype(float)
-    frame = pd.DataFrame({"number": number, "region": region})
-    terms = sg.cat("region", base="A", missing="average"), slope("number")
-    with pytest.warns(sg.SeparationWarning, match="per-level slope"):
-        fitted = model(*terms, sg.interaction(*terms[::-1])).fit(frame, y)
-    gap = frame.region.isna().to_numpy()
-    np.testing.assert_allclose(block(fitted)[gap, 0], 0.5 * np.minimum(number[gap], 4.0))
-    blank, a, b = (fitted.predict_link(frame[gap].assign(region=at)) for at in (None, "A", "B"))
-    np.testing.assert_allclose(blank, 0.5 * (a + b), atol=1e-12)
-
-
-@in_turn("kind, discrete", ["curve", "two curves", "a curve and its square's", "factor"], EITHER)
-def test_blocks_that_share_blank_rows_have_the_dense_designs_gram(kind, discrete):
-    """NEON: Compare the Gram with one from the expanded design, by blocks and from lookup tables.
-
-    The blank rows are one tail of the levels' rows, read once for all of them. If this fails, every
-    level's coefficients beside a blank are wrong, or the levels are read one by one again.
-    """
-    if kind == "curve":
-        design = averaged_pair(kind, "A", discrete)[0]._dm
-    elif "curve" in kind:
-        X, y, rows = book()
-        region, power = sg.cat("region", missing="average"), cubic("power")
-        curves = cubic("age"), power
-        pairs = [sg.interaction(curve, region) for curve in curves]
-        X = X.assign(age=X.age.fillna(30.0), power=X.power.fillna(9.0))
-        if kind != "two curves":  # The same rows at every level of both, on another basis.
-            X["power"] = X.age**2
-        design = model(region, *curves, *pairs, discrete=discrete).fit(X, y, **rows)._dm
-    else:  # Most rows are in one cell, whose row the tables then subtract from every other.
-        sold = {"A": {"old": (90, 9), "new": (80, 7)}, "B": {"old": (70, 8), "new": (900, 99)}}
-        sold |= {"C": {"old": (60, 9), "new": (50, 6)}, None: {"old": (40, 5), "new": (30, 4)}}
-        sold[None][None] = (20, 3)
-        design = crossed_fit("glm", *crossed_books(sold)[1:3], discrete=discrete)._dm
-    blocks = design.group_matrices
-    dense = [np.asarray(each.toarray()) for each in blocks]
-    W = np.random.default_rng(1).uniform(0.1, 2.0, design.n)
-    close = {"rtol": 0.0, "atol": 1e-12 * W.sum()}
-    for (one, left), (two, right) in itertools.combinations(zip(blocks, dense, strict=True), 2):
-        wanted = left.T @ (W[:, None] * right)
-        np.testing.assert_allclose(_cross_gram(one, two, W), wanted, **close)
-    plan, rows = lookup_plan(design), np.hstack(dense)
-    rows = rows - W @ rows / W.sum()
-    _, gram, *_ = table_centred_system(plan, design, W, np.zeros(design.n), W.sum())
-    np.testing.assert_allclose(gram, rows.T @ (W[:, None] * rows), **close)
-    assert len(plan.terms) == (5 if "curve" in kind[1:] else 3)
-    assert plan.terms[-1].cells == (kind == "factor")
-
-
-def test_a_binned_superlss_reads_blank_rows_shared_by_curves_as_an_unbinned_one():
-    """NEON: Every age has a bin of its own, so the binned fit solves the unbinned fit's equations.
-
-    If this fails, the joint tables add the blank rows to the wrong levels of a curve.
-    """
-    X, y, rows = book()
-    live, region = rows["sample_weight"] > 0, sg.cat("region", missing="average")
-    X, y = X.assign(age=X.age.fillna(30.0), power=X.power.fillna(9.0))[live], y[live]
-    curves, family = (cubic("age"), cubic("power")), sg.PoissonLS()
-    terms = region, *curves, *(sg.interaction(curve, region) for curve in curves)
-    binned, whole = (
-        sg.SuperLSS(family, family.mean(*terms), discrete=each).fit(
-            X, y, lambdas=0.1, inner_tol=1e-10
+    X, y = claims_by_year(np.full(10, 6))
+    hand = X.assign(b=np.where(X.region.isna(), 0.5, X.region == "B"))
+    hand["b_years"] = hand.b * hand.years
+    asked = X[X.years == 9.0].drop_duplicates("region").assign(age=40.0).index
+    direct = model(slope("years"), "b", "b_years", cubic("age")).fit_reml(hand, y)
+    wanted, known = direct.predict_link(hand.loc[asked], se_fit=True)
+    for base in "AB":
+        terms = sg.cat("region", base=base, missing="average"), kind("years"), cubic("age")
+        terms, family = (*terms, sg.interaction(terms[1], terms[0])), sg.PoissonLS()
+        built = model(*terms) if engine == "glm" else sg.SuperLSS(family, family.mean(*terms))
+        ((link, error), said, _) = warned(
+            lambda b=built: b.fit_reml(X, y).predict_link(X.loc[asked], se_fit=True)
         )
-        for each in (True, False)
+        assert not said
+        # A smoothed curve may bend, and is pulled towards the base's.
+        straight = kind is slope
+        np.testing.assert_allclose(np.ravel(link), wanted, atol=1e-4 if straight else 0.9)
+        np.testing.assert_allclose(np.ravel(error), known, rtol=1e-3 if straight else 0.5)
+
+
+def test_a_blank_beside_a_held_slope_reads_it_where_it_is_held():
+    """No row of B or of a blank has a claim after year 0, so B's slope runs off and is held.
+
+    If this fails, a blank is no average of the levels beside a held slope, the deviance is not that
+    of the predictions, or a rating table gives a blank's price as one factor per year, which is
+    right only between the ends of the hold.
+    """
+    X, y = claims_by_year(6 * (np.arange(10) == 0))
+    terms = sg.cat("region", base="A", missing="average"), slope("years")
+    asked = pd.DataFrame({"region": None, "years": [0.0, 5.0, 9.0, 30.0], "age": 40.0})
+    young = X.region.eq("A") | (X.region.eq("B") & (X.years < 5.0))  # No blank, and B to year 4.
+    for rows in (slice(None), young):
+        share = X[rows].region.value_counts(normalize=True)
+        with pytest.warns(sg.SeparationWarning, match="per-level slope"):
+            fitted = model(*terms, cubic("age"), sg.interaction(*terms[::-1]))
+            fitted.fit_reml(X[rows], y[rows])
+        blank, a, b = (fitted.predict_link(asked.assign(region=at)) for at in (None, "A", "B"))
+        np.testing.assert_allclose(blank, share["A"] * a + share["B"] * b, atol=1e-10)
+        mean, claim = fitted.predict(X[rows]), y[rows] > 0.0  # Each claim counts 1.
+        deviance = 2.0 * (np.sum(mean - y[rows]) - np.sum(np.log(mean[claim])))
+        np.testing.assert_allclose(fitted.result.deviance, deviance, rtol=1e-9)
+    with pytest.raises(NotImplementedError, match="'years:region' cannot be exported"):
+        fitted.rating_table_payload(X[young], y[young], impact_bins=())
+
+
+def shared_blanks(seed):
+    """Return rows and terms: two or three pairs by factors whose blank rows agree or not.
+
+    By ``seed % 4`` the factors have the same rows at every level and blank, none in common off
+    their bases (or ten of them), rows of one's levels on the other's blanks, or rows drawn apart.
+    ``x`` and ``z`` have equal values in another order, as two whole-number columns do.
+    """
+    rng, n = np.random.default_rng(seed), 400
+    a, b = rng.choice([*"pqrs", None], n), rng.choice([*"uvw", None], n)
+    if seed % 4 == 0:
+        b = np.array([{"p": "u", "q": "v", "r": "w", "s": "u"}.get(level) for level in a])
+    elif seed % 4 == 1:
+        odd, few = np.arange(n) % 2 == 1, np.arange(n) < 10 * (seed % 8 == 5)
+        a, b = np.where(odd | few, a, "p"), np.where(odd & ~few, "u", b)
+    elif seed % 4 == 2:
+        b = np.where(np.isin(a, [*"qrs"]), "u", rng.choice([*"uvw"], n))
+    x = (np.arange(n) % rng.integers(8, 20)).astype(float)
+    X = pd.DataFrame({"x": rng.permutation(x), "z": rng.permutation(x), "a": a, "b": b})
+    some = {"missing": "average"}
+    made = {"a": sg.cat("a", base="p", **some), "b": sg.cat("b", base="u", **some)}
+    made |= {"x": cubic("x"), "z": cubic("z")}
+    pairs = [("x", "a"), ("z", "a"), ("x", "b"), ("z", "b"), ("a", "b")]
+    picked = [pairs[i] for i in rng.choice(5, rng.integers(2, 4), replace=False)]
+    terms = [*made.values(), *(sg.interaction(made[one], made[two]) for one, two in picked)]
+    return rng, X, rng.poisson(1.0, n).astype(float), terms
+
+
+def assert_near(found, wanted, size):
+    """Compare within 1e-10 of ``size``, the sum of the absolute terms of ``wanted`` or a bound."""
+    assert np.max(np.abs(found - wanted) - 1e-10 * size) <= 0.0
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("discrete", EITHER)
+@pytest.mark.parametrize("seed", range(10))
+def test_products_of_pairs_that_share_blank_rows_are_those_of_dense_arrays(seed, discrete):
+    """Pin that ``Xb``, ``X'Wz`` and ``X'WX`` are the expanded design's, whatever route forms them.
+
+    NEON: Blank rows are read once for all the levels that share them. If this fails, one pair reads
+    another's blank rows or products, and prices and errors are wrong without a warning.
+    """
+    rng, X, y, terms = shared_blanks(seed)
+    fitted = model(*terms, discrete=discrete, spline_penalty=0.1).fit(X, y)
+    dm, beta = fitted._dm, fitted.result.beta
+    D = np.hstack([np.asarray(each.toarray()) for each in dm.group_matrices])
+    size = np.abs(D) @ np.abs(beta) + 1.0
+    assert_near(D @ beta + fitted._solver_result.intercept, fitted.predict_link(X), size)
+    assert_near(dm.matvec(beta), D @ beta, size)
+    plan = lookup_plan(dm)
+    for W in (np.ones(dm.n), rng.integers(1, 8, dm.n).astype(float), rng.normal(0.4, 1.0, dm.n)):
+        z, root = rng.normal(size=dm.n), np.sqrt(np.abs(W) @ D**2)
+        side, entry = root * np.sqrt(np.abs(W) @ z**2), np.outer(root, root)
+        found = dm.execution_plan.moments(W, rhs=(W * z,), signed=True)
+        assert_near(found.gram, D.T @ (W[:, None] * D), entry)
+        assert_near(found.xt_rhs[0], D.T @ (W * z), side)
+        if plan is not None and (tables := table_centred_system(plan, dm, W, z, W.sum())):
+            mean = W @ D / W.sum()
+            more = 1.0 + np.sqrt(np.abs(W).sum()) * np.max(np.abs(mean) / (root + 1e-300))
+            assert_near(tables[1], D.T @ (W[:, None] * (D - mean)), more**2 * entry)
+            assert_near(tables[2], (D - mean).T @ (W * z), more * side)
+    # The same terms on a SuperLSS mean: a Poisson's row weights are its weights times its mean.
+    weight, family = rng.integers(1, 5, dm.n).astype(float), sg.PoissonLS()
+    lss = sg.SuperLSS(
+        family, family.mean(*terms), discrete=discrete, weight_semantics="frequency"
+    ).fit(X, y, weight, lambdas=0.1)
+    layout, contract = lss._require_fitted().layout, WeightContract(semantics="frequency")
+    weights = resolve_likelihood_weights(weight, n_observations=dm.n, contract=contract)
+    blocks = [np.asarray(m.toarray()) for m in layout.predictors[0].design.group_matrices]
+    D = np.hstack([np.ones((dm.n, 1)), *blocks])
+    beta = 0.1 * rng.normal(size=D.shape[1])
+    found = assemble_chunked_geometry(
+        family,
+        layout,
+        y,
+        family.bind_likelihood(y, weights, COMPLETE_OBSERVATION),
+        beta,
+        penalty=np.zeros((D.shape[1],) * 2),
+        chunk_size="auto",
+        curvature_source="observed",
+        pass_factors=PassFactors(),
     )
-    (link, error), (wanted, known) = (m.predict_link(X, se_fit=True) for m in (binned, whole))
-    np.testing.assert_allclose(link, wanted, atol=1e-6)
-    np.testing.assert_allclose(error, known, rtol=1e-5)
-    levels = [np.ravel(binned.predict_link(X.assign(region=level))) for level in "ABCD"]
-    share = X.region.value_counts(normalize=True).sort_index().to_numpy()
-    blank = X.region.isna().to_numpy()
-    np.testing.assert_allclose(np.ravel(link)[blank], (share @ levels)[blank], atol=1e-9)
+    W = weight * np.exp(D @ beta)
+    entry = np.sqrt(np.outer(W @ D**2, W @ D**2))
+    assert_near(found.data_curvature, D.T @ (W[:, None] * D), entry)
+    score = D.T @ (weight * y - W)
+    assert_near(np.abs(found.score_data), np.abs(score), np.abs(D).T @ (weight * y + W))
+
+
+def test_levels_that_share_blank_rows_are_one_term_of_the_lookup_tables():
+    """NEON: The curves of a factor's levels are one term, and a pair's cells are read as levels are.
+
+    If this fails, every product is still right, and large fits are slower.
+    """
+    curve, factor = (averaged_pair(kind, "A", True)[0]._dm for kind in ("curve", "factor"))
+    assert len(lookup_plan(curve).terms) == 3 and lookup_plan(factor).terms[-1].cells
 
 
 def crossed_books(claims):
@@ -428,6 +509,31 @@ def test_a_cell_without_claims_and_a_blank_beside_it_leave_each_other_alone(
     np.testing.assert_allclose(*price, atol=1e-6)
     np.testing.assert_allclose(*error, rtol=1e-5)
     assert np.all(np.exp(price[0]) > 0.08) and np.all(np.isfinite(error))
+
+
+@in_turn("family, cap", [("poisson", (0.5, None)), ("binomial", (None, 2.0))])
+def test_a_cap_gives_no_cell_an_estimate_of_its_own(family, cap):
+    """NEON: Base region A has no claims under "new", or claims alone: a cap on B and C holds neither.
+
+    If this fails, a blank reads the cell where the fit stopped, and its price is 0.003 for 0.12, or
+    0.98 for 0.50.
+    """
+    claims = {
+        "A": {"old": (400, 200), "new": (60, 0)},
+        "B": {"old": (400, 240), "new": (100, 55)},
+        "C": {"old": (300, 150), "new": (90, 50)},
+    }
+    _, rows, y, *_ = crossed_books(claims)
+    y = y if cap[0] else 1.0 - y
+    asked, found = pd.DataFrame({"region": None, "cover": ["old", "new"]}), []
+    for rule in ({}, {"constraint": sg.Constraint.fit.cap(*cap).with_interactions}):
+        terms = sg.cat("region", base="A", missing="average", **rule), sg.cat("cover", base="old")
+        built = sg.SuperGLM(
+            family=family, selection_penalty=0.0, terms=[*terms, sg.interaction(*terms)]
+        )
+        found.append(warned(lambda b=built: b.fit(rows, y).predict_link(asked, se_fit=True))[0])
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-4)
+    assert np.all(np.isfinite(found))
 
 
 def test_a_blank_reads_a_region_without_claims_where_a_cap_holds_it():
@@ -520,29 +626,38 @@ def test_a_blanks_own_effect_is_open_where_the_base_region_lacks_a_cover(engine)
     (_, error), *_ = warned(lambda: fitted.term_contributions(asked, reference=None, se_fit=True))
     is_open = [[False, True, True]] * 4 + [[False] * 3] * 2
     np.testing.assert_array_equal(np.isnan(error.to_numpy(float)[:, -3:]), is_open)
+    # Region C has no "old" row, so beside "old" a blank region's effect is open, and so is the rest
+    # of its price, the pair's.
+    _, rows, y, *_ = crossed_books(ONE_COVER)
+    fitted = crossed_fit(engine, rows, y)
+    (_, error), *_ = warned(lambda: fitted.term_contributions(asked, reference=None, se_fit=True))
+    is_open = [[True, False, True], [False] * 3, *[[True, False, True]] * 2, [False] * 3]
+    is_open += [[True, False, True]]
+    np.testing.assert_array_equal(np.isnan(error.to_numpy(float)[:, -3:]), is_open)
 
 
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
-def test_a_new_blank_row_the_training_rows_leave_open_has_no_standard_error(engine, discrete):
-    """NEON: Warn and return NaN errors on blank rows that read parts of a table with no level in common.
+def test_a_blank_that_reads_parts_of_a_table_with_no_level_in_common_has_no_error(engine, discrete):
+    """NEON: Warn once at the fit, and return NaN errors, with or without such blanks in training.
 
-    Where no region has both covers, nothing says how the covers compare, so a blank region beside
-    either has no error until training rows with such a blank settle it. Where one region has both,
-    every blank is settled. If this fails, an open price gets a confident standard error, or a
-    settled one gets none.
+    Where no region has both covers, nothing says how the covers compare, so the price of a blank
+    region beside either follows from the base levels. Where one region has both, every blank is
+    settled. If this fails, an open price gets a confident error, or a settled one gets none.
     """
     blanks = {None: {"old": (120, 12), "new": (50, 4)}}
     nested = {name: ONE_COVER[name] for name in "ABC"}
     average = [(None, "old"), (None, "new"), (None, None)]
     for claims, asked, left_open in (
         (IN_PARTS, average, [0, 1]),
-        (IN_PARTS | blanks, average[:2], []),
+        (IN_PARTS | blanks, average[:2], [0, 1]),
         (nested, [("B", None), ("C", None), *average], []),
         (TWO_NEW_REGIONS, [("B", None), ("C", None), ("D", None), *average], []),
     ):
         _, rows, y, *_ = crossed_books(claims)
-        fitted = crossed_fit(engine, rows, y, discrete=discrete)
+        fitted, told, _ = warned(lambda r=rows, y=y: crossed_fit(engine, r, y, discrete=discrete))
+        told = [text for text in told if "'region:cover'" in text and "missing='level'" in text]
+        assert len(told) == bool(left_open)
         asked = pd.DataFrame(asked, columns=["region", "cover"])
         (_, shown), said, _ = warned(lambda: fitted.predict_link(asked, se_fit=True))
         assert np.flatnonzero(np.isnan(np.asarray(shown).ravel())).tolist() == left_open
