@@ -17,14 +17,19 @@ from __future__ import annotations
 
 import html
 import re
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.resources import files
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 import matplotlib as mpl
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.figure import Figure
 
 __all__ = [
     "BODY_PT",
@@ -43,6 +48,8 @@ __all__ = [
     "css_tokens",
     "diverging_cmap",
     "matplotlib_context",
+    "new_figure",
+    "off_screen",
     "plotly_template",
     "register_plotly_template",
     "sequential_cmap",
@@ -206,11 +213,44 @@ def _hex(rgb: tuple[int, int, int]) -> str:
 
 
 # ── matplotlib ─────────────────────────────────────────────────────
-def matplotlib_context() -> AbstractContextManager[None]:
+#: Held while the editor's style is active or a report is drawn: matplotlib keeps rcParams
+#: process-wide, so overlapping rc_context blocks can restore each other's settings.
+_DRAWING = RLock()
+_OFF_SCREEN: ContextVar[bool] = ContextVar("_OFF_SCREEN", default=False)
+
+
+@contextmanager
+def off_screen() -> Iterator[None]:
+    """Draw figures privately on this thread while serialising report and styled plots.
+
+    Inside this context, ``new_figure`` creates detached Agg figures instead of calling
+    ``pyplot``, so nothing plotted on another thread lands in the report or opens a window.
+    The module lock ensures only one report or ``matplotlib_context`` runs at a time,
+    leaving matplotlib's process-wide ``rcParams`` intact when the context exits.
+    """
+    with _DRAWING:
+        token = _OFF_SCREEN.set(True)
+        try:
+            yield
+        finally:
+            _OFF_SCREEN.reset(token)
+
+
+def new_figure(**options: Any) -> Figure:
+    """Return a private Agg figure inside ``off_screen()``, otherwise ``plt.figure(**options)``."""
+    if _OFF_SCREEN.get():
+        return FigureCanvasAgg(Figure(**options)).figure
+    import matplotlib.pyplot as plt
+
+    return plt.figure(**options)
+
+
+@contextmanager
+def matplotlib_context() -> Iterator[None]:
     """An ``rc_context`` carrying the editor's type, colours and grid."""
     axis = CHART["axis"]
     grid = CHART["grid"]
-    return mpl.rc_context(
+    settings = mpl.rc_context(
         rc={
             "font.family": FONT_STACK,
             "font.size": LABEL_PT,
@@ -235,6 +275,8 @@ def matplotlib_context() -> AbstractContextManager[None]:
             "text.color": TOKENS["text"],
         }
     )
+    with _DRAWING, settings:
+        yield
 
 
 def apply_panel_frame(ax: Axes) -> None:

@@ -8,13 +8,14 @@ import json
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
 from superglm._frame import as_eager_frame
 from superglm.distributional.api import SuperLSS
 from superglm.editor.errors import EditorValueError
+from superglm.editor.evaluation import EvaluationDataset, default_metrics_dataset
 from superglm.editor.io import (
     jsonable,
     record_from_payload,
@@ -23,12 +24,9 @@ from superglm.editor.io import (
     validate_loaded_term,
 )
 from superglm.editor.lss.availability import require_available
-from superglm.editor.lss.view import LSSModelView
+from superglm.editor.lss.view import LSSModelView, is_lss
 from superglm.editor.splice.view import SpliceModelView, is_splice
 from superglm.model import SuperGLM
-
-if TYPE_CHECKING:
-    from superglm.editor.evaluation import EvaluationDataset
 
 
 @dataclass(frozen=True)
@@ -233,8 +231,6 @@ def serialize_validated_model(
 
 def save_model(session, path: str | Path, *, model_override=None) -> Path:
     """Write the edited model copy as a joblib artifact."""
-    from superglm.editor.evaluation import default_metrics_dataset
-
     target = Path(path)
     if not target.suffix:
         target = target.with_suffix(".joblib")
@@ -337,6 +333,39 @@ def export_python(session, path: str | Path | None = None) -> str:
     if path is not None:
         Path(path).write_text(text, encoding="utf-8")
     return text
+
+
+REPORT_NEEDS_ROWS = (
+    "There are no rows to check. Open the editor with rows in validation_data=(X, y), or "
+    "train_data=(X, y) without an empty validation table."
+)
+
+
+def report_off(session) -> str | None:
+    """Return why Export does not offer the model report on the session's rows, or ``None``."""
+    rows = default_metrics_dataset(session)
+    return None if rows is not None and rows.n_obs else REPORT_NEEDS_ROWS
+
+
+def report_html(session, model, clusters: str | bool | None) -> str:
+    """Render the HTML page ``model.report()`` saves for the session's default rows.
+
+    Compares against the model as opened once ``model`` differs from it.
+    ``clusters`` is passed straight to ``report()``: a column name, ``False`` or ``None``.
+    """
+    from superglm.plotting.report import page
+
+    rows, opened = default_metrics_dataset(session), session.reference_model
+    if (reason := report_off(session)) or rows is None:
+        raise EditorValueError(str(reason))
+    given = {"offsets" if is_lss(model) else "offset": rows.offset, "clusters": clusters}
+    given |= {"sample_weight": rows.sample_weight, "held_out": rows.name != "train"}
+    given["against"] = None if model is opened else getattr(opened, "lss", opened)
+    try:
+        report = getattr(model, "lss", model).report(rows.X, rows.y, **given)
+    except (ValueError, NotImplementedError) as error:  # Surface report()'s own error message.
+        raise EditorValueError(str(error)) from error
+    return page(report, "Model report")
 
 
 _LEFT_OUT = (

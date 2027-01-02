@@ -2,7 +2,7 @@
 
 `report()` checks how far a fitted `SuperGLM` or `SuperLSS` misses on rows it was not fitted on — over all rows and group by group — without refitting anything. Pass the rows `X` and outcomes `y`, `clusters=` naming which rows belong together (or `False` if none do), optional `average_limit=` and `chance_limit=` for how large a miss matters, and optional `against=` for the model in use now.
 
-You get a `Report` with page-one `report.findings`, per-group `report.groups`, `report.held`, `report.not_checked` and `report.notes`. In a notebook, `report` on its own line shows page one; `report.save("model-report.html")` writes one offline HTML file that prints to PDF, and `report.to_json()` returns every table number, note and text section as JSON (numbers drawn only inside a picture are not in it).
+You get a `Report` with page-one `report.findings`, per-group `report.groups`, `report.held`, `report.not_checked` and `report.notes`. In a notebook, `report` on its own line shows page one; `report.save("model-report.html")` writes one offline HTML file that prints to PDF, and `report.to_json()` returns every table number, note and text section as JSON (numbers drawn only inside a picture are not in it). In the [model editor](../tutorials/edit-a-model-in-the-browser.md#export), **Export > Model report (.html)** saves the same file.
 
 ![Page one of a report on simulated bike rides](../images/report/page_one.png)
 

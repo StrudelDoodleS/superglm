@@ -829,7 +829,7 @@ notebook's own theme.
 
 ## Export
 
-Choose **Export** in the application bar, then one of four formats:
+Choose **Export** in the application bar, then one of these formats:
 
 - **Python model** downloads a fitted `.joblib` artifact or writes it to a kernel path. SuperGLM
   loads the serialized artifact back before releasing it and, when evaluation rows are available,
@@ -843,9 +843,26 @@ Choose **Export** in the application bar, then one of four formats:
   is offered while the model has not changed since that fit.
 - **Structure (JSON)** writes each term's groupings, reference, shaped ranges and where new levels
   go, without coefficients or hand edits. See [Structure Files](#structure-files).
+- **Python code (.py)** writes or copies Python code that refits the model, without hand edits.
+- **Model report (.html)** saves the same offline HTML file as `model.report(...).save()`, for the
+  model as it stands with your hand edits: how far the model misses, worst first, over all rows and
+  group by group. Click **Save a model report** beside **Open in new window** on the overview,
+  under Assess, to open Export with it chosen.
+  - It checks the validation rows if the session has them, otherwise the training rows, otherwise
+    the test rows, and says whether the fit used them.
+  - Once you change the model, it also compares it with the model as opened. Before that, there is
+    no comparison. Terms edited by hand are listed under Held by choice.
+  - **Rows that belong together** lets you choose a column whose rows can miss together (such as a
+    date), choose **None** if rows are unrelated, or leave it as **Not stated**. Until you choose,
+    the report says its ranges may be too narrow. Your choice stays until the page is reloaded.
+  - It is not offered for a splice, or when there are no rows to check (including an empty
+    validation table); the card is then greyed out and says why.
+  - Limits cannot be set in the dialog, and a large table can take ten seconds or more.
+    [Report on a model](../how-to/report-on-a-model.md) explains how to read the file and how to
+    set limits in Python.
 
-The Python model and the workbook include your hand edits. Every export except Final fit model is
-built from the last Refit:
+The Python model, the workbook and the model report include your hand edits. Every export except
+Final fit model is built from the last Refit:
 
 - Changes still waiting for Refit are not included, and the dialog says how many.
 - Display-only zoom, mode, grouping view, and truncated tick text are not written into the model.

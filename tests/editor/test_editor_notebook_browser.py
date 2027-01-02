@@ -12,6 +12,7 @@ import io
 import json
 import queue
 from contextlib import contextmanager
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -228,6 +229,21 @@ def test_export_arrives_in_parts_and_saves_to_a_kernel_path(
         frame.locator("#exportSave").click()
         frame.locator("#exportStatus", has_text="Saved").wait_for()
         assert (tmp_path / "superglm_edited_model.joblib").is_file()
+
+
+def test_the_model_report_is_offered_and_downloads_in_a_cell(
+    chromium_browser, curve_session, monkeypatch
+):
+    with _notebook_editor(chromium_browser, curve_session, monkeypatch) as (page, frame, _w, _v):
+        frame.locator("#assessTab").click()
+        frame.locator("#reportAction").click()
+        frame.locator("#exportClusters").select_option(label="None")
+        with page.expect_download() as download:
+            frame.locator("#exportDownload").click()
+        assert download.value.suggested_filename == "superglm_report.html"
+        text = Path(download.value.path()).read_text(encoding="utf-8")
+        assert "<h1>Model report</h1>" in text
+        assert "Rows that belong together</td><td>none" in text
 
 
 def test_a_reattached_cell_rebuilds_the_editor_from_python(

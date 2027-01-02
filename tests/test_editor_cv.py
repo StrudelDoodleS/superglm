@@ -1709,7 +1709,7 @@ def test_results_describe_the_model_again_once_an_edit_is_undone(cv_frame, cv_fi
     assert (current(edited), edited["final_fit"]["stale"]) == ([True], True)
     assert (current(undone), undone["final_fit"]["stale"]) == ([False], False)
     assert undone["relativities"]["stale"] is False
-    assert state["final_fit"] == {"available": True, "stale": False}
+    assert state["exports_off"]["export_final"] is None
     assert exported.filename == "superglm_final_model.joblib"
 
 
@@ -1764,6 +1764,7 @@ def test_final_fit_refits_train_and_validation_and_export_offers_it(cv_frame, cv
         widget._drag("region", [0], delta=0.05)
         with pytest.raises(EditorValueError) as stale:
             widget._export_bytes("final")
+        assert widget._state()["exports_off"]["export_final"] == FINAL_STALE
     finally:
         widget.close()
 
@@ -1772,7 +1773,7 @@ def test_final_fit_refits_train_and_validation_and_export_offers_it(cv_frame, cv
     # Train and validation rows, one fit; the test split stays held out (D6).
     assert finished["result"]["n_rows"] == 102
     assert fit_rows == [102]
-    assert state["final_fit"] == {"available": True, "stale": False}
+    assert state["exports_off"]["export_final"] is None
     assert (section["n_rows"], section["splits"], section["carried"]) == (
         102,
         ["train", "validation"],

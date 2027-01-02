@@ -34,6 +34,12 @@ const EXPORTS = Object.freeze({
     description: "Python code (.py)",
     accept: Object.freeze({ "text/x-python": Object.freeze([".py"]) }),
   }),
+  // What model.report().save() writes.
+  report: Object.freeze({
+    filename: "superglm_report.html",
+    description: "Model report (.html)",
+    accept: Object.freeze({ "text/html": Object.freeze([".html"]) }),
+  }),
 });
 
 /** @typedef {keyof typeof EXPORTS} ExportFormat */
@@ -52,6 +58,7 @@ const EXPORTS = Object.freeze({
  * @property {HTMLElement} status
  * @property {HTMLElement|null} [pendingNote] says how many waiting changes the export leaves out
  * @property {HTMLButtonElement|null} [copy] copies the Python code; shown while it is chosen
+ * @property {HTMLSelectElement|null} [clusters] the report's `clusters` argument, as JSON; shown while report is chosen
  */
 
 /**
@@ -60,7 +67,6 @@ const EXPORTS = Object.freeze({
  * @property {ExportDialogNodes} nodes
  * @property {(blob:Blob, filename:string, metadata:{description:string,accept:Readonly<Record<string,readonly string[]>>})=>Promise<string|null>} saveBlobToFile
  * @property {()=>number} [pendingCount] how many structural changes wait for Refit
- * @property {()=>boolean} [finalFitAvailable] whether a current Final fit model exists
  */
 
 /** @param {unknown} error */
@@ -83,7 +89,7 @@ function filenameFromDisposition(disposition) {
   return quoted ? quoted[1] : "";
 }
 
-/** @param {unknown} value @returns {value is {path:string}} */
+/** @param {unknown} value @returns {value is {path:string, columns?:string[]}} */
 function hasPath(value) {
   return Boolean(value && typeof value === "object" && "path" in value &&
     typeof value.path === "string");
@@ -120,40 +126,43 @@ export function pendingExportNote(count) {
 
 /**
  * Bind the self-contained export dialog: the Python model, the Excel rating
- * workbook, the Final fit model, the structure file and the Python code.
+ * workbook, the Final fit model, the structure file, the Python code and the model report.
  *
  * @param {ExportDialogContext} context
  */
-export function bindExportDialog({
-  client, nodes, saveBlobToFile, pendingCount = () => 0, finalFitAvailable = () => false,
-}) {
+export function bindExportDialog({ client, nodes, saveBlobToFile, pendingCount = () => 0 }) {
   let pending = false;
 
   /** @returns {ExportFormat} */
   function selectedFormat() {
     const value = nodes.formatInputs.find((input) => input.checked)?.value;
-    return value === "xlsx" || value === "final" || value === "structure" || value === "python"
-      ? value : "joblib";
+    return value && value in EXPORTS ? /** @type {ExportFormat} */ (value) : "joblib";
   }
 
-  // Export offers the Final fit model only while one is current (D6).
-  function syncFinalFit() {
-    const finalInput = nodes.formatInputs.find((input) => input.value === "final");
-    if (!finalInput) return;
-    finalInput.disabled = !finalFitAvailable();
-    if (!finalInput.disabled || !finalInput.checked) return;
-    finalInput.checked = false;
-    const joblib = nodes.formatInputs.find((input) => input.value === "joblib");
-    if (joblib) joblib.checked = true;
-    normaliseFilename();
+  /**
+   * Disable formats the session does not offer; each disabled card shows the reason in place of its subtitle.
+   * @param {Record<string, string|null>} reasons keyed by `export_<format>`; null re-enables the card
+   */
+  function offer(reasons) {
+    for (const input of nodes.formatInputs) {
+      const reason = reasons[`export_${input.value}`];
+      input.disabled = Boolean(reason);
+      const said = input.closest("label")?.querySelector("small");
+      if (said) said.dataset.offered ??= said.textContent ?? "";
+      if (said) said.textContent = reason || said.dataset.offered || "";
+    }
   }
 
   function normaliseFilename() {
     const format = selectedFormat();
     if (nodes.copy) nodes.copy.hidden = format !== "python";
+    const clusters = nodes.clusters?.closest("label");
+    if (clusters) clusters.hidden = format !== "report";
     const current = nodes.filename.value.trim();
     const wasDefault = Object.values(EXPORTS).some((entry) => entry.filename === current);
-    if (!current || wasDefault) nodes.filename.value = EXPORTS[format].filename;
+    const ending = EXPORTS[format].filename.replace(/^.*\./, ".");
+    nodes.filename.value = !current || wasDefault ? EXPORTS[format].filename
+      : current.replace(/\.(joblib|xlsx|json|py|html)$/i, "") + ending;
   }
 
   function requestedFilename() {
@@ -187,21 +196,28 @@ export function bindExportDialog({
   }
 
   async function openDialog() {
-    syncFinalFit();
-    nodes.status.textContent = "";
+    if (!pending) nodes.status.textContent = "";
     if (nodes.pendingNote) {
       const note = pendingExportNote(pendingCount());
       nodes.pendingNote.textContent = note;
       nodes.pendingNote.hidden = note === "";
     }
     if (nodes.dialog.open) return;
+    // Only here: a format turned off while Export is open stays chosen, and saving it is refused.
+    const chosen = nodes.formatInputs.find((input) => input.checked);
+    if (chosen?.disabled) nodes.formatInputs[0].click(); // The Python model, always offered.
+    normaliseFilename();
     if (typeof nodes.dialog.showModal === "function") nodes.dialog.showModal();
     else nodes.dialog.setAttribute("open", "");
     if (nodes.directory.value) return;
     try {
       const payload = await client.postJSON("/save_directory", { path: "" });
       // A path typed while the default was on its way stays.
-      if (hasPath(payload) && !nodes.directory.value) nodes.directory.value = payload.path;
+      if (!hasPath(payload)) return;
+      if (!nodes.directory.value) nodes.directory.value = payload.path;
+      const offered = nodes.clusters?.querySelector("optgroup");
+      if (offered?.children.length) return; // Filling it again would lose the choice.
+      offered?.append(...(payload.columns ?? []).map((name) => new Option(name, JSON.stringify(name))));
     } catch (error) {
       nodes.status.textContent = errorMessage(error);
     }
@@ -218,7 +234,8 @@ export function bindExportDialog({
       const metadata = EXPORTS[format];
       const filename = requestedFilename();
       nodes.status.textContent = `Preparing ${metadata.description.toLowerCase()}...`;
-      const query = `format=${encodeURIComponent(format)}&filename=${encodeURIComponent(filename)}`;
+      const query = `format=${encodeURIComponent(format)}&filename=${encodeURIComponent(filename)}`
+        + (format === "report" ? `&clusters=${encodeURIComponent(nodes.clusters?.value ?? "null")}` : "");
       const response = await client.requestBlob(`/download_export?${query}`);
       const blob = await response.blob();
       const responseFilename =
@@ -260,6 +277,7 @@ export function bindExportDialog({
         format,
         directory: nodes.directory.value || ".",
         filename,
+        ...(format === "report" ? { clusters: nodes.clusters?.value ?? "null" } : {}),
       });
       if (!hasPath(payload)) throw new Error("Export response did not include a saved path.");
       const validation = hasValidationScope(payload) ? payload.validation_scope : null;
@@ -292,6 +310,7 @@ export function bindExportDialog({
   for (const [node, event, listener] of listeners) node.addEventListener(event, listener);
 
   return {
+    offer,
     destroy() {
       for (const [node, event, listener] of listeners) {
         node.removeEventListener(event, listener);

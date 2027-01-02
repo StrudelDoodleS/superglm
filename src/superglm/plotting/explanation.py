@@ -7,7 +7,6 @@ import textwrap
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
@@ -17,7 +16,7 @@ from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
 from superglm.inference.explanation import Explanation, ParameterMoves, axis_marks, label
-from superglm.plotting.editor_style import LABEL_PT, TOKENS, matplotlib_context
+from superglm.plotting.editor_style import LABEL_PT, TOKENS, matplotlib_context, new_figure
 
 _UP, _DOWN, _MUTED = TOKENS["map_p_edge"], TOKENS["blue"], TOKENS["muted"]
 _LOW_TO_HIGH = LinearSegmentedColormap.from_list("", [TOKENS["yellow"], "#9a6a8f", "#2e1f66"])
@@ -148,7 +147,7 @@ def draw_row(e: Explanation, *, unit: str | None, start: str, end: str) -> Figur
     across, down = min(2, len(parts)), -(-len(parts) // 2)
     size = 9.6 if across == 1 else 13.0, 0.9 + down * (0.38 * len(keys) + 1.4)
     with matplotlib_context():
-        fig = plt.figure(figsize=size, layout="constrained")
+        fig = new_figure(figsize=size, layout="constrained")
         axes = [fig.add_subplot(down, across, i + 1) for i in range(len(parts))]
         for i, (ax, part) in enumerate(zip(axes, parts, strict=True)):
             _waterfall(ax, e, part, keys, unit)
@@ -191,7 +190,7 @@ def draw_overview(e: Explanation, *, start: str) -> Figure:
     parts = [part for part in e.parameters if any(key in part.moves for key in keys)]
     size = 9.6, 1.9 + len(parts) * (0.5 * len(keys) + 0.9)
     with matplotlib_context():
-        fig = plt.figure(figsize=size, layout="constrained")
+        fig = new_figure(figsize=size, layout="constrained")
         axes = [fig.add_subplot(len(parts), 1, i + 1) for i in range(len(parts))]
         names = list(map(_step, keys))
         for ax, part in zip(axes, parts, strict=True):

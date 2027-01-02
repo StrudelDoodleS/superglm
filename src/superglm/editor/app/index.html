@@ -148,7 +148,7 @@
       </button>
       <button id="exportAction" class="icon-button" type="button"
         aria-label="Export model or workbook" data-popover-title="Export"
-        data-popover-body="Download a validated Python model, an Excel rating workbook or the model's structure.">
+        data-popover-body="Download or save the Python model, Excel rating workbook, structure, Python code or model report.">
         <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 3v12"></path>
           <path d="m7 10 5 5 5-5"></path>
@@ -821,6 +821,13 @@
               aria-checked="false" data-help-control="highlight_outside" hidden>
               <span class="assess-compare-track" aria-hidden="true"></span>Highlight outside the band
             </button>
+            <button id="reportAction" class="icon-button" type="button"
+              aria-label="Save a model report" data-popover-title="Save a model report"
+              data-popover-body="Opens Export with Model report (.html) chosen. The file shows how far the model misses, worst first.">
+              <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M14 3H6v18h12V7ZM14 3v4h4M12 10v7M9 14l3 3 3-3"></path>
+              </svg>
+            </button>
             <button class="icon-button" type="button" data-assess-window
               aria-label="Open in new window" data-help-control="new_window">
               <svg class="toolbar-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -974,7 +981,7 @@
     <div class="profile-dialog-head">
       <div>
         <h2 id="exportDialogTitle">Export</h2>
-        <p>Choose a validated Python model, an Excel rating workbook, the model's structure or its Python code.</p>
+        <p>Choose the Python model, Excel rating workbook, structure, Python code or model report.</p>
       </div>
       <button id="exportDialogClose" type="button" aria-label="Close export dialog">Close</button>
     </div>
@@ -1022,14 +1029,30 @@
             <small>The model as code that refits it; no hand edits</small>
           </span>
         </label>
+        <label class="export-format-card">
+          <input type="radio" name="exportFormat" value="report"
+            aria-label="Model report (.html)">
+          <span>
+            <strong>Model report (.html)</strong>
+            <small>How far the model misses, worst first; one file to read or print</small>
+          </span>
+        </label>
       </div>
     </fieldset>
     <div class="export-fields">
+      <label class="export-clusters" hidden>Rows that belong together
+        <select id="exportClusters" aria-describedby="exportClustersNote">
+          <option value="null">Not stated</option>
+          <option value="false">None</option>
+          <optgroup label="Same value in"></optgroup>
+        </select>
+        <small id="exportClustersNote">Rows from one day or place can miss together. Choose that column, or None if rows are unrelated. Until you do, the report says its ranges may be too narrow.</small>
+      </label>
       <label>Filename
         <input id="exportFilename" type="text" value="superglm_edited_model.joblib">
       </label>
       <label>Kernel directory
-        <input id="exportDirectory" type="text" value="">
+        <input id="exportDirectory" type="text" value="" autocomplete="off">
       </label>
     </div>
     <div class="export-actions">

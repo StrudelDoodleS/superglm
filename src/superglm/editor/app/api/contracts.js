@@ -1033,7 +1033,8 @@
  * @property {string|null} [notice] what the session could not carry over when the model's
  *   fit was replaced in place, for the alert; sent once
  * @property {PendingStep[]} [pending]
- * @property {{available:boolean, stale:boolean}} [final_fit] whether Export can offer the Final fit model
+ * @property {Record<string, string|null>} [exports_off] why Export does not offer the Final fit model or
+ *   the model report; null where offered
  * @property {JobStatus[]} [jobs_running] jobs still running when this state was read
  * @property {number} [results_generation] counts the Run CV and Final fit jobs that ended, done,
  *   failed or cancelled: it moves when a job ends

@@ -301,7 +301,7 @@ Every density below, together with its derivatives, is checked on every pull req
 | | own reference | A column beside twelve times itself over 50,000 rows, against the exact rank | `test_edf_diagonal.py` | PR |
 | Leverage under a ridge or elastic net penalty | own reference | Closed form on the training rows, other rows and other weights: 1e-9 | `test_metrics.py` | PR |
 | Steps of `explain()`, `reference_row()` | none | Compared only with our own `predict_link`, `predict` and `predict_parameters` (and a hand-worked two-way table for one pair) in `test_explain.py`; the editor's Explain tab is compared only with `explain()` and `mean_interval()` in `test_editor_explain.py` and `test_editor_explain_browser.py` | | |
-| Ranges and sizes of `report()` | none | No outside engine gives these ranges; `test_report.py` pins our own earlier prototype's numbers (1e-9) and compares weighted rows with the same rows written out, and `benchmarks/report_ranges.py` checks empirical coverage on draws from known SciPy laws by hand | | |
+| Ranges and sizes of `report()`, and the editor's Model report | none | No outside engine gives these ranges; `test_report.py` pins our own earlier prototype's numbers (1e-9) and compares weighted rows with the same rows written out, `benchmarks/report_ranges.py` checks empirical coverage on draws from known SciPy laws by hand, and `test_editor_report.py` checks that the editor saves the same page as `report().save()` | | |
 | AIC and BIC | glmmTMB, gamlss, MASS | Gamma, negative binomial, Tweedie, no curves: 0.001 | `test_information_criteria.py` | PR |
 | | mgcv | What smoothing adds, six families: 0.02 | the same; `aic_count_reference.R` | PR |
 | | none | After `fit_ncv`, and for curves with a shape rule | | |

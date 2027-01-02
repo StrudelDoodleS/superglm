@@ -29,7 +29,7 @@ const SNAPSHOT = Object.freeze({
   in_force: "m0",
   pending: [],
   jobs_running: [],
-  final_fit: { available: false, stale: false },
+  exports_off: { export_final: "Run Final fit first.", export_report: null },
   selection: {},
   state_generation: 1,
 });
@@ -90,8 +90,8 @@ test("the session key moves with the model, the waiting list and jobs, not a sel
   const base = sessionKey(SNAPSHOT);
   assert.equal(sessionKey({ ...SNAPSHOT, selection: { age: [1, 2] }, state_generation: 9 }), base);
   for (const changed of [{ model_revision: 1 }, { in_force: "x" }, { pending: [{ id: "p1" }] },
-    { jobs_running: [{ job_id: "j" }] }, { final_fit: { available: true, stale: false } },
-    { final_fit: { available: false, stale: true } }, { results_generation: 1 }]) {
+    { jobs_running: [{ job_id: "j" }] }, { exports_off: { export_final: null } },
+    { exports_off: { export_final: "The model changed." } }, { results_generation: 1 }]) {
     assert.notEqual(sessionKey({ ...SNAPSHOT, ...changed }), base);
   }
   assert.notEqual(sessionKey(null), base);
@@ -459,7 +459,7 @@ function warmMainWindow() {
   const python = { results: 0, reads: 0, reports: [] };
   const state = () => ({
     model_revision: 0, in_force: "m0", pending: [], jobs_running: [],
-    final_fit: { available: false, stale: false }, results_generation: python.results,
+    exports_off: { export_final: "Run Final fit first." }, results_generation: python.results,
     selected_term: "age",
     terms: {
       age: {

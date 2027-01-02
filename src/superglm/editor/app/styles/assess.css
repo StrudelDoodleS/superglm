@@ -910,9 +910,14 @@
    the Editor view. */
 :root[data-window="assess"] :is(
   #editorTab, #explainTab, #editorView, #undoAction, #redoAction, #revertAction,
-  #refitPendingAction, #exportAction, #helpAction
+  #refitPendingAction, #exportAction, #reportAction, #helpAction
 ) {
   display: none;
+}
+
+#reportAction:enabled {
+  border-color: var(--blue);
+  color: var(--blue);
 }
 
 /* It watches jobs and does not run them: Cross-validation keeps each job's

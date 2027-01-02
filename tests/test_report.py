@@ -6,9 +6,11 @@ import html
 import json
 import logging
 import re
+import threading
 import warnings
 from types import SimpleNamespace
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -21,6 +23,7 @@ from superglm.editor import EditorSession
 from superglm.inference.checks import glm_residual_rows
 from superglm.inference.ranges import Ranges
 from superglm.inference.report import EITHER, OVER, WITHIN
+from superglm.plotting.editor_style import matplotlib_context, off_screen
 from tests._lss_editor_fixtures import EXAMPLE_FAMILIES, scalar_family_case
 from tests.test_editor_every_family import GLM_EXAMPLES
 
@@ -63,6 +66,11 @@ def glm():
 @functools.cache
 def lss():
     return sg.SuperLSS(sg.PoissonLS(), mean=TERMS).fit_reml(X[OLD], COUNT[OLD])
+
+
+@functools.cache
+def no_terms():
+    return sg.SuperGLM(family="poisson", terms=[]).fit(X[OLD], COUNT[OLD])
 
 
 @functools.cache
@@ -1050,6 +1058,46 @@ def test_the_page_counts_the_groups_that_share_the_averages_five_percent(no_pict
         with_range = averages["low"].notna().sum()
         assert 0 < with_range < len(averages)
         assert f"shared by {said.format(with_range, len(averages))}," in report.about["luck"]
+
+
+@pytest.mark.parametrize("make", [glm, lss, no_terms])
+def test_the_pictures_are_drawn_without_pyplot(make, monkeypatch):
+    """pyplot's current figure and windows are shared with whoever plots on another thread."""
+
+    def refuse(*_, **__):
+        raise RuntimeError("pyplot was asked for a figure")
+
+    monkeypatch.setattr(plt, "figure", refuse)
+    monkeypatch.setattr(plt, "subplots", refuse)
+    model = make()
+    report = model.report(X[NEW], COUNT[NEW], against=flat("poisson"), clusters="date", rows=[3])
+    assert report.not_checked.empty
+    drawn = [title for title, _, body, _ in report._pictures if "<img" in body]
+    assert drawn == [
+        "Spread and shape",
+        "What moves the predictions",
+        "Each input's effect",
+        "Against the current model",
+        "Row 3",
+    ]
+    with pytest.raises(RuntimeError, match="pyplot was asked"):  # Outside a report it still is.
+        model.plot()
+
+
+def test_a_report_is_drawn_while_nobody_else_changes_matplotlibs_settings():
+    """Two that overlap draw each other's fonts, and can leave them set for good."""
+    styled = threading.Event()
+
+    def style():
+        with matplotlib_context():
+            styled.set()
+
+    other = threading.Thread(target=style)
+    with off_screen():
+        other.start()
+        assert not styled.wait(0.3)
+    assert styled.wait(60)
+    other.join()
 
 
 def test_a_table_that_draws_no_html_is_written_as_text(monkeypatch):

@@ -573,7 +573,7 @@ def test_history_entries_name_their_piece_and_predictor(widget_of):
 def test_the_session_lists_every_tool_it_does_not_offer(widget_of):
     state = widget_of(_session(layer_case()))._state()
     assert state["unavailable"] == {tool: SPLICE_UNAVAILABLE[tool] for tool in SESSION_TOOLS}
-    assert len(SESSION_TOOLS) == 12
+    assert len(SESSION_TOOLS) == 13
     assert "cv" not in state["unavailable"]
     assert "summary" not in state["unavailable"]
     assert state["response_kind"] == "amount"
@@ -583,6 +583,7 @@ _REFUSED_ROUTES = {
     "export_xlsx": lambda w: w._export_bytes("xlsx"),
     "export_structure": lambda w: w._export_bytes("structure"),
     "export_final": lambda w: w._export_bytes("final"),
+    "export_report": lambda w: w._export_bytes("report"),
     "rating_table": lambda w: w._rating_table("body.mean:age"),
     "final_fit": lambda w: w._job_start("final_fit"),
     "refit_offset": lambda w: w._refit_offset(),

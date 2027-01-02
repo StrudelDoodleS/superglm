@@ -557,7 +557,7 @@ def test_the_widget_runs_final_fit_and_exports_it():
     _shift(session, "scale:age", 0.3, range(20, 120))
     widget = session.widget()
     try:
-        assert widget._state()["final_fit"] == {"available": False, "stale": False}
+        assert widget._state()["exports_off"]["export_final"] == FINAL_NOT_RUN
         _job(widget, "final_fit")
         report = widget._report("final")
         assert report["final_fit"]["available"] is True

@@ -962,7 +962,7 @@ def test_new_levels_goes_into_the_structure_file_and_undo_takes_it_back(
         cards = page.locator(".export-format-card")
         cards.last.wait_for(state="visible")
         rows = Counter(round(card.bounding_box()["y"]) for card in cards.all())
-        assert sorted(rows.values()) == [2, 3], "five cards on two rows, none alone"
+        assert sorted(rows.values()) == [3, 3], "six cards on two rows, none alone"
         page.get_by_role("radio", name="Structure (JSON)").check()
         assert page.locator("#exportFilename").input_value() == "superglm_structure.json"
         page.locator("#exportDirectory").fill(str(tmp_path))

@@ -47,6 +47,7 @@ from superglm.plotting.common import (
     parted_at_jumps,
     value_range,
 )
+from superglm.plotting.editor_style import new_figure
 from superglm.plotting.group_display import GroupedTermDisplay, grouped_level_exposure
 from superglm.plotting.offset_panel import LockedPanel, draw_locked_panel
 from superglm.plotting.shown import FACTOR, Shown, panel_term
@@ -728,11 +729,10 @@ def plot_relativities(
     if not with_ci:
         interval = None
     X = None if X is None else as_eager_frame(X)
-    import matplotlib.pyplot as plt
-
     n = len(terms)
     if n == 0:
-        fig, _ = plt.subplots()
+        fig = new_figure()
+        fig.subplots()
         return fig
 
     weighted = sample_weight is not None
@@ -757,7 +757,7 @@ def plot_relativities(
 
     if figsize is None:
         figsize = (5.5 * ncols, (4.5 if any_density else 3.5) * nrows + 0.7)
-    fig = plt.figure(figsize=figsize)
+    fig = new_figure(figsize=figsize)
     outer = fig.add_gridspec(nrows, 1, hspace=0.16)
     rows = [
         outer[row].subgridspec(2, ncols, height_ratios=[4.2, 1.0], hspace=0.04, wspace=0.08)

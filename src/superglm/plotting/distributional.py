@@ -55,6 +55,7 @@ from superglm.plotting.editor_style import (
     apply_panel_frame,
     diverging_cmap,
     matplotlib_context,
+    new_figure,
     sequential_cmap,
 )
 from superglm.plotting.main_effects import _mark_change_points
@@ -208,7 +209,7 @@ def _panel_grid(fig: Figure | None, n_panels: int, ncols: int) -> tuple[Figure, 
     columns = max(1, min(int(ncols), n_panels))
     rows = math.ceil(n_panels / columns)
     if fig is None:
-        fig = plt.figure(
+        fig = new_figure(
             figsize=(PANEL["width_in"] * columns, PANEL["height_in"] * rows),
         )
     axes = list(np.ravel(fig.subplots(rows, columns, squeeze=False)))
