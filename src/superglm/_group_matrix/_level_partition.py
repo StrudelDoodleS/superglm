@@ -119,7 +119,7 @@ def certify_level_partitions(groups, n: int, *, shared_only: bool = False) -> No
 def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
     """NEON: Return each group's ``SharedRows`` by id, ``None`` unless the shared rows are one set."""
     shared, tails, known, bases = np.flatnonzero(twice), {}, [], []
-    places = [(group, twice[rows]) for same_level, rows in members for group in same_level]
+    places = ((group, twice[rows]) for same_level, rows in members for group in same_level)
     for group, at in places if len(shared) else ():
         if not at.any():
             continue
@@ -129,7 +129,8 @@ def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
         first = int(codes.min())
         if codes.max() + 1 != group.n_bins or np.any(own >= first):
             return None
-        codes = next((each for each in known if np.array_equal(each, codes - first)), codes - first)
+        codes = codes - first
+        codes = next((each for each in known if np.array_equal(each, codes)), codes)
         basis, scale = _proportional(group.B_unique[first:], bases)
         last = slice(first, int(group.n_bins))
         tails[id(group)] = SharedRows(shared, last, codes, basis, scale)

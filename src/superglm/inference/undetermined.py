@@ -550,7 +550,7 @@ def _level_causes(factor: _Factor, axis: int) -> list[_Cause]:
         (
             cause,
             factor.name,
-            lambda *cell, mask=mask: mask[cell[axis]] & (cell[1] >= 0),
+            lambda *cell, mask=np.append(mask, False): mask[cell[axis]] & (cell[1] >= 0),
             lambda *cell: factor.labels[cell[axis]],
         )
         for cause, mask in factor.open.items()
@@ -569,7 +569,7 @@ def _cell_causes(
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
     first, second = (
-        np.array([places.get(label, -1) for label in factor.labels], dtype=np.intp)
+        np.array([*(places.get(label, -1) for label in factor.labels), -1], dtype=np.intp)
         for places, factor in zip(map(_place, _own_levels(spec)), (one, two), strict=True)
     )
     width = len(spec._non_base2) + 1
@@ -588,9 +588,8 @@ def _cell_causes(
     if spec._open_blanks_at_fit is not None:
         # Averaged blanks are absent from _own_levels and map to -1, the mask's last entry.
         causes.append(("pair", lambda i, j: spec._open_blanks_at_fit[first[i], second[j]]))
-    return [
-        (cause, name, mask, lambda i, j: (one.labels[i], two.labels[j])) for cause, mask in causes
-    ]
+    labels1, labels2 = [*one.labels, LEVEL], [*two.labels, LEVEL]
+    return [(cause, name, mask, lambda i, j: (labels1[i], labels2[j])) for cause, mask in causes]
 
 
 def _open_loadings(found: Found, figures: Mapping[Any, list], causes: Sequence[_Cause]) -> None:

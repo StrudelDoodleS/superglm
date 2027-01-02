@@ -1959,7 +1959,7 @@ def _number_by_factor_block(
             for at, (lo, hi) in held.items()
             for level in members.get(at, [at])
         )
-        if LEVEL in slopes:
+        if parent in ispec._blank_shares:
             raise NotImplementedError(
                 f"NEON: Interaction {name!r} cannot be exported: a blank {parent!r} reads the "
                 f"slopes of its levels, which stop at their own ends ({ranges}), so no one factor "

@@ -2378,35 +2378,41 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
     return np.where(on_grid, idx1 * n2 + idx2, -1).astype(np.intp, copy=False)
 
 
-def blank_weights(shares: Sequence[NDArray], mass: NDArray) -> tuple[NDArray, NDArray]:
+def blank_weights(
+    shares: Sequence[NDArray], mass: NDArray, told: NDArray[np.bool_]
+) -> tuple[NDArray, NDArray]:
     """NEON: Return the cell weights of every blank pair of two factors, and which pairs are open.
 
-    NEON: ``shares`` holds each factor's share of its levels for a blank, and ``mass`` the weight of
-    each cell with an estimate, 0 for any other; base levels come first. The pairs are a blank of
-    the first factor beside each level and the blank of the second, then each level of the first
-    beside a blank. A blank reads the cells by its shares, with an estimate-free cell at the value
+    NEON: ``shares`` holds each factor's share of its levels for a blank, ``mass`` the weight of
+    each cell's rows and ``told`` the cells with an estimate; base levels come first. The pairs are
+    a blank of the first factor beside each level and the blank of the second, then each level of
+    the first beside a blank. A blank reads the cells by its shares, with any other cell at the value
     of the additive two-way fit by least squares to the others, weighted by ``mass`` (estimable
     marginal means: Searle, Speed and Milliken, Am. Stat. 34(4), 1980). Its weights then keep both
-    factors' shares, so its design row is that sum of the cells' own rows. A level with no such
-    cell is left to its own effect. A pair is open where the cells fall into parts with no level in
-    common and its shares differ between them: no row tells the parts' levels apart.
+    factors' shares, so its design row is that sum of the cells' own rows. A level with rows beside
+    a blank alone keeps its own effect there, and its cells differ as the others' do; one with rows
+    but no estimate is left to its own effect. A pair is open where the cells fall into parts with
+    no level in common and its shares differ between them: no row tells the parts' levels apart.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
-    (n1, n2), has = mass.shape, mass > 0.0
+    (n1, n2), alone1, alone2 = mass.shape, ~mass.any(axis=1), ~mass.any(axis=0)
     one = np.vstack([np.tile(shares[0], (n2 + 1, 1)), np.eye(n1)])
     two = np.vstack([np.eye(n2), np.tile(shares[1], (n1 + 1, 1))])
-    gone = ~has & has.any(axis=1, keepdims=True) & has.any(axis=0)
+    gone = ~told & (alone1 | told.any(axis=1))[:, None] & (alone2 | told.any(axis=0))
     lost = np.hstack([one * (two @ gone.T), two * (one @ gone)])
-    # Scaled to a unit diagonal, so that rare cells do not decide the rank.
+    alone = np.concatenate([alone2, [False], alone1])
+    beside, lost[alone] = lost[alone], 0.0
+    mass = np.where(told, mass, 0.0)
     links = np.block([[np.diag(mass.sum(axis=1)), mass], [mass.T, np.diag(mass.sum(axis=0))]])
+    links += (mass.sum() or 1.0) * beside.T @ beside
+    # Scaled to a unit diagonal, so that rare cells do not decide the rank.
     size = np.sqrt(np.diag(links))
     size = np.divide(1.0, size, out=np.zeros_like(size), where=size > 0.0)
     effects = (lost * size) @ scipy.linalg.pinvh(size[:, None] * links * size) * size
+    is_open = np.abs(effects @ links - lost).max(axis=1) > PREDICTION_TOLERANCE
     corrected = mass * (effects[:, :n1, None] + effects[:, None, n1:])
-    left = np.hstack([corrected.sum(axis=2), corrected.sum(axis=1)]) - lost
-    is_open = np.abs(left).max(axis=1) > PREDICTION_TOLERANCE
-    return has * one[:, :, None] * two[:, None, :] + corrected, is_open
+    return told * one[:, :, None] * two[:, None, :] + corrected, is_open
 
 
 def interaction_cells(raw: dict[str, Any], values: str = "relativities") -> dict[tuple, float]:
@@ -2579,7 +2585,14 @@ class CategoricalInteraction:
         if self._blank_shares:
             told = np.all([seen, *(met(known & rows) for rows in informative)], axis=0)
             mass = np.bincount(cells[known], weight[known], told.size).reshape(shape)
-            weights, is_open = blank_weights(self.full_shares(), np.where(told, mass, 0.0))
+            weights, is_open = blank_weights(self.full_shares(), mass, told)
+            # NEON: A level whose claims are all beside a blank shares its effect there with a cell.
+            first, second = (seen.any(axis=i) & ~told.any(axis=i) for i in (0, 1))
+            claims = [
+                np.bincount(at[(weight > 0)[gap] & rows[gap]], minlength=len(weights)) > 0
+                for rows in informative
+            ]
+            is_open |= np.all([np.concatenate([first, [False], second]), *claims], axis=0)
             kept = slice(None) if self._grid_to_col is None else self._grid_to_col >= 0
             self._blank_rows = sp.csr_matrix(weights[:, 1:, 1:].reshape(len(weights), -1)[:, kept])
             if is_open.any():
@@ -2587,10 +2600,10 @@ class CategoricalInteraction:
                 known = np.zeros(shape, dtype=np.bool_)
                 self._open_blanks_at_fit = np.block([[known, second[:, None]], [first]])
                 warn_feature(
-                    "NEON: the pairs of levels with claims fall into groups with no level in "
-                    "common, and nothing says how the groups compare. A blank's price there "
-                    "depends on the base levels and has no standard error. Use missing='level' "
-                    "to give blanks an estimate of their own.",
+                    "NEON: the pairs of levels with claims do not settle the price of every blank: "
+                    "they fall into groups with no level in common, or the claims of a level are all "
+                    "beside a blank. Such a price depends on the base levels and has no standard "
+                    "error. Use missing='level' to give blanks an estimate of their own.",
                     f"{self.cat1_name}:{self.cat2_name}",
                 )
         if self._grid_to_col is not None:

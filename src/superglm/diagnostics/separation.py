@@ -1574,7 +1574,7 @@ def _coded(start: int, matrix: Any, spec: Any, rows: NDArray, constant: bool) ->
         table = eye_array(width + 1, width, format="csr")
         return _Coded(start, matrix.codes[rows], table, [*range(width), None])
     if hasattr(matrix, "bin_idx"):  # Averaged blank rows map to no level; label as missing.
-        table = csr_array(matrix.B_unique @ matrix.R_inv)
+        table = csr_array(matrix.B_unique) @ csr_array(matrix.R_inv)
         blank = [LEVEL] * (table.shape[0] - width - 1)
         return _Coded(start, matrix.bin_idx[rows], table, [*range(width), None, *blank])
     codes, values = rows, np.zeros(4)

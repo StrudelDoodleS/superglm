@@ -317,7 +317,11 @@ def test_a_blank_beside_a_held_slope_reads_it_where_it_is_held():
     X, y = claims_by_year(6 * (np.arange(10) == 0))
     terms = sg.cat("region", base="A", missing="average"), slope("years")
     asked = pd.DataFrame({"region": None, "years": [0.0, 5.0, 9.0, 30.0], "age": 40.0})
-    young = X.region.eq("A") | (X.region.eq("B") & (X.years < 5.0))  # No blank, and B to year 4.
+
+    def late(X):
+        return X.region.eq("B") & (X.years > 4.0)
+
+    young = X.region.notna() & ~late(X)
     for rows in (slice(None), young):
         share = X[rows].region.value_counts(normalize=True)
         with pytest.warns(sg.SeparationWarning, match="per-level slope"):
@@ -330,6 +334,15 @@ def test_a_blank_beside_a_held_slope_reads_it_where_it_is_held():
         np.testing.assert_allclose(fitted.result.deviance, deviance, rtol=1e-9)
     with pytest.raises(NotImplementedError, match="'years:region' cannot be exported"):
         fitted.rating_table_payload(X[young], y[young], impact_bins=())
+    # NEON: A blank with a slope of its own is one more level of the table, beside B's held slope.
+    X, y = claims_by_year(np.full(10, 6))
+    X, y = X[~late(X)], y[~late(X)]
+    own = sg.cat("region", base="A", missing="level"), slope("years")
+    fitted = warned(lambda: model(*own, sg.interaction(*own[::-1])).fit(X, y))[0]
+    (block,) = fitted.rating_table_payload(X, y, impact_bins=()).interactions
+    blank, a = (fitted.predict_link(asked[:2].assign(region=at)) for at in (None, "A"))
+    factors = block.table.set_index("region").Relativity
+    np.testing.assert_allclose(factors[LEVEL] ** (5.0 / block.per), np.exp(np.diff(blank - a)))
 
 
 def shared_blanks(seed):
@@ -435,7 +448,8 @@ def crossed_books(claims):
     ``claims`` maps ``{region: {cover: (count, positives)}}``, with base levels first and ``None``
     for blanks. NEON: A blank carries the known levels' row shares, and is a sum of the rows of the
     cells with claims that keeps them: their products on those cells, corrected by least squares in
-    the cells' rows. A cell without claims is left out of the fit.
+    the cells' rows. A cell without claims is left out of the fit. NEON: A level with no cell with
+    claims keeps an effect of its own beside a blank, and that row is one more in the sum.
     """
     cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
     grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
@@ -448,10 +462,12 @@ def crossed_books(claims):
         mains.append(np.where(known[:, [at]], own, n @ own / n[known[:, at]].sum()))
     crossed = np.einsum("ij,ik->ijk", *mains).reshape(len(n), -1)
     cell = known.all(axis=1)
-    told, root = cell & (k > 0), np.sqrt(n * (k > 0))[cell & (k > 0)]
     one, two = (np.column_stack([1.0 - main.sum(axis=1), main]) for main in mains)
-    margins = np.column_stack([one, two])[told].T
-    for blank in np.flatnonzero(~cell):
+    told, own = cell & (k > 0), np.column_stack([one * known[:, [0]], two * known[:, [1]]])
+    alone = (known.sum(axis=1) == 1) & (own @ own[told].any(axis=0) == 0.0)
+    crossed[alone], told = 0.0, told | alone
+    margins, root = np.column_stack([one, two])[told].T, np.sqrt(n[told])
+    for blank in np.flatnonzero(~cell & ~alone):
         weights = (one[blank] @ one[told].T) * (two[blank] @ two[told].T)
         short = np.append(one[blank], two[blank]) - margins @ weights
         weights += root * np.linalg.lstsq(margins * root, short, rcond=1e-9)[0]
@@ -581,6 +597,19 @@ SAME_ROWS = {
     "C": {"Z": (200, 40)},
     None: {None: (100, 7)},
 }
+# NEON: No row of region C gives its cover.
+NO_COVER_GIVEN = {
+    "A": {"X": (300, 30), "Y": (200, 66)},
+    "B": {"X": (250, 75), "Y": (200, 20)},
+    "C": {None: (100, 20)},
+    None: {"X": (40, 9), "Y": (90, 15)},
+}
+# NEON: Every claim of region C is on a row without a cover.
+CLAIMS_BESIDE_BLANKS = {
+    "A": {"old": (400, 42), "new": (190, 17)},
+    "B": {"old": (300, 35), "new": (220, 26)},
+    "C": {"old": (30, 0), "new": (20, 0), None: (40, 6)},
+}
 # NEON: No region has both covers.
 IN_PARTS = {
     "A": {"old": (400, 40)},
@@ -598,7 +627,7 @@ def test_a_level_sold_under_one_cover_beside_averaged_blanks_matches_a_direct_fi
     If this fails, blank rows read a pair nobody has as the base level's, or move the cells' own
     prices through a column that was dropped as a copy.
     """
-    for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS):
+    for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS, NO_COVER_GIVEN):
         grid, rows, y, prices, errors = crossed_books(claims)
         fitted = crossed_fit(engine, rows, y, discrete=discrete)
         link, shown = (np.asarray(v).ravel() for v in fitted.predict_link(grid, se_fit=True))
@@ -636,6 +665,26 @@ def test_a_blanks_own_effect_is_open_where_the_base_region_lacks_a_cover(engine)
     np.testing.assert_array_equal(np.isnan(error.to_numpy(float)[:, -3:]), is_open)
 
 
+def test_an_unseen_region_leaves_the_error_of_a_blank_in_the_same_frame():
+    """NEON: The blank region's effect, cell and errors are those it has on its own.
+
+    If this fails, one new region in a file takes the pair's standard error off every blank row, and
+    the warning counts those rows as rows of the new region.
+    """
+    _, rows, y, *_ = crossed_books(ONE_COVER)
+    region = sg.cat("region", base="A", missing="average", unseen="base")
+    cover = sg.cat("cover", base="new", missing="average")
+    fitted = model(region, cover, sg.interaction(region, cover)).fit(rows, y)
+    asked = pd.DataFrame({"region": [None, None, "Z"], "cover": ["old", None, "old"]})
+    parts = {"reference": None, "se_fit": True}
+    with pytest.warns(sg.NonEstimablePredictionWarning, match="'Z'") as said:
+        together = fitted.term_contributions(asked, **parts)
+    assert [each.message.rows.tolist() for each in said] == [[2]]
+    for beside, alone in zip(together, fitted.term_contributions(asked[:2], **parts), strict=True):
+        np.testing.assert_allclose(beside[:2], alone, rtol=1e-12)
+        assert np.isfinite(alone.to_numpy(float)).all()
+
+
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_blank_that_reads_parts_of_a_table_with_no_level_in_common_has_no_error(engine, discrete):
@@ -643,7 +692,9 @@ def test_a_blank_that_reads_parts_of_a_table_with_no_level_in_common_has_no_erro
 
     Where no region has both covers, nothing says how the covers compare, so the price of a blank
     region beside either follows from the base levels. Where one region has both, every blank is
-    settled. If this fails, an open price gets a confident error, or a settled one gets none.
+    settled, but for a region whose claims are all on rows without a cover: it shares one effect
+    between those rows and its cell beside the base. If this fails, an open price gets a confident
+    error, or a settled one gets none.
     """
     blanks = {None: {"old": (120, 12), "new": (50, 4)}}
     nested = {name: ONE_COVER[name] for name in "ABC"}
@@ -653,6 +704,7 @@ def test_a_blank_that_reads_parts_of_a_table_with_no_level_in_common_has_no_erro
         (IN_PARTS | blanks, average[:2], [0, 1]),
         (nested, [("B", None), ("C", None), *average], []),
         (TWO_NEW_REGIONS, [("B", None), ("C", None), ("D", None), *average], []),
+        (CLAIMS_BESIDE_BLANKS, [("A", None), ("C", None), *average], [1]),
     ):
         _, rows, y, *_ = crossed_books(claims)
         fitted, told, _ = warned(lambda r=rows, y=y: crossed_fit(engine, r, y, discrete=discrete))
