@@ -494,11 +494,11 @@ def predictor_values(state: PredictorState, coefficients: NDArray) -> NDArray[np
 def link_products(
     state: PredictorState, moves: NDArray[np.float64], *weights: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """NEON: Return ``(X moves)' diag(w) (X moves)`` for ``moves`` in one predictor's coefficients, by ``w``.
+    """Return ``(X moves)' diag(w) (X moves)`` stacked over each row-weight vector in ``weights``.
 
-    Formed one move at a time rather than via the full Gram matrix of ``X``, which
-    scales quadratically in random-effect levels and loses precision on large-origin
-    columns such as timestamps.
+    Evaluates ``X moves`` once per move across all weight vectors rather than via the full
+    Gram matrix of ``X``, which scales quadratically in random-effect levels and loses
+    precision on large-origin columns such as timestamps.
     """
     plan = PredictorExecutionPlan(state.design, state.intercept_index is not None)
     products = np.zeros((len(weights), *moves.shape))

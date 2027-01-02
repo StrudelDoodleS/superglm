@@ -127,9 +127,10 @@ def test_rows_equal_the_dense_design_rows(problem, rows):
 
 
 def _compressed_layout(dense: bool = True, curves: bool = True):
-    """NEON: An exact-mode layout on integer covariates, which compresses each spline to its supports.
+    """Build an unbinned (``discrete=False``) layout on integer covariates and factors.
 
-    NEON: Without ``curves``, factors alone.
+    Compresses each spline to its distinct row support; with ``curves=False``, builds
+    categorical terms alone (plus a dense numeric column when ``dense=True``).
     """
     rng = np.random.default_rng(3)
     n = 1500

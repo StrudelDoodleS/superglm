@@ -454,7 +454,11 @@ def informed(
     found: dict[tuple[int, bytes], tuple[NDArray, NDArray, NDArray]] = {}
 
     def moving(state: PredictorState, moves: NDArray, rows: NDArray) -> tuple[Any, Any, Any]:
-        """NEON: Return :func:`moving_only`, which reads every row once a column, formed once for the same rows."""
+        """Return :func:`moving_only` cached per ``(state.parameter_index, rows)`` mask.
+
+        Each predictor uses a fixed ``moves`` basis here, so repeated masks avoid rescanning
+        every row per column.
+        """
         key = state.parameter_index, rows.tobytes()
         if key not in found:
             found[key] = moving_only(state, moves, rows)

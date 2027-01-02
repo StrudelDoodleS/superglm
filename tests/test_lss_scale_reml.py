@@ -902,11 +902,11 @@ def test_a_scale_on_its_floor_has_no_error_and_stops_no_other(readings, method):
 
 
 def test_beside_a_level_of_one_row_the_search_does_nothing_twice(monkeypatch):
-    """NEON: One category with a single row made ``fit_reml()`` of 500 levels ten times slower.
+    """Pin that a factor-only ``fit_reml()`` beside a single-row level avoids redundant work.
 
-    NEON: The start with free scales fails there. It is fitted once, each pass over the rows that asks
-    which coefficients move only some of them is made once, and a model of factors alone reads its
-    leverages from the levels, never from dense columns.
+    Verifies that the failing free-scale start runs once, ``moving_only`` runs once per
+    predictor and row mask, and leverages use lookup tables instead of dense arrays; without
+    these, repeated passes and dense leverages multiply fit time on wide factors.
     """
     starts, asked = [], []
     fit, moving = loop.fit_dense_fixed_lambda, held.moving_only

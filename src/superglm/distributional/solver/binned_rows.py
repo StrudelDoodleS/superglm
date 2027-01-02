@@ -86,7 +86,7 @@ _CROSS_JOB_CELLS = 1 << 16
 
 
 def binned_layout(layout: StackedLayout) -> bool:
-    """NEON: Whether every group reads its rows as a lookup or dense values, and one is a lookup.
+    """Return whether every group is a lookup or dense matrix and at least one is a lookup.
 
     The tables are the product ``B R`` the dense rows form, on the same operands,
     so any range or dtype a support has reads the same rows either way; any

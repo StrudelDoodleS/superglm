@@ -1457,7 +1457,8 @@ def _score_spread(
     own = [at for at, (one, other) in enumerate(packed_pairs(len(links))) if one == other]
     squares, curvature = moved.score_eta**2, moved.curvature_packed[:, own]
     if layout.lost is not None:
-        # NEON: A row whose spread has no estimate, such as a level of one row, would drown the others.
+        # Drop rows whose spread has no estimate (such as a single-row or constant-value level),
+        # whose collapsing spread would otherwise distort the sums across all predictors.
         for state, parameter in zip(layout.predictors[1:], family.parameters[1:], strict=True):
             if is_spread(parameter, family):
                 gone = rows_moved(state, layout.lost[state.coefficient_slice])[rows]

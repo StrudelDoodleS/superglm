@@ -142,7 +142,11 @@ def test_two_averages_that_hold_the_information_are_no_evidence_against_the_law(
 
 
 def test_a_level_of_one_row_leaves_the_number_of_the_other_rows():
-    """NEON: A level of one row has no spread of its own, and its curvature must not drown the others' misfit."""
+    """Pin that a single-row level leaves the remaining rows' excess-spread ratio unchanged.
+
+    Without excluding a row whose spread has no estimate, its near-zero spread dominates the
+    curvature sum and suppresses the excess-spread note on the remaining rows.
+    """
     X, y = _heavy()
     X["g"], numbers = pd.Categorical(np.where(X["x"] < 0.5, "a", "b"), list("abc")), []
     X.loc[0, "g"] = "c"
@@ -158,10 +162,10 @@ def test_a_level_of_one_row_leaves_the_number_of_the_other_rows():
 
 @pytest.mark.pins_behaviour
 def test_a_shape_at_its_limit_leaves_no_row_out():
-    """NEON: Pin that only a spread without an estimate takes its rows out of the number.
+    """Pin that a non-spread parameter at a limit leaves all rows in the excess-spread ratio.
 
-    Uniform noise sends the degrees of freedom of a t to infinity, for every row. If this fails, the
-    scale's number of 1.5 is not reported.
+    Uniform noise sends Student-t ``df`` to infinity on every row; excluding non-spread
+    parameters in ``layout.lost`` would drop every row and suppress the scale's ratio near 1.5.
     """
     rng, X, _ = _rows(seed=42, n=3000)
     y = X["x"] + np.where(X["x"] < 0.5, 0.1, 1.0) * rng.uniform(-1.0, 1.0, len(X))
