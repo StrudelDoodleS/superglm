@@ -100,6 +100,7 @@ rather than leaving a reader to price off it.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -1976,16 +1977,23 @@ def _prepare_term_test(
     )
 
 
-def _information_root(information: NDArray, covariance: NDArray) -> NDArray[np.float64]:
+def _information_root(
+    information: NDArray, covariance: NDArray, root: NDArray | None = None
+) -> NDArray[np.float64]:
     """Return a basis-invariant root ``R`` of ``information`` on the range of ``covariance``.
 
     With ``V = L L'`` and ``L' H L = U D U'``, setting ``R = D^(-1/2) U' L' H`` over the
     positive eigenvalues of ``D`` gives ``R V R' = D`` and ``R' R = H`` on the positive
     subspace (Wood 2013, sec. 2.4). Clipping in ``V``-whitened coordinates ``D`` rather than
     on ``H`` discards negative observed-curvature directions identically in every basis.
+    Beside a near-copy, ``root`` is an ``L`` that keeps the small variances ``covariance`` has
+    rounded away, and ``D`` spans too much to clip unless it must.
     """
+    if root is not None:
+        with contextlib.suppress(np.linalg.LinAlgError):
+            return np.linalg.cholesky(information).T
     size, axes = np.linalg.eigh(covariance)
-    half = axes * np.sqrt(np.maximum(size, 0.0))
+    half = axes * np.sqrt(np.maximum(size, 0.0)) if root is None else root
     size, axes = np.linalg.eigh(half.T @ information @ half)
     size[size <= len(size) * np.finfo(np.float64).eps * size[-1]] = np.inf
     return (half @ axes / np.sqrt(size)).T @ information
@@ -2084,16 +2092,20 @@ def _term_test_from_covariance(
     else:
         assert prepared.information is not None
         assert prepared.alternative_edf is not None
-        residual_df = _SCALE_MODELLED_RESIDUAL_DF
+        residual_df, root = _SCALE_MODELLED_RESIDUAL_DF, None
         if shared is not None:  # The curve's test leaves out the allowance for its smoothing.
+            from superglm.model.shared_noise import root_at
+
             block, residual_df = shared.tests[at, at], shared.freedom(columns)
+            root = None if shared.root is None else root_at(shared.root, at)
         statistic, p_value, rank = wood_test_smooth(
             prepared.beta,
-            _information_root(prepared.information, block),
+            _information_root(prepared.information, block, root),
             block,
             prepared.alternative_edf,
             residual_df,
             term_basis=prepared.term_basis,
+            covariance_root=root,
         )
 
     return TermTest(

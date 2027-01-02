@@ -21,6 +21,7 @@ import superglm as sg
 from superglm.distributional.prediction_design import DesignRows
 from superglm.model import cluster_search, fit_ops
 from superglm.types import LambdaPolicy
+from tests._cluster_reference import beside_a_copy
 
 GRID = np.linspace(0.03, 0.97, 40)
 
@@ -706,6 +707,132 @@ def test_blank_rows_of_no_weight_leave_the_bands_as_without_them(term):
     found = model.fit_reml(frame, y, sample_weight=np.where(blank, 0.0, 1.0))
     its, own = (each.mean_interval(frame[~blank]) for each in (found, expected))
     np.testing.assert_allclose(its, own, rtol=1e-6)
+
+
+@pytest.mark.parametrize("how", ["fit_reml", "update", "window"])
+def test_errors_beside_a_near_copy_are_those_of_what_tells_it_apart(how):
+    """Check errors, their smoothing allowance and a curve's p-value beside a 3e-7 near-copy.
+
+    Cross-products of the raw columns lose the difference and put the errors off by factors.
+    The curve's p-value no longer depends on the gap once it is small, so a gap of 1e-4 judges it.
+    """
+
+    def fitted(gap, name):
+        frame, y = beside_a_copy(gap)
+        terms, first = [sg.s("x", k=6), name], frame["group"] < 25
+        if how == "fit_reml":
+            return _fit(frame, y, terms=terms)
+        model = _fit(frame[first], y[first], terms=terms)
+        last = {"last": 30} if how == "window" else {}
+        return model.update(frame[~first], y[~first], **last)
+
+    near, known, wider = fitted(3e-7, "near"), fitted(3e-7, "u"), fitted(1e-4, "near")
+    assert 3e-7 * _row(near, "near").se == pytest.approx(_row(known, "u").se, rel=0.05)
+    beyond = [(m._shared_noise.errors - m._shared_noise.tests)[-1, -1] for m in (near, known)]
+    assert 9e-14 * beyond[0] == pytest.approx(beyond[1], rel=0.05)
+    p_value, wanted = (
+        next(row.wald_p for row in m.summary()._coef_rows if row.is_spline) for m in (near, wider)
+    )
+    assert wanted < 1e-4 and p_value == pytest.approx(wanted, rel=0.05)
+
+
+def test_large_clusters_keep_what_tells_a_near_copy_apart():
+    """Check that what tells a near-copy apart is summed from the rows, not from finished sums."""
+    frame, y = beside_a_copy(1e-7, clusters=10, rows=3000)
+    near, known = (
+        _row(_fit(frame, y, terms=["x", name], method="fit"), name).se for name in ("near", "u")
+    )
+    assert 1e-7 * near == pytest.approx(known, rel=1e-4)
+
+
+def test_a_curve_is_tested_beside_a_near_copy_and_a_random_effect():
+    """Check a curve's p-value where each cluster shifts the copy of its column by its own amount."""
+    rng, group = np.random.default_rng(12), np.arange(720) // 30
+    x, own = rng.uniform(-1, 1, 720), rng.normal(size=24)[group]
+    noise = 0.5 * rng.normal(size=5)[group % 5] + rng.normal(size=24)[group] + rng.normal(size=720)
+    frame, seen = pd.DataFrame({"x": x, "group": group, "level": (group % 5).astype(str)}), []
+    for gap in (1e-7, 1e-4):
+        frame["near"] = x + gap * own
+        model = _fit(
+            frame,
+            0.4 * x + 0.2 * np.cos(5 * x) + noise,
+            terms=["near", sg.s("x", k=10), sg.re("level")],
+        )
+        seen.append(next(row.wald_p for row in model.summary()._coef_rows if row.is_spline))
+    assert seen[0] == pytest.approx(seen[1], rel=0.01)
+
+
+@pytest.mark.pins_behaviour
+def test_many_clusters_keep_their_count_beside_a_near_copy_and_a_random_effect():
+    """Pins that a mean still counts every one of 600 clusters, far from zero, beside a near-copy."""
+    frame, y = beside_a_copy(1e-6, clusters=600, rows=3)
+    frame[["x", "near"]] += 2020.0
+    frame["level"] = (frame["group"] % 10).astype(str)
+    noise = _fit(frame, y, terms=["x", "near", sg.re("level")])._shared_noise
+    assert noise.mean_freedom(noise.means.centre[1:]) == pytest.approx(599.0, rel=0.01)
+
+
+@pytest.mark.pins_behaviour
+def test_a_group_read_by_another_instrument_keeps_its_count_beside_a_near_copy():
+    """Pins the intercept's interval where only what tells the near-copy apart sets groups apart."""
+    frame, _ = beside_a_copy(0.0, clusters=600, rows=3)
+    group, rng = frame["group"].to_numpy(), np.random.default_rng(1)
+    late = group < 300
+    frame["u"] = 50.0 * late + rng.standard_t(2.0, size=600)[group]
+    frame["near"] = frame["x"] + 1e-5 * frame["u"]
+    frame["late"], frame["level"] = np.where(late, "b", "a"), (group % 10).astype(str)
+    y, found = frame["x"] + rng.normal(size=600)[group] + rng.normal(size=len(frame)), []
+    for name in ("near", "u"):
+        terms = ["x", name, sg.cat("late", base="a"), sg.re("level")]
+        row = _row(_fit(frame, y, terms=terms), "Intercept")
+        found.append((row.ci_high - row.coef) / row.se)
+    assert found[1] > 2.0  # 38 degrees of freedom; 599 would give 1.96.
+    assert found[0] == pytest.approx(found[1], rel=1e-3)
+
+
+def test_a_near_copy_keeps_its_error_beside_a_random_effect():
+    """Check a fit whose random effect is set aside as a block, its levels shared by clusters."""
+    frame, y = beside_a_copy(1e-6)
+    level = frame["group"].to_numpy() % 12
+    frame["level"], y = level.astype(str), y + 1.5 * np.random.default_rng(1).normal(size=12)[level]
+    near, known = (_fit(frame, y, terms=["x", name, sg.re("level")]) for name in ("near", "u"))
+    assert 1e-6 * _row(near, "near").se == pytest.approx(_row(known, "u").se, rel=0.01)
+    smoothing = (model.reml_diagnostics()["lambdas"]["level"] for model in (near, known))
+    assert next(smoothing) == pytest.approx(next(smoothing), rel=0.01)
+
+
+@pytest.mark.parametrize("how", ["fit", "window"])
+def test_a_near_copy_keeps_its_error_beside_a_curve_without_variation(how):
+    """Check a 1e-7 near-copy's error beside a curve constant overall or in the window kept."""
+    frame, y = beside_a_copy(1e-7)
+    frame["still"] = np.where((frame["group"] < 25) & (how == "window"), frame["x"] ** 2, 7.0)
+    first, errors = frame["group"] < 25, []
+    for name in ("near", "u"):
+        terms = ["x", name, sg.s("still", kind="ps", k=5)]
+        if how == "fit":
+            model = _fit(frame, y, terms=terms, method="fit")
+        else:
+            model = _fit(frame[first], y[first], terms=terms)
+            model = model.update(frame[~first], y[~first], last=15)
+        errors.append(_row(model, name).se)
+    assert 1e-7 * errors[0] == pytest.approx(errors[1], rel=0.01)
+
+
+@pytest.mark.parametrize("case", ["timestamp", "near-copy"])
+def test_a_mean_keeps_its_clusters_far_from_zero(case):
+    """Check the degrees of freedom at the average row, 23 with 24 equal clusters.
+
+    Squared shares of a Unix timestamp, or of an uncentred near-copy, cancel against the mean's
+    share; reading uncentred squares can give anything from 1 to infinity.
+    """
+    for seed in range(12):
+        rng, label = np.random.default_rng(seed), np.arange(360) // 15
+        x, z = rng.normal(size=(2, 360))
+        y = 0.4 * x + 0.2 * z + rng.normal(size=360) + 0.4 * rng.normal(size=24)[label]
+        columns = (x + 1.7e9, z) if case == "timestamp" else (x + 100, x + 100 + 1e-7 * z)
+        frame = pd.DataFrame({"x": columns[0], "z": columns[1], "label": label})
+        noise = _fit(frame, y, cluster="label", terms=["x", "z"], method="fit")._shared_noise
+        assert noise.mean_freedom(noise.means.centre[1:]) == pytest.approx(23, rel=1e-3)
 
 
 def test_a_column_that_repeats_another_does_not_blank_the_intercept():

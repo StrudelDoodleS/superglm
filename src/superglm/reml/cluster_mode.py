@@ -2,8 +2,9 @@
 
 ``Mode`` holds a penalised coefficient mode in centred coordinates with the levels of the widest
 factor or random effect solved out. ``Part`` names a curve or coefficient to measure, ``Spread``
-accumulates outer products of coefficient changes, and ``summed_rows`` sums design rows over
-cluster ranges without forming a dense matrix.
+accumulates outer products of coefficient changes, ``half_of`` factors a symmetric covariance on
+unit-variance columns, and ``summed_rows`` sums design rows over cluster ranges without forming a
+dense matrix.
 
 Not here: the eliminated levels and term selection (``reml.cluster_levels``), measured directions
 (``reml.cluster_directions``), cluster noise and jackknife covariances (``reml.cluster_noise``),
@@ -14,7 +15,7 @@ fits that produce a mode (``model.cluster_rows``).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -25,7 +26,14 @@ from numpy.typing import NDArray
 
 from superglm._parallel import resolve_max_memory
 from superglm.group_matrix import DesignMatrix, RandomEffectGroupMatrix, SparseSSPGroupMatrix
-from superglm.reml.cluster_levels import Levels, over, repeated, term_taken_out, wide_terms
+from superglm.reml.cluster_levels import (
+    _REPEATED,
+    Levels,
+    over,
+    repeated,
+    term_taken_out,
+    wide_terms,
+)
 
 # Memory limit in bytes per cluster batch (capped at a quarter of max_memory), sized to stay within
 # a core's cache: measuring 3,000 clusters of 20 rows took 162 ms at 32 MB, 79 at 4 and 114 at 1.
@@ -113,7 +121,8 @@ class Mode:
     bound uses uncentred level curvature, it is never measured as one block, and its smoothing
     allowance is omitted above ``cluster_allowance._KNOWN`` levels. When set, ``bread`` maps a
     first-order change in ``(centred intercept, all slopes)`` from this mode's curvature into the
-    fit's terminal curvature.
+    fit's terminal curvature. ``turn``, set by ``apart``, maps coefficients back to those of the
+    given ``o``, which ``design``, ``centre``, ``beta`` and ``tilt`` stay on.
     """
 
     design: DesignMatrix
@@ -129,6 +138,7 @@ class Mode:
     effect: slice | None = None
     tilt: NDArray[np.float64] | None = None
     bread: NDArray[np.float64] | None = None
+    turn: NDArray[np.float64] | None = None
 
     @classmethod
     def solved(cls, design, centre, score, curvature, beta, inverse, data, penalty, phi) -> Mode:
@@ -142,13 +152,15 @@ class Mode:
 
     @classmethod
     def beside_levels(
-        cls, design, i, score, curvature, beta, penalty, phi, kept: dict
+        cls, design, i, score, curvature, beta, penalty, phi, kept: dict, slopes: Callable
     ) -> Mode | None:
         """Build a ``Mode`` with the levels of term ``i`` solved out in one row pass.
 
         ``penalty`` is indexed over ``(intercept, slopes)``. ``kept`` caches the row-pass sums and
-        reuses them across calls while ``curvature`` is bit-for-bit identical. Returns ``None``
-        when term ``i`` is a factor and ``repeated`` detects collinearity in the reduced system.
+        reuses them across calls while ``curvature`` is bit-for-bit identical. ``slopes(at)``
+        returns the principal block of the solver's slope inverse at 0-based slope indices ``at``
+        when ``_inverse`` drops a direction. Returns ``None`` when term ``i`` is a factor and
+        ``repeated`` detects collinearity in the reduced system.
         """
         from superglm.solvers.centered_system import _design_leaf_parts, build_centered_system
 
@@ -188,7 +200,64 @@ class Mode:
         if any(effects):
             own = term_taken_out(design, wide_terms(design)[-1])[0]
             found = replace(found, effect=slice(1 + own.start, 1 + own.stop))
-        return replace(found, inverse=_inverse(whole))
+        return replace(found, inverse=_inverse(whole, lambda: slopes(others_at[1:] - 1)))
+
+    @property  # Not cached: a mode that held itself would outlive its use.
+    def apart(self) -> Mode:
+        """Return this mode with near-copies swapped for what tells them apart, or ``self``."""
+        return self._swapped or self
+
+    @cached_property
+    def _swapped(self) -> Mode | None:
+        """Return ``apart`` when near-copies are present, else ``None``.
+
+        A near-copy's variance is inflated by the others more than ``1 / _REPEATED`` times. Pivoted
+        Cholesky of the scaled inverse (Higham, *Accuracy and Stability of Numerical Algorithms*,
+        2nd ed., 2002, sec. 10.3) finds what they do not explain of it at unit scale; its sums are
+        rebuilt from the rows so the cluster jackknife runs in well-scaled columns (MacKinnon,
+        Nielsen and Webb, *J. Appl. Econometrics* 38, 2023, arXiv:2301.04527, eqs 13--14).
+        """
+        if np.max(np.diag(self.told) * np.diag(self.inverse)) * _REPEATED <= 1.0:
+            return None
+        size = np.sqrt(np.maximum(np.diag(self.told), 1e-300))
+        unit, turn = size[:, None] * self.inverse * size, np.eye(len(size))
+        lead, order, rank, _ = scipy.linalg.lapack.dpstrf(unit, lower=1)
+        near = order[:rank][np.diag(lead)[:rank] ** 2 * _REPEATED > 1.0] - 1
+        lead, at = np.tril(lead)[:, : len(near)], order[:, None] - 1
+        # Drop loadings at or below unit scale so uninvolved columns keep their own basis.
+        turn[at, near] = np.where(np.abs(lead) > 1.0, lead, 0.0) / size[at]
+        middle, its = self.middle[self.others[1:] - 1], turn[:, near]
+        along = np.column_stack([self.design.matvec(own) for own in its[1:].T])
+        along += its[0] - middle @ its[1:]
+        each = self.curvature[:, None] * along
+        slopes = np.column_stack([self.design.rmatvec(own) for own in each.T])
+        slopes -= np.outer(middle, np.sum(each, axis=0))
+        sums = np.vstack([its[0] * self.data[0, 0], slopes])  # No centred slope meets it.
+        sums[near] = along.T @ each
+        data, levels = np.array(self.data), replace(self.levels, met=self.levels.met @ turn)
+        data[:, near], data[near] = sums, sums.T
+        penalty = turn.T @ self.penalty @ turn
+        found = replace(self, turn=turn, levels=levels, data=data, penalty=penalty)
+        return replace(found, inverse=_inverse(found.told + found.penalty))
+
+    def swapped(self, rows: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Put ``rows`` over the given core columns ``o`` in this mode's columns, in place."""
+        if self.turn is not None:
+            near = np.any(self.turn != np.eye(len(self.turn)), axis=0)
+            rows[..., near] = rows @ self.turn[:, near]
+        return rows
+
+    def given(self, rows: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Map 2D coefficient ``rows`` over ``(intercept, slopes)`` back to the given columns."""
+        if self.turn is None:
+            return rows
+        found = np.array(rows)
+        found[:, self.others] = rows[:, self.others] @ self.turn.T
+        return found
+
+    def spread_out(self, covariance: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Map ``covariance`` over ``(intercept, slopes)`` back to the given columns."""
+        return self.given(self.given(covariance).T).T
 
     @cached_property
     def others(self) -> NDArray[np.intp]:
@@ -232,7 +301,10 @@ class Mode:
         return np.append(False, self.spread[1:] <= 0.0)
 
     def without(self, columns: NDArray[np.bool_]) -> Mode:
-        """Return a copy with ``columns`` of ``(intercept, slopes)`` zeroed out of the design."""
+        """Return a copy with ``columns`` of ``(intercept, slopes)`` zeroed out of the design.
+
+        Beside near-copies, assumes ``columns`` carry no data coupling to the rest (unseen curves).
+        """
         gone = columns[self.others]
         if not np.any(gone):
             return self
@@ -241,6 +313,8 @@ class Mode:
             each[gone], each[:, gone] = 0.0, 0.0
         met[..., gone] = 0.0
         found = replace(self, data=data, penalty=penalty, levels=replace(self.levels, met=met))
+        if self.apart is not self:  # Keep the solver inverse where re-inverting loses near-copies.
+            return replace(found, inverse=np.where(gone | gone[:, None], 0.0, self.inverse))
         return replace(found, inverse=_inverse(found.told + penalty))
 
     @cached_property
@@ -275,11 +349,11 @@ class Mode:
 
     @cached_property
     def onto(self) -> NDArray[np.float64]:
-        """Linear map from core ``o`` to full ``(centred intercept, slopes)`` coordinates."""
+        """Linear map from core ``o`` to the given ``(centred intercept, slopes)``."""
         found = np.zeros((len(self.data) + len(self.lifts), len(self.data)))
         found[self.others] = np.eye(len(self.data)) + self.levels.centring.T @ self.lifts
         found[self.levels.columns] = self.lifts
-        return found
+        return self.given(found.T).T
 
     @cached_property
     def told(self) -> NDArray[np.float64]:
@@ -322,20 +396,21 @@ class Mode:
         total, levels = float(np.sum(self.score)), self.levels
         slopes = self.design.rmatvec(self.score) - (high if low is None else high + low) * total
         met, effects = levels.met.reshape(self.lifts.shape), self._effects
-        core = self.data @ self._fitted + met.T @ effects + np.append(total, slopes)
+        core = self.data @ self._fitted + met.T @ effects + self.swapped(np.append(total, slopes))
         own = levels.information @ effects.reshape(levels.count, levels.size, 1)
         for a, each in enumerate(levels.times(self.score, np.arange(len(self.score))).T):
             own[:, a, 0] += np.bincount(levels.code, each, levels.count + 1)[: levels.count]
         whole = own.ravel() + met @ self._fitted
         if self.tilt is None:
             return core, whole
-        beside = self.tilt[self.others]
+        beside = self.swapped(self.tilt[self.others])
         return core + beside, whole + self.tilt[levels.columns] + levels.centring @ beside
 
     @cached_property
     def _fitted(self) -> NDArray[np.float64]:
         """Coefficients on ``o`` for a zero-mean response, intercept shifted by the levels' mean."""
         own = np.append(0.0, self.beta[self.others[1:] - 1])
+        own = own if self.turn is None else np.linalg.solve(self.turn, own)
         return own - self._effects @ self.levels.centring
 
     @property
@@ -373,12 +448,15 @@ class Mode:
         found, mine, levels = [], {}, self.levels
         for i, part in enumerate(parts):
             own, root = part.at, part.root
-            if isinstance(own, np.ndarray):
-                every = slice(0, len(self.data))
-                found.append(Part(every, root @ self.onto[own]) if levels.count else part)
-            elif own in levels.at:
+            if isinstance(own, slice) and own in levels.at:
                 mine[i] = levels.at.index(own)
                 found.append(Part(slice(0, 0), np.zeros((0, 0))))
+            elif self.turn is not None:  # Swapped columns may carry part of ``own`` via ``onto``.
+                on = np.flatnonzero(np.any(self.onto[own], axis=0))
+                found.append(Part(on, root @ self.onto[own][:, on]))
+            elif isinstance(own, np.ndarray):
+                every = slice(0, len(self.data))
+                found.append(Part(every, root @ self.onto[own]) if levels.count else part)
             else:
                 first = int(np.searchsorted(self.others, own.start))
                 found.append(Part(slice(first, first + own.stop - own.start), root))
@@ -398,13 +476,14 @@ class Mode:
             high, low = self.centre
             about = {"center": high, "center_lo": low, "row_scale": scale}
             _fill_centred(self.leaves, at, self.design.p, **about, out=found[:, 1:])
+        found = self.swapped(found)
         if self.levels.count:
             lever, carry = self.levels.times(scale, at), self.carry[self.levels.code[at]]
             found += np.einsum("ma,mad->md", lever, carry)
         return found
 
     def taken(self, at: slice, penalty: NDArray[np.float64]) -> float:
-        """Compute ``tr(A^+ P)`` for a penalty matrix ``P`` on columns ``at``."""
+        """Compute ``tr(A^+ P)`` for a penalty matrix ``P`` on ``at`` (unswapped modes only)."""
         (part,), mine = self.parts([Part(at, penalty)])
         if not mine:
             return float(np.sum(self.inverse[part.at, part.at] * penalty))
@@ -420,7 +499,8 @@ class Mode:
     def against_data(self, at: slice, penalty: NDArray, rank: int) -> NDArray[np.float64]:
         """Return generalised eigenvalues of ``penalty`` against the data block on ``at`` alone.
 
-        Returns one value for each of the penalty's ``rank`` directions. A tiny ridge keeps the
+        Requires an unswapped mode (``turn is None``). Returns one value for each of the penalty's
+        ``rank`` directions. A tiny ridge keeps the
         data block invertible; directions where the ridge supplies at least half the denominator
         carry no data information (such as the penalised part of a curve on a two-valued column)
         and are returned as ``inf``.
@@ -455,16 +535,8 @@ class Mode:
 
     @cached_property
     def half(self) -> NDArray[np.float64]:
-        """Factor ``R`` of the core inverse satisfying ``R R' = C^+``.
-
-        Found on columns scaled to unit variance, so no column's units decide which directions
-        are kept.
-        """
-        size = np.sqrt(np.maximum(np.diag(self.inverse), 0.0))
-        size = np.where(size > 0.0, size, 1.0)
-        values, axes = np.linalg.eigh(self.inverse / size / size[:, None])
-        seen = values > 1e-14 * max(float(values[-1]), 0.0)
-        return size[:, None] * axes[:, seen] * np.sqrt(values[seen])
+        """Factor ``R`` of the core inverse satisfying ``R R' = C^+``."""
+        return half_of(self.inverse)
 
     def every(self, change: NDArray, level: NDArray, own: NDArray) -> NDArray[np.float64]:
         """Expand core ``change`` and level ``own`` over ``(centred intercept, all slopes)``.
@@ -551,13 +623,30 @@ def _pieces(first: int, last: int, width: int) -> Iterator[slice]:
     return (slice(at, min(at + size, last)) for at in range(int(first), int(last), size))
 
 
-def _inverse(whole: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Equilibrated pseudoinverse of a symmetric matrix.
+def half_of(covariance: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Return ``R`` with ``R R' = covariance``, its rank decided on columns of unit variance."""
+    size = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    size = np.where(size > 0.0, size, 1.0)
+    values, axes = np.linalg.eigh(covariance / size / size[:, None])
+    seen = values > 1e-14 * max(float(values[-1]), 0.0)
+    return size[:, None] * axes[:, seen] * np.sqrt(values[seen])
 
-    Directions unobserved by both data rows and penalties are dropped.
+
+def _inverse(whole: NDArray[np.float64], fitted: Callable | None = None) -> NDArray[np.float64]:
+    """Equilibrated pseudoinverse of a symmetric matrix over ``(centred intercept, slopes)``.
+
+    Directions unobserved by both data rows and penalties are dropped. Rounding can hide a
+    near-copy's among them: where ``fitted()``, the fit's own inverse over the slopes, still tells
+    one apart, the dropped part is taken from there.
     """
     scale = over(np.ones(len(whole)), np.sqrt(np.maximum(np.diag(whole), 0.0)))
     values, axes = np.linalg.eigh(scale[:, None] * whole * scale)
     seen = values > 1e-12 * np.max(values, initial=0.0)
     half = scale[:, None] * axes[:, seen] / np.sqrt(values[seen])
-    return half @ half.T
+    found = half @ half.T
+    if fitted is not None and not np.all(seen):
+        own, lost = scipy.linalg.block_diag(0.0, fitted()), axes[:, ~seen]
+        if np.max(np.diag(whole) * np.diag(own)) * _REPEATED > 1.0:
+            onto = scale[:, None] * (lost @ lost.T) * over(np.ones(len(scale)), scale)
+            found += onto @ own @ onto.T
+    return found

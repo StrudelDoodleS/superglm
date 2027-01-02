@@ -25,7 +25,7 @@ import scipy.special
 from numpy.typing import NDArray
 
 from superglm._weight_units import covariance_exponent, solver_dispersion
-from superglm.reml.cluster_noise import MIN_CLUSTERS
+from superglm.reml.cluster_noise import _SHARE_ROWS, MIN_CLUSTERS
 
 if TYPE_CHECKING:
     from superglm.distributional.prediction_design import DesignRows
@@ -84,12 +84,14 @@ class Shares:
 
     ``pull`` times a design row gives how far that row's mean would move if every row of a
     cluster moved by one (scaled by ``sqrt(alike) / cover`` for runs of overlapping labels,
-    ``alike`` of which tell as much as one). Past ``_SHARE_ROWS`` clusters, ``pull`` bins several
-    clusters per row while ``squares`` retains the exact unbinned sum of outer products.
+    ``alike`` of which tell as much as one). Past ``_SHARE_ROWS`` clusters, the first
+    ``_SHARE_ROWS`` rows of ``pull`` bin clusters, and ``squares`` holds the unbinned sum of outer
+    products, less any trailing rows of ``pull`` (a root of it, kept beside near-copies).
+    ``squares`` is ``None`` up to that many clusters.
     """
 
     pull: NDArray[np.float64]
-    squares: NDArray[np.float64]
+    squares: NDArray[np.float64] | None
     alike: float
     # Whether cluster shares of a predicted mean sum to one (true when the predictor has an
     # intercept; false without an intercept, where shares are normalised by their sum).
@@ -99,19 +101,23 @@ class Shares:
         """Return the equal clusters behind the mean at each of ``rows``.
 
         For unscaled shares ``s`` summing to one, takes the largest of ``1 / sum s^2`` (from
-        exact ``squares``, keeping single-level counts exact past 512 clusters),
+        ``pull`` directly up to ``_SHARE_ROWS`` clusters, else from its trailing rows and
+        ``squares``),
         ``sum |s| / sum s^2`` (right when one cluster leads; Kish, *Survey Sampling*, 1965), and
         Satterthwaite's ``(sum s^2)^2 / sum s^4`` (right when several factors or extrapolation
         produce shares of both signs), divided by ``alike``. Without an intercept
         (``whole=False``), shares are normalised by their sum before evaluating those counts. When
-        shares of opposite sign cancel in a binned row of ``pull``, the ratio of binned to exact
-        squared sums marks down the two binned counts so an interval can only widen. A row that no
-        cluster moves (such as zero in a predictor without an intercept) has infinitely many.
+        shares of opposite sign cancel in a binned row of ``pull``, the ratio of binned to
+        unbinned squared sums marks down the two binned counts so an interval can only widen. A
+        row that no cluster moves (such as zero without an intercept) has infinitely many.
         """
-        moved = rows @ self.pull.T
-        share, exact = np.abs(moved), rows.quadratic_forms(self.squares)
+        moved, root = np.split(rows @ self.pull.T, [_SHARE_ROWS], axis=1)
+        share = np.abs(moved)
         whole = 1.0 if self.whole else np.abs(np.sum(moved, axis=1)) / np.sqrt(self.alike)
         total, fourth = np.sum(share**2, axis=1), np.sum(share**4, axis=1)
+        exact = total
+        if self.squares is not None:
+            exact = np.sum(root**2, axis=1) + rows.quadratic_forms(self.squares)
         # Shares of both signs may cancel in a row of ``pull`` that bins several clusters.
         with np.errstate(divide="ignore", invalid="ignore"):
             kept = np.minimum(total / exact, 1.0)
@@ -210,6 +216,12 @@ def freedom_of(clusters: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.maximum(clusters, MIN_CLUSTERS) - 1.0
 
 
+def root_at(root: NDArray[np.float64], columns) -> NDArray[np.float64] | None:
+    """Return ``root`` at ``columns``, or ``None`` where it leaves one of them out (all zeros)."""
+    found = root[columns]
+    return found if np.all(np.any(found, axis=1)) else None
+
+
 @dataclass(frozen=True)
 class SharedNoise:
     """Persisted shared-noise results for a ``cluster=`` fit, in physical covariance units.
@@ -227,7 +239,9 @@ class SharedNoise:
     smooth level inside one cluster (whose error comes from the model or the term's other levels).
     ``means`` computes degrees of freedom for predicted means, including the printed intercept.
     ``alone`` holds directions settled by one cluster (or one run under ``horizon=``), and
-    ``silent`` flags coefficients moving along them whose standard errors are withheld.
+    ``silent`` flags coefficients moving along them whose standard errors are withheld. Beside
+    near-copies, ``root @ root.T`` is ``tests[1:, 1:]`` with the small variances that ``tests``
+    rounds away, its rows zero at solved-out and single-cluster levels; otherwise ``None``.
     """
 
     column: Hashable
@@ -245,6 +259,7 @@ class SharedNoise:
     silent: NDArray[np.bool_]
     alone: SettledAlone
     steps: int = 0
+    root: NDArray[np.float64] | None = None
 
     def noise_of(self, group: str) -> tuple[float, float, float] | None:
         """Return ``(min_factor, max_factor, min_equal_clusters)`` across ``group``'s components.

@@ -19,6 +19,7 @@ import numpy as np
 import scipy.linalg
 from numpy.typing import NDArray
 
+from superglm.reml.cluster_directions import _across
 from superglm.reml.cluster_mode import Mode, Part, Spread
 
 
@@ -68,7 +69,7 @@ _HELD = 1e-10
 # columns (for example a curve-by-factor level seen at one value). Across 142 random models, spanned
 # curves retained at most 1e-10 (from ``_HELD`` above) while non-spanned curves retained >= 4e-6.
 _REPEATED = 1e-8
-# Two penalties on the same slice share a direction when their cross-norm exceeds this fraction.
+# Two penalties on the same columns share a direction when their cross-norm exceeds this.
 _SHARED = 1e-8
 
 
@@ -124,15 +125,16 @@ def _alone(system, parts, weights, j: int) -> tuple:
     own[part.at] = True
     whole = data + prior
     # Re-sum block information directly rather than subtracting lambda S, which can swamp data.
-    block = np.array(data[part.at, part.at])
+    block = np.array(data[np.ix_(own, own)])
     beside = np.zeros_like(penalty)
     for k, other in enumerate(parts):
-        if k == j or other.at != part.at:
+        if k == j or not np.any(own[other.at]):
             continue
-        along = float(np.linalg.norm(other.root @ part.root.T))
+        root, same = _across(width, other)[own].T, np.array_equal(other.at, part.at)
+        along = float(np.linalg.norm(root @ part.root.T)) * same
         size = float(np.linalg.norm(other.root) * np.linalg.norm(part.root))
-        its = float(weights[k]) * (other.root.T @ other.root)
-        # Orthogonal penalties act as data; penalties sharing directions belong to the joint prior.
+        its = float(weights[k]) * (root.T @ root)
+        # Penalties on other columns or orthogonal to ``part`` act as data; the rest are prior.
         if along > _SHARED * size:
             beside += its
         else:

@@ -7,6 +7,7 @@ fixtures.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 
 def components(model):
@@ -112,3 +113,17 @@ class Dense:
         squares = np.sum(shares**2, axis=0)
         found = [np.sum(shares, axis=0) / squares, squares**2 / np.sum(shares**4, axis=0)]
         return np.max(found, axis=0) / self.alike
+
+
+def beside_a_copy(gap, *, clusters=40, rows=30):
+    """Return ``(frame, y)`` where ``near = x + gap * u``, with noise that clusters share.
+
+    ``(x, near)`` and ``(x, u)`` span the same columns, so the coefficient of ``near`` and its
+    error are those of ``u`` over ``gap``. Every cluster has the same values of ``x``.
+    """
+    rng, n = np.random.default_rng(0), clusters * rows
+    group, x = np.repeat(np.arange(clusters), rows), np.tile(np.linspace(-1, 1, rows), clusters)
+    u = rng.normal(size=n)
+    frame = pd.DataFrame({"group": group, "x": x, "near": x + gap * u, "u": u})
+    y = 0.5 * x + 0.3 * u + 0.4 * rng.normal(size=clusters)[group] + rng.normal(size=n)
+    return frame, y

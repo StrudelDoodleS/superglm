@@ -821,14 +821,18 @@ class _CoefTable:
         )
 
     def covariance_root(self, columns: slice | NDArray) -> NDArray | None:
-        """Return ``B`` at ``columns`` with ``B B'`` the unscaled slope inverse, or ``None``.
+        """Return ``B`` at ``columns`` with ``B B'`` proportional to the covariance, or ``None``.
 
-        Returns a root only when the factor route decided the fit's rank (``qr_svd``),
-        ``XtWX_inv_aug`` is that decomposition's inverse (no cluster covariance, second
+        Under ``cluster=``, returns ``SharedNoise.root`` there when kept (beside near-copies).
+        Otherwise returns a root of the unscaled slope inverse only when the factor route decided
+        rank (``qr_svd``), ``XtWX_inv_aug`` is that inverse (no cluster covariance, second
         dispersion or face-conditional covariance), and ``_inverse_root`` fits in float64.
         """
+        from superglm.model.shared_noise import root_at
         from superglm.solvers.constrained_qp import _inverse_root
 
+        if self.shared_noise is not None and self.shared_noise.root is not None:
+            return root_at(self.shared_noise.root, columns)
         info = getattr(self.result, "rank_info", None)
         if info is None or self.fit_inverse is not self.XtWX_inv_aug:
             return None

@@ -321,7 +321,7 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         own = _step(rows, mode, curves, weights, None, free)[0]
         own += np.log(rows.reml_dispersion(start, mode) / mode.phi)
         neutral = np.where((weights < most) & (weights > 2.0 * floor), np.clip(own, -1.0, 1.0), 0.0)
-    noise = measure(mode, clusters, judged)[0]
+    noise = measure(mode.apart, clusters, judged)[0]
     straight = free & (weights >= most)
     most = np.where(limited, np.maximum(most, least), most)
     if np.any(straight & ~limited):
@@ -329,22 +329,22 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         # shares can hide a curve from REML, so a straight one starts where it is likeliest.
         parts = [curve.whole for curve in curves]
         for j in np.flatnonzero(straight & ~limited).tolist():
-            found = likeliest(mode, parts, weights, j, mode.phi * float(noise.factor[j]))
+            found = likeliest(mode.apart, parts, weights, j, mode.phi * float(noise.factor[j]))
             weights[j] = min(found, most[j])
         try:
             result, mode = rows.fit(_named(curves, weights), result)
         except NoFitError:
             return Found(dict(start.lambdas), result, 0, False)
-        noise = measure(mode, clusters, judged)[0]
+        noise = measure(mode.apart, clusters, judged)[0]
     free &= bends_told(rows, mode, curves, weights)
     at = np.log(np.where(free, weights, 1.0))
     seen = at
     search, steps = _Search(np.log(least), np.log(np.where(free, most, 1.0)), free), 0
     while True:
         if at is not seen and steps >= _PATIENCE:
-            noise, seen = measure(mode, clusters, judged)[0], at
+            noise, seen = measure(mode.apart, clusters, judged)[0], at
         elif at is not seen:
-            noise = replace(noise, factor=noise_factors(mode, clusters, judged, noise))
+            noise = replace(noise, factor=noise_factors(mode.apart, clusters, judged, noise))
         move, room = _step(rows, mode, curves, weights, noise, free)
         move = move - neutral
         left = search.left(at, move)
@@ -361,7 +361,7 @@ def settle(rows: Refits, start: Start, clusters: Clusters) -> Found | None:
         # reaches the remaining step size (or the stopping threshold), and never past _PATIENCE.
         drift = np.abs(at - seen) * np.maximum(noise.absorbed, 1.0 / (1.0 + noise.clusters))
         if np.any(drift >= np.maximum(left, _SETTLED)):
-            noise, seen = measure(mode, clusters, judged)[0], at
+            noise, seen = measure(mode.apart, clusters, judged)[0], at
             continue
         if settled or steps == _MOST_STEPS:
             break

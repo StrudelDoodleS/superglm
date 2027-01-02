@@ -35,7 +35,8 @@ class JointNoise:
     null covariance. ``parameters`` holds one ``SharedNoise`` per parameter over its local
     ``(intercept, slopes)``, and ``places`` pairs each parameter's global ``coefficient_slice``
     with whether it has an intercept. ``steps`` counts search refits and ``settled`` is ``None``
-    when smoothing was fixed.
+    when smoothing was fixed. ``root`` is as in ``SharedNoise``, but
+    over all stacked coefficients.
     """
 
     column: Hashable
@@ -48,6 +49,7 @@ class JointNoise:
     places: tuple[tuple[slice, bool], ...]
     steps: int = 0
     settled: bool | None = None
+    root: NDArray[np.float64] | None = None
 
     @property
     def warning(self) -> str | None:
