@@ -19,9 +19,10 @@ import superglm.editor as ed
 from superglm.distributional import NegativeBinomialLS
 from superglm.editor.checks import check_body
 from superglm.editor.evaluation import default_metrics_dataset
+from superglm.editor.explain import Inputs, glm_payload, risk_row
 from superglm.editor.interaction_view import interaction_views
 from superglm.editor.lss.panel import distribution_panel_payload
-from superglm.editor.lss.risk import risk_payload, risk_row
+from superglm.editor.lss.risk import risk_payload
 from superglm.editor.payloads import session_payload
 from superglm.editor.splice import panel as splice_panel
 from superglm.editor.splice import risk as splice_risk
@@ -278,6 +279,14 @@ def one_risk(m, how, row, payload):
     return payload(opened, [row(opened, 3)["values"]], edited=opened.model)
 
 
+def explained_risk(m, how, payload):
+    """One risk from the same reference whatever the storage: the typical date is a training
+    date, and the typical number is halfway between two."""
+    opened = session(m, how)
+    Inputs.of(opened).typical = rows(how).iloc[[5]].reset_index(drop=True)
+    return payload(opened, [risk_row(opened, 3)["values"]], edited=opened.model)
+
+
 _LO, _HI = (end.timestamp() for end in ENDS[1:3])
 
 
@@ -355,7 +364,8 @@ EDITED = {
         ),
     ),
     "law checks": ("lss", PAIR, checked),
-    "law risk": ("lss", SLOPE, lambda m, how: one_risk(m, how, risk_row, risk_payload)),
+    "law risk": ("lss", SLOPE, lambda m, how: explained_risk(m, how, risk_payload)),
+    "mean risk": ("glm", SLOPE, lambda m, how: explained_risk(m, how, glm_payload)),
     "splice panel": (
         "splice",
         "one slope",

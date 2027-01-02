@@ -11,10 +11,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import special
 
 import superglm as sg
 from superglm.distributional.families.gaussian import LowerBoundedLogLink
 from superglm.editor import EditorSession
+from superglm.inference.explanation import axis_marks
 from tests._lss_editor_fixtures import EXAMPLE_FAMILIES, scalar_family_case
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
@@ -494,6 +496,30 @@ def test_axis_marks_differ_however_narrow_the_axis(no_warning):
     assert len(set(marks)) == len(marks) >= 3
     assert_drawn(figure.axes[0], found.parameters[0], found.table())
     plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    ("amount", "low", "high", "said"),
+    [
+        (np.exp, 4.0, 4.9, ["60", "70", "90", "100", "120"]),
+        (np.exp, 0.0, 9.0, ["2", "10", "100", "1,000", "3,000"]),
+        (lambda at: at, -20.3, 31.0, ["−20", "0", "10", "20", "30"]),
+        (lambda at: 1.0 / at, 0.005, 0.03, ["40", "44", "60", "100", "130"]),
+    ],
+    ids=["log", "log, wide", "identity through zero", "inverse"],
+)
+def test_each_axis_mark_has_the_fewest_figures_that_tell_it_from_its_neighbours(
+    amount, low, high, said
+):
+    marks = axis_marks(amount, low, high)
+    assert [text for _, text in marks] == said
+    places = np.array([at for at, _ in marks])
+    np.testing.assert_allclose(amount(places), [read(text) for text in said], rtol=1e-4, atol=1e-9)
+
+
+def test_a_chance_too_near_one_to_round_leaves_the_other_marks():
+    marks = axis_marks(special.ndtr, 0.0, 9.0)
+    assert len(marks) >= 2 and all(0.5 < read(text) <= 1.0 for _, text in marks)
 
 
 def test_axis_marks_keep_to_where_the_amount_exists_and_moves_one_way():

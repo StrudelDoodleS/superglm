@@ -8,6 +8,7 @@ import { defineMachine } from "./machine.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
 /** @typedef {import('../api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../api/contracts.js').MeanRiskResponse} MeanRiskResponse */
 /** @typedef {{attachment: number, end: number}} RiskLayer a splice's layer, 0 <= attachment < end */
 /** @typedef {import('../api/contracts.js').RiskValues} RiskValues */
 /** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
@@ -17,12 +18,12 @@ import { defineMachine } from "./machine.js";
  * `key` names the request the view last asked: the model, the chart and the risks. `reply` is
  * the last answer, kept while a newer one loads so the plots do not blank, and after a failure
  * so the risks keep their controls. `message` and `retry` belong to `failed` alone.
- * @typedef {{status:RiskStatus, key:string|null, reply:RiskResponse|SpliceRiskResponse|null,
+ * @typedef {{status:RiskStatus, key:string|null, reply:RiskResponse|SpliceRiskResponse|MeanRiskResponse|null,
  *   message:string|null, retry:boolean}} RiskRequest
  */
 /**
  * @typedef {{type:'ask', key:string}
- *   |{type:'answer', key:string, reply:RiskResponse|SpliceRiskResponse}
+ *   |{type:'answer', key:string, reply:RiskResponse|SpliceRiskResponse|MeanRiskResponse}
  *   |{type:'fail', key:string, message:string, retry:boolean}
  *   |{type:'close'}} RiskEvent
  */
@@ -78,8 +79,8 @@ export function moveRiskRequest(request, event) {
 export const RISK_IDS = /** @type {const} */ (["a", "b", "c", "d", "e", "f", "g", "h"]);
 
 /**
- * The request a view of these risks asks, as one string: a new model, a redrawn chart, a
- * changed risk or a splice's changed layer asks again. Which risk is selected is not part of it.
+ * Request key for these rows and optional splice layer; omits selection and walk start, which
+ * are answered in the same reply.
  * @param {number} generation @param {number} revision @param {RiskProfiles} profiles
  * @param {RiskLayer | null} [layer]
  */
@@ -88,9 +89,9 @@ export function riskRequestKey(generation, revision, profiles, layer = null) {
   return layer === null ? key : `${key}:${layer.attachment}:${layer.end}`;
 }
 
-/** @returns {RiskProfiles} risk A at the reference risk, selected */
+/** @returns {RiskProfiles} row A at the reference row, selected; walks start from the first row */
 export function createRiskProfiles() {
-  return { risks: [{ id: "a", values: {} }], selected: "a" };
+  return { risks: [{ id: "a", values: {} }], selected: "a", start: "first" };
 }
 
 /**
@@ -134,7 +135,7 @@ export function withRiskAdded(profiles, values) {
   const id = RISK_IDS.find((letter) => !profiles.risks.some((risk) => risk.id === letter));
   if (id === undefined) return profiles;
   const from = profiles.risks.find((risk) => risk.id === profiles.selected) ?? profiles.risks[0];
-  return { risks: [...profiles.risks, { id, values: { ...(values ?? from.values) } }], selected: id };
+  return { ...profiles, risks: [...profiles.risks, { id, values: { ...(values ?? from.values) } }], selected: id };
 }
 
 /**
@@ -146,7 +147,7 @@ export function withRiskRemoved(profiles, id) {
   const at = profiles.risks.findIndex((risk) => risk.id === id);
   if (at < 0 || profiles.risks.length === 1) return profiles;
   const risks = profiles.risks.filter((risk) => risk.id !== id);
-  return { risks, selected: profiles.selected === id ? risks[Math.max(0, at - 1)].id : profiles.selected };
+  return { ...profiles, risks, selected: profiles.selected === id ? risks[Math.max(0, at - 1)].id : profiles.selected };
 }
 
 /**
@@ -157,4 +158,12 @@ export function withRiskSelected(profiles, id) {
   return profiles.selected === id || !profiles.risks.some((risk) => risk.id === id)
     ? profiles
     : { ...profiles, selected: id };
+}
+
+/**
+ * @param {RiskProfiles} profiles @param {RiskProfiles["start"]} start
+ * @returns {RiskProfiles}
+ */
+export function withRiskStart(profiles, start) {
+  return profiles.start === start ? profiles : { ...profiles, start };
 }

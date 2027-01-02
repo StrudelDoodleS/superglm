@@ -164,9 +164,9 @@ def test_a_linear_term_reads_the_same_on_the_editor_cv_and_explain_tabs():
     reply = risk_payload(session, [{"x": float(shown["x"][i])} for i in picked], edited=model)
     (feature,) = [f for f in reply["features"] if f["column"] == "x"]
     assert feature["reference"] == np.median(X["x"])
-    column = [f["column"] for f in reply["features"]].index("x")
     parameter = [p["name"] for p in reply["parameters"]].index("scale")
-    moves = np.array([risk["effects"]["fitted"][column][parameter] for risk in reply["risks"]])
+    walked = [risk["walks"]["reference"]["fitted"][parameter] for risk in reply["risks"]]
+    moves = np.array([sum(walk["moves"]) for walk in walked])
     # Each move is a difference of two linear predictors built from terms near 710.
     np.testing.assert_allclose(np.log(curve[picked]), moves, rtol=0.0, atol=1e3 * 710 * EPS)
 

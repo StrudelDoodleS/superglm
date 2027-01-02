@@ -129,7 +129,9 @@ def test_the_bundle_lists_every_module_after_the_modules_it_imports():
             assert target in paths[:index], (module["path"], target)
 
 
+@pytest.mark.pins_behaviour
 def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
+    """Pins that the notebook page needs no request and no script, and is half a widget message."""
     html = _built_bundle()["html"]
     assert "<script" not in html.lower()
     assert html.count(notebook.PAGE_POLICY) == 1
@@ -137,9 +139,8 @@ def test_the_page_carries_its_styles_inline_and_runs_no_script_of_its_own():
     index = notebook.read_app_asset("index.html").decode()
     for sheet in re.findall(r'href="/assets/([^"]+)"', index):
         assert f'<style data-asset="{sheet}">' in html
-    # The bundle travels in the widget's state, one message under Databricks'
-    # 5 MB limit for a widget message.
-    assert len(json.dumps(_built_bundle())) < 2 * 2**20
+    # The bundle travels in the widget's state: half of Databricks' 5 MB for a widget message.
+    assert len(json.dumps(_built_bundle())) < 2_500_000
 
 
 def test_the_bundle_omits_leading_type_declarations_and_keeps_code_on_its_lines(monkeypatch):

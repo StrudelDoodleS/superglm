@@ -198,11 +198,10 @@ export function createEditorClient({
   }
 
   /**
-   * The predictors of one or two risks of a SuperLSS or splice session; a splice's request may
-   * name a layer, whose observed and expected over the split the answer gives.
+   * Fetch the Explain payload for up to eight rows (with an optional splice layer).
    * @param {import('./contracts.js').RiskValues[]} risks
    * @param {{attachment: number, end: number} | null} [layer]
-   * @returns {Promise<unknown>} a RiskResponse or SpliceRiskResponse, or a superseded reply
+   * @returns {Promise<unknown>} a RiskResponse, SpliceRiskResponse or MeanRiskResponse, or a superseded reply
    */
   function risk(risks, layer = null) {
     return postJSON("/risk", layer === null ? { risks } : { risks, layer });

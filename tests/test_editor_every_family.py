@@ -13,6 +13,7 @@ import inspect
 import io
 import json
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 import joblib
@@ -212,11 +213,24 @@ def _assert_the_panel_draws(session, panel) -> None:
             assert table["u"] and table["error"] <= TOLERANCE, table["error"]
 
 
-def _assert_the_risks_draw(risk) -> None:
+def _assert_the_risks_draw(risk, *, blank_ranges: bool = False) -> None:
     json.dumps(risk, allow_nan=False)
+    for walk in (risk["risks"][1]["walks"][start] for start in ("reference", "first")):
+        for side in (*walk["fitted"], *walk["edited"]):
+            assert None not in side["amounts"] and len(side["amounts"]) == len(walk["steps"]) + 1
+    if risk["kind"] == "mean":
+        # A range is blank where an end has no mean, as above 1 on a log link's binomial.
+        for each, which in product(risk["risks"], ("fitted", "edited")):
+            mean = each["walks"]["reference"][which][0]["amounts"][-1]
+            if each["range"][which] is None:
+                assert blank_ranges
+                continue
+            low, high = each["range"][which]
+            assert low <= mean <= high
+        return
     assert risk["kind"] in ("risk", "counts"), risk["reason"]
     assert (risk["amount_axis"] is not None) == (risk["kind"] == "risk")
-    for entry in [risk["reference"], *risk["risks"]]:
+    for entry in risk["risks"]:
         assert len(entry["natural"]["fitted"]) == len(risk["parameters"])
         assert set(entry["moments"]) == {"fitted", "edited"}
     for each in risk["risks"]:
@@ -226,7 +240,13 @@ def _assert_the_risks_draw(risk) -> None:
 
 
 def _walk(
-    session, *, lss: bool, cv_rows=None, rating_tables: bool = True, shift: float = 0.05
+    session,
+    *,
+    lss: bool,
+    cv_rows=None,
+    rating_tables: bool = True,
+    shift: float = 0.05,
+    blank_ranges: bool = False,
 ) -> None:
     """Exercise editing, final fit, joblib export and optional CV fold curves on one session."""
     payload = session_payload(session)
@@ -263,9 +283,10 @@ def _walk(
         if lss:
             for column in ("age", "region") if "region" in X.columns else ("age",):
                 _assert_the_panel_draws(session, widget._distribution(column))
-            _assert_the_risks_draw(widget._risk([{}, {"age": 30.0}]))
-            row = widget._risk_row(None)
-            assert "age" in row["values"]
+        row = widget._risk_row(0)["values"]
+        assert set(row) == set(X.columns)
+        risk = widget._risk([{}, {"age": 30.0} if lss else row])
+        _assert_the_risks_draw(risk, blank_ranges=blank_ranges)
         for key in session.terms if rating_tables else ():
             if display_for(session.model, key).to_payload() == LOG_RELATIVITY:
                 table = widget._rating_table(key)
@@ -314,7 +335,11 @@ def test_superglm_family_works_in_the_editor(name, link, glm_rows):
     # An inverse-link predictor is 1/mean, 1e-3 here: a 0.05 shift would put a third of the
     # rows past eta = 0, where the model has no mean and gives no quote.
     shift = 5e-5 if link == "inverse" else 0.05
-    _walk(session, lss=False, cv_rows=cv_rows, rating_tables=name != "Binomial", shift=shift)
+    blank = (name, link) == ("Binomial", "log")
+    tables = name != "Binomial"
+    _walk(
+        session, lss=False, cv_rows=cv_rows, rating_tables=tables, shift=shift, blank_ranges=blank
+    )
 
 
 @pytest.mark.parametrize("name", EXAMPLE_FAMILIES)

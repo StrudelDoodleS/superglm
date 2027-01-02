@@ -233,7 +233,6 @@ class _FitReading:
     feature_order: list[str]
     interaction_specs: Mapping[str, Any]
     reference_row: pd.DataFrame | None = None
-    column_scans: dict[str, tuple] = field(default_factory=dict)
     reference_designs: dict[str, NDArray[np.float64]] = field(default_factory=dict)
     # Why Refit cannot run on the session's training rows, and why Final fit cannot fit its
     # splits, each with the rows it was read for.
@@ -345,10 +344,6 @@ class LSSModelView:
     @property
     def _interaction_specs(self) -> Mapping[str, Any]:
         return self._reading.interaction_specs
-
-    @property
-    def _column_scans(self) -> dict[str, tuple]:
-        return self._reading.column_scans
 
     @property
     def _term_rows(self) -> dict[str, Any]:

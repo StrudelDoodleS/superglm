@@ -10,9 +10,10 @@ Method: baseline row (Sundararajan & Najmi, ICML 2020); pair (Gosiewska & Biecek
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
@@ -44,6 +45,17 @@ from superglm.offset_input import OFFSET
 #: One input column name, or a pair of column names joined by an interaction.
 type Key = tuple[Hashable, ...]
 
+#: What a step does on each link, and what its figure is.
+_RULES = {
+    "log": ("each bar multiplies", "factor"),
+    "floored_log": (
+        "each bar multiplies the part above the floor",
+        "factor of the part above the floor",
+    ),
+    "logit": ("each bar multiplies the odds", "factor of the odds"),
+    "identity": ("each bar adds", "amount added"),
+}
+
 
 @dataclass(frozen=True, eq=False)
 class ParameterMoves:
@@ -66,6 +78,12 @@ class ParameterMoves:
         """Return ``eta`` on the parameter's display scale (``1 / theta`` for overdispersion)."""
         values = np.asarray(self.natural(np.asarray(eta)), dtype=np.float64)
         return values if self.shown.increasing else 1.0 / values
+
+    @property
+    def _rule(self) -> tuple[str, str]:
+        """Return ``(bar_rule, effect_label)`` describing steps on this parameter's link."""
+        scale = f"on the {self.shown.link} scale"
+        return _RULES.get(self.shown.link, (f"each bar adds {scale}", f"amount added {scale}"))
 
     def middle(self, key: Key) -> NDArray[np.float64]:
         """Return the ends of the middle 90% of ``key``'s settled moves (zeros if none)."""
@@ -213,6 +231,37 @@ def label(key: Key) -> Any:
     return names[0] if len(names) == 1 else " × ".join(map(str, names))
 
 
+def axis_marks(
+    amount: Callable[[NDArray], NDArray], low: float, high: float
+) -> list[tuple[float, str]]:
+    """Return up to five round values of ``amount`` on ``[low, high]`` with their axis positions.
+
+    Each mark has the fewest figures that keep it between the midpoints to its neighbours, and is
+    left out where ten cannot; returns ``[]`` when no monotonic values exist.
+    """
+    at = np.linspace(low, high, 2001)
+    with np.errstate(all="ignore"):
+        seen = amount(at)
+        seen[~np.isfinite(seen)] = np.nan
+        ways = np.sign(np.diff(seen, append=np.nan))
+    # Mark one monotonic range: on a square-root link the mean turns round at 0.
+    one_way = ways == np.sign(np.nansum(ways))
+    if not one_way.any():
+        return []
+    at, seen = at[one_way], seen[one_way]
+    near = np.sort(seen[len(seen) // 10 :: len(seen) // 5 + 1])
+    edges = [seen.min(), *(near[:-1] + np.diff(near) / 2), seen.max()]
+    marks = []
+    for value, lowest, highest in zip(near.tolist(), edges, edges[1:], strict=False):
+        places = -math.floor(math.log10(abs(value) or 1.0)) - 1
+        tries = (round(value, places + more) + 0.0 for more in range(11))  # + 0.0: no "-0".
+        marks += [mark for mark in tries if lowest < mark < highest][:1]
+    order = np.argsort(seen, kind="stable")
+    places = np.interp(marks, seen[order], at[order])
+    said = [f"{mark:,.10g}".replace("-", "−") for mark in marks]
+    return list(zip(places.tolist(), said, strict=True))
+
+
 @quiet_warnings()  # _explanation says it once.
 def _moves(
     predictor: Any, sides: Any, offset: Any, edited: Any, pairs: dict, causes: Counter, whole=True
@@ -334,14 +383,24 @@ def _parameter_values(fitted: Any, index: int, eta: NDArray) -> NDArray[np.float
     return np.where(outside, np.nan, values)
 
 
-def lss_explanation(model: Any, X: Any, own: dict[str, Any], its: dict[str, Any]) -> Explanation:
-    """Build an ``Explanation`` for ``SuperLSS.explain`` from row and reference keyword dicts."""
+def lss_explanation(
+    model: Any, X: Any, own: dict[str, Any], its: dict[str, Any], *, no_offset: bool = False
+) -> Explanation:
+    """Build an ``Explanation`` for ``SuperLSS.explain`` from row and reference keyword dicts.
+
+    ``no_offset`` drops every declared offset, a column that is also an input keeping its value as
+    an input, and leaves ``interval`` out.
+    """
     fitted, frame = model._require_fitted(), as_eager_frame(X)
     family, read = fitted.family, fitted.compiled_predictors
     templates, by_hand = fitted.fit_state.predictor_templates, its["reference_offsets"]
-    beside, added = links._reference(fitted, frame, its["reference"], own["offsets"], by_hand)
+    if no_offset:
+        templates = [SimpleNamespace(name=template.name) for template in templates]
+    beside, added = links._reference(
+        fitted, frame, its["reference"], own["offsets"], by_hand, templates
+    )
     offsets = prediction_offsets(templates, frame, own["offsets"])
-    predictors = links._with_directions(fitted, links.link_predictors(fitted))
+    predictors = links._with_directions(fitted, links.link_predictors(fitted), errors=False)
     sides, edited = (frame, beside), model._hand_edited_terms
     pairs, causes, parameters = {}, Counter(), []
     for spec, template, predictor in zip(family.parameters, templates, predictors, strict=True):
@@ -350,12 +409,11 @@ def lss_explanation(model: Any, X: Any, own: dict[str, Any], its: dict[str, Any]
         said = name if size and shown.increasing else spec.label or name
         alone = len(columns) == 1 and name not in (by_hand or {})
         offset = offsets[name], added[name], columns[0] if alone else OFFSET
-        # Rows that only their clusters leave unjudged have a determined move.
-        found = _moves(replace(predictor, unjudged=()), sides, offset, edited, pairs, causes)
+        found = _moves(predictor, sides, offset, edited, pairs, causes)
         natural = partial(_parameter_values, fitted, predictor.state.parameter_index)
         parameters.append(ParameterMoves(name, said, shown, natural, *found))
     several = isinstance(family, ClassFamily) or response_spec(family).shape
-    averaged = isinstance(family, DefaultPredictionFamily) and not several
+    averaged = isinstance(family, DefaultPredictionFamily) and not (several or no_offset)
     at = _single_parameter(family, "mean")
     average = None if at is None else family.parameters[at].name
     about = {"parameters": tuple(parameters), "average": average, "edited": edited}

@@ -9,6 +9,7 @@ import { RISK_FAILED, RISK_SUPERSEDED } from "./risk_panel.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
 /** @typedef {import('../api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../api/contracts.js').MeanRiskResponse} MeanRiskResponse */
 /** @typedef {import('../state/risk.js').RiskLayer} RiskLayer */
 /** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
 /** @typedef {import('../api/contracts.js').RiskValues} RiskValues */
@@ -40,7 +41,7 @@ export function riskFailure(error) {
   return refusal && message ? { message, retry: false } : { message: RISK_FAILED, retry: true };
 }
 
-/** @param {unknown} reply @returns {reply is RiskResponse | SpliceRiskResponse} */
+/** @param {unknown} reply @returns {reply is RiskResponse | SpliceRiskResponse | MeanRiskResponse} */
 function isRiskResponse(reply) {
   return reply !== null && typeof reply === "object" && "risks" in reply &&
     Array.isArray(reply.risks) && "features" in reply && Array.isArray(reply.features);
@@ -48,7 +49,7 @@ function isRiskResponse(reply) {
 
 /**
  * The reply with each risk given the letter it was asked under.
- * @template {RiskResponse | SpliceRiskResponse} R
+ * @template {RiskResponse | SpliceRiskResponse | MeanRiskResponse} R
  * @param {R} reply @param {RiskProfiles["risks"]} risks @returns {R}
  */
 function lettered(reply, risks) {

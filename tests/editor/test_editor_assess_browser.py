@@ -105,10 +105,10 @@ def test_a_final_fit_that_finishes_shows_on_final_fit(assess_page):
         assert "Refitted on" in page.locator("#reportFrame .final-fit").inner_text()
 
 
-def test_the_top_bar_is_editor_and_assess_and_assess_opens_on_its_overview(assess_page):
+def test_the_top_bar_has_three_views_and_assess_opens_on_its_overview(assess_page):
     with assess_page() as (page, _session):
         tabs = page.get_by_role("tablist", name="Editor views").get_by_role("tab")
-        assert tabs.all_inner_texts() == ["Editor", "Assess"]
+        assert tabs.all_inner_texts() == ["Editor", "Assess", "Explain"]
         page.locator("#assessTab").click()
         assert page.locator("#assessOverviewTitle").inner_text() == "Overview"
         # A bare GLM offers no checks: their rows and groups are hidden.
@@ -136,12 +136,6 @@ def test_the_top_bar_is_editor_and_assess_and_assess_opens_on_its_overview(asses
         page.locator("#editorTab").click()
         page.locator("#assessTab").click()
         assert page.locator("#assessOverview").is_visible()
-
-
-def test_a_superlss_session_has_explain_after_assess(assess_page):
-    with assess_page(case="pareto") as (page, _session):
-        tabs = page.get_by_role("tablist", name="Editor views").get_by_role("tab")
-        assert tabs.all_inner_texts() == ["Editor", "Assess", "Explain"]
 
 
 def test_the_list_steps_with_the_keyboard(assess_page):

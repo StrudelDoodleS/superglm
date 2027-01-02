@@ -79,6 +79,7 @@ from superglm.editor.evaluation_cache import (
     model_metric_signature,
 )
 from superglm.editor.evidence import EvidenceCoordinator, EvidenceKey
+from superglm.editor.explain import glm_payload, risk_row
 from superglm.editor.interaction_view import interaction_views
 from superglm.editor.io import jsonable
 from superglm.editor.jobs import INTERNAL_ERROR, JobContext, JobRunner
@@ -89,7 +90,7 @@ from superglm.editor.lss.availability import (
     unavailable_evidence,
 )
 from superglm.editor.lss.panel import NOT_SUPERLSS, distribution_panel_payload
-from superglm.editor.lss.risk import risk_payload, risk_row
+from superglm.editor.lss.risk import risk_payload
 from superglm.editor.mean_checks import MEAN_REPORTS, response_kind, split_columns
 from superglm.editor.metrics import metric_comparison_payload, metrics_payload
 from superglm.editor.native_dialogs import open_directory_path
@@ -1646,11 +1647,8 @@ class EditorWidget:
 
     @_catch_superseded
     def _risk(self, risks: list[Any], layer: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The one-risk view's data for ``risks``, the model in force beside the opened one;
-        for a splice, ``layer`` names the layer whose observed and expected it gives."""
+        """Return the Explain payload for ``risks`` (plus ``layer`` checks for a splice)."""
         splice = is_splice(self.session.model)
-        if not splice and not is_lss(self.session.model):
-            raise EditorValueError(NOT_SUPERLSS)
         # A splice's laws are read from its pieces' predictors alone.
         model, source = self._current_model_for_evidence(statistics=not splice)
         with self._lock:
@@ -1658,7 +1656,8 @@ class EditorWidget:
                 raise _RequestSupersededError(self.session.model_revision, None, source.token)
             if splice:
                 return splice_risk.risk_payload(self.session, risks, edited=model, layer=layer)
-            return risk_payload(self.session, risks, edited=model)
+            own = risk_payload if is_lss(self.session.model) else glm_payload
+            return own(self.session, risks, edited=model)
 
     def _risk_row(self, index: int | None = None) -> dict[str, Any]:
         """One training row's feature values, drawn at random when ``index`` is ``None``."""

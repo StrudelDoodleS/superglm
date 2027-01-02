@@ -71,10 +71,10 @@ a distribution function. Both set every offset to zero, whatever the training ro
   drag as you make it. For every other family, and for these three on other links, it redraws
   once the edit lands, when you release the pointer. For those families both views compute
   percentiles from the 0.0001th to the 99.9999th, and say so when you ask for one further out.
-- A row or a risk cannot be drawn where its amounts are too large or too small to compute, or its
+- A row cannot be drawn where its amounts are too large or too small to compute, or its
   parameters are outside the values they can take. It is named and left out, and the others are
   drawn, except in a model whose panel follows a drag: there a message takes the place of the
-  plots until every row or risk can be drawn.
+  plots until every row can be drawn.
 - The Explain tab never follows a drag; it updates when an edit lands.
 - A family whose response can be negative, such as the normal, draws on a linear amount axis.
   The others draw on a log axis.
@@ -951,7 +951,7 @@ Each refusal from `apply` is a `superglm.StructureError` whose message names the
 
 ## Assess
 
-The top bar has two tabs: **Editor** and **Assess** (plus **Explain** for a SuperLSS model).
+The top bar has three tabs: **Editor**, **Assess** and **Explain**.
 **Assess** holds every report and check on the model you are editing, with a list on the left:
 
 - **Overview** opens first every time you select **Assess**. It shows one card per report and, for a
@@ -1432,59 +1432,80 @@ model was fitted. The report says so in both cases. A result from before `cross_
 `warm_start` and `fit_kwargs` was fitted without them, and Run CV replays it the same way. The older `cv_report=` argument of `EditorSession.from_model`
 still works: its report appears in Validation, under Assess.
 
-## Explain Risks (SuperLSS)
+## Explain
 
-A SuperLSS session has an **Explain** tab. It reads the model for single risks. It draws every
-family with a distribution function; for a family without one it says so in place of the plots.
-Each row at the top is a risk: a value for every feature, starting at the reference risk, which
-has every number at its training median and every level at its most frequent. Every offset is at
-zero, for a training row drawn at random too, so a model whose offset is the log of a duration or
-size is read at one unit.
+The **Explain** tab shows what moves the prediction of up to eight rows. Each row at the top holds
+a value for every feature. Row A starts at the reference row, the row `model.typical_row(X)` gives
+for the training data: the median of each numeric or date column and the commonest fitted level of
+each level column. Every offset is set to zero on this tab, including for random training rows, so
+a model whose offset is the log of a duration or size is read at one unit.
 
-- **The plus button** adds a risk, a training row drawn at random, up to eight. A risk keeps its
-  letter and colour until it is removed.
-- **Select a risk** by its letter, or by working in its row. On the selected row, the icons take
-  the values of another training row drawn at random, put the risk back at the reference risk, add
-  a copy of it to change one value and compare, or remove it.
-- **The plots** show each risk's whole predicted distribution: how likely each amount is, and the
-  chance of an amount above each value, down to 1 in 10,000. The selected risk is filled. The line
-  is the one the distribution panel uses: its box takes a number alone, and a press or a drag on
-  the plots moves it.
-- **The table** has a row per risk: mean, median, the 90th, 99th and 99.5th percentiles, the chance
-  above the line, and the CV, or the standard deviation (SD) on a linear axis. A log-normal's CV
-  is the CV of the amount, √(exp(σ²) − 1), not σ itself. A dash is a figure the family does not
-  give, such as the CV of a two-piece log-normal, one too large or too small to compute, or one of
-  a risk with no distribution to draw, and ∞ is an infinite one. A line at one of those percentiles
-  adds no second column, and a line written as 1 in N heads its column 1 in N. Two risks are
-  followed by the ratio of the second to the first.
-- **The walk** explains the selected risk. It starts at risk A, or at the reference risk when risk
-  A is selected, and has a row per feature that differs: what that feature alone does to each
-  parameter it acts on. A step marked × is a multiplier: of the parameter itself on a log link,
-  of its part above the floor on a log link with a floor, and of the odds on a logit link. On any
-  other link, a bounded one included, a step marked + or − is an amount added on the link scale,
-  not a multiplier of the parameter. The start, moved by every row in turn, is the end. Where the
-  model has interactions, what the features add only together is a row of its own. A risk that
-  differs from its start in nothing gets one line saying so in place of the rows.
-- **After an edit or a Refit**, a single risk is read beside the original model's distribution (the
-  model the editor was opened with), drawn in grey, and any row of the walk that changed says what
-  it was.
+- **A `SuperGLM` session** draws the steps to the selected row's mean as a waterfall and lists each
+  row's mean with its 95% uncertainty range. It needs the training rows: open a model saved without
+  them with `train_data=(X, y)`.
+- **A `SuperLSS` session** draws the full predicted distribution for every family with a
+  distribution function, lists summary figures in a table, and lists the steps under the table. For
+  a family without a distribution function, a note takes their place under the rows.
+- **A `Splice` session** draws each row's spliced distribution with no steps; see
+  [Explain and a layer](#explain-and-a-layer).
 
-The tab fits one screen on a 16:9 window and in a notebook cell with a few risks. Each risk adds a
-row, so with more the page scrolls, and the plots keep a height that stays readable. At eight risks
-the plus button and the copy icon are off. A number outside the range of the training rows is
-accepted and its box turns orange: the model has no data there and extrapolates.
+Row controls and views:
 
-A Tweedie model has a chance of exactly zero. The table gives it for each risk; the upper plot
-draws the density among amounts above zero, so every curve has an area of one, and the lower plot
-is the chance for the whole distribution, so it starts at the chance of an amount above zero. Its
-walk covers the mean and the dispersion, because the power is one constant for the model.
+- **The plus button** adds a random training row, up to eight. Each row keeps its letter and colour
+  until removed.
+- **Select a row** by clicking its letter or working in its inputs. On the selected row, the icons
+  fill it with a random training row, reset it to the reference row, copy it to compare, or remove
+  it.
+- **The plots** of a SuperLSS show each row's predicted distribution: how likely each amount is
+  (density) and the chance of an amount above each value, down to 1 in 10,000. The selected row is
+  filled, with a dot at its median and a diamond at its mean. The line is shared with the
+  distribution panel: type a number in its box, or click or drag on the plots.
+- **The table** lists each row you compare. For a SuperGLM it shows the mean and its 95%
+  uncertainty range (for the mean; one outcome can fall outside it). For a SuperLSS amount family
+  it shows the mean, median, 90th, 99th and 99.5th percentiles, the chance above (or amount at) the
+  line, and the CV, or the standard deviation (SD) on a linear axis. A log-normal's CV is the CV of
+  the amount, √(exp(σ²) − 1), whereas the steps' σ column is the standard deviation of the log
+  amount multiplied above its floor. A dash marks a figure the family does not give (such as the CV
+  of a two-piece log-normal), one too large or too small to compute, or a row with no distribution
+  to draw; ∞ marks an infinite figure. A line at one of those percentiles adds no second column,
+  and a line written as 1 in N heads its column 1 in N. Two rows are followed by the ratio of the
+  second to the first, or by their difference for a SuperGLM whose steps add.
+- **The steps** explain the selected row using the same figures as
+  [`model.explain()`](../how-to/explain-one-prediction.md), largest first (by the first parameter
+  on a SuperLSS): what each feature does when it alone moves from its starting value to the row's
+  value. A step marked × is a multiplier of the parameter on a log link (or of overdispersion 1/θ
+  on a negative binomial's log link), of its part above the floor on a floored log link, or of the
+  odds on a logit link. On an identity link a step marked + or − is an amount added in the
+  parameter's units, and on any other link (including a bounded link) an amount added on the link
+  scale. The steps add up on the link scale from the start to the end. Where two features interact,
+  what they add only together gets its own step, marked **extra from both** (striped in the
+  waterfall), straight after the later of the two. A row that matches its start has no steps.
+- **Start from** chooses where the steps start once there are two rows: at the first row (usually
+  A), or at the reference row. Choosing the first row makes it the reference of the explanation, so
+  each feature moves directly away from it. Where two features interact, this splits the same total
+  differently from subtracting two explanations from the reference row. The first row itself always
+  starts from the reference row.
+- **Held** in a step's grey line (with the parameter name when a SuperLSS moves more than one)
+  marks a term edited by hand or fitted with a shape rule. A step the training rows do not settle
+  reads "not settled by the training rows" in place of a figure.
+- **After an edit or a Refit**, a single row is shown beside the original model (the model the
+  editor was opened with), drawn in grey for a SuperLSS, and any step or end value that changed
+  shows what it was.
 
-A negative binomial model has counts, not amounts: the plot is a bar per count for each risk, with
-any offset at zero, on a scale that keeps the rare counts in view, and the table reads the mean,
-the chance of exactly zero and of one, two and three or more, and the overdispersion. Where
-counts run past 12, the bars group them into ranges of equal width, leaving out at most 1 chance
-in 10,000 at each end. For a log-normal, the CV's multipliers in the walk act on σ, the standard
-deviation of the log amount, above its floor. The labels are in
+The tab fits one screen on a 16:9 window and in a notebook cell with a few rows. Each row adds a
+line at the top, so with more the page scrolls and the plots keep a readable height. At eight rows,
+add and copy are off. A number outside the training range is accepted and its box turns orange: the
+model has no data there and extrapolates.
+
+A Tweedie model has a chance of exactly zero, shown in the table. The upper plot draws the density
+among amounts above zero (area 1), and the lower plot shows the chance for the whole distribution,
+starting at the chance above zero. Any parameter with no inputs, such as a constant Tweedie power,
+has no column in the steps.
+
+A SuperLSS count model (such as a negative binomial) draws bars per count on a log chance scale,
+with every offset at zero, grouping counts into equal-width ranges past 12 (leaving out at most 1
+in 10,000 at each end). Its table shows the mean, the chances of exactly 0 and of 1, 2 and 3 or
+more, and any other parameters (such as the overdispersion 1/θ). Parameter labels are listed in
 [What the editor calls each parameter](../how-to/fit-a-distributional-model.md#what-the-editor-calls-each-parameter).
 
 ## A Splice
@@ -1603,18 +1624,17 @@ marks the splice's threshold on its plot.
 
 ### Explain and a layer
 
-Explain draws a splice with a gamma or log-normal distribution up to the threshold: each risk's
+Explain draws a splice with a gamma or log-normal distribution up to the threshold: each row's
 whole spliced distribution on both plots, with the threshold marked on each. The table reads as for
 a SuperLSS, with an **Above the threshold** column for the chance of passing the threshold, and a
-line under it names where that chance comes from. The walk of each feature's multipliers is not
-drawn for a splice.
+line under it names where that chance comes from. The steps are not drawn for a splice.
 
-Two boxes under the plots take a **layer**, a start and an end, as plain numbers. A risk's amount
+Two boxes under the plots take a **layer**, a start and an end, as plain numbers. A row's amount
 inside the layer is the part of its amount between the two: nothing below the start, at most the
 end minus the start. Once both are set:
 
 - the layer is shaded on both plots;
-- the table gains a column, **In the layer**: each risk's expected amount inside it;
+- the table gains a column, **In the layer**: each row's expected amount inside it;
 - a line under the table sets the amount observed inside the layer, summed over the validation
   rows (or the training rows without them), against the amount the model expects there, with
   their ratio and how many rows reach the start.

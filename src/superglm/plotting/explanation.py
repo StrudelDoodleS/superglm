@@ -16,22 +16,13 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from numpy.typing import NDArray
 
-from superglm.inference.explanation import Explanation, ParameterMoves, label
+from superglm.inference.explanation import Explanation, ParameterMoves, axis_marks, label
 from superglm.plotting.editor_style import LABEL_PT, TOKENS, matplotlib_context
 
 _UP, _DOWN, _MUTED = TOKENS["map_p_edge"], TOKENS["blue"], TOKENS["muted"]
 _LOW_TO_HIGH = LinearSegmentedColormap.from_list("", [TOKENS["yellow"], "#9a6a8f", "#2e1f66"])
 _OPEN = "not settled by\nthe training rows"
 _HELD = "Held: set as an offset, edited by hand, or fitted within a shape rule."
-_RULES = {
-    "log": ("each bar multiplies", "factor"),
-    "floored_log": (
-        "each bar multiplies the part above the floor",
-        "factor of the part above the floor",
-    ),
-    "logit": ("each bar multiplies the odds", "factor of the odds"),
-    "identity": ("each bar adds", "amount added"),
-}
 
 
 def _number(value: float, unit: str = "") -> str:
@@ -65,25 +56,10 @@ def _step(key: tuple) -> str:
 
 
 def _mark(ax: Axes, amount: Callable[[NDArray], NDArray], sign: str = "") -> None:
-    """Mark the link-scale axis at five round values, using the fewest digits that separate them."""
-    at = np.linspace(*ax.get_xlim(), 2001)
-    with np.errstate(all="ignore"):
-        seen = amount(at)
-        seen[~np.isfinite(seen)] = np.nan
-        ways = np.sign(np.diff(seen, append=np.nan))
-    # Mark one monotonic range: on a square-root link the mean turns round at 0.
-    one_way = ways == np.sign(np.nansum(ways))
-    if not one_way.any():  # No value exists here, so the axis stays on the link scale.
-        return
-    at, seen = at[one_way], seen[one_way]
-    near = seen[len(seen) // 10 :: len(seen) // 5 + 1]
-    tries = [np.unique([float(f"{v:.{figures}g}") for v in near]) for figures in range(1, 11)]
-    marks = next((marks for marks in tries if len(marks) == len(near)), tries[-1])
-    marks = marks[(marks >= seen.min()) & (marks <= seen.max())]
-    order, signs = np.argsort(seen, kind="stable"), str.maketrans("-", "−")
-    if len(marks):  # Else the axis is too narrow for ten digits to tell apart.
-        said = [f"{sign}{mark:,.10g}".translate(signs) for mark in marks]
-        ax.set_xticks(np.interp(marks, seen[order], at[order]), said)
+    """Mark the link-scale axis at round display values from ``axis_marks``."""
+    if marks := axis_marks(amount, *ax.get_xlim()):  # Else the axis stays on the link scale.
+        at, said = zip(*marks, strict=True)
+        ax.set_xticks(at, [f"{sign}{text}" for text in said])
 
 
 def _finish(fig: Figure, axes: Sequence[Axes], title: str, notes: Sequence[str]) -> Figure:
@@ -145,8 +121,7 @@ def _waterfall(ax: Axes, e: Explanation, part: ParameterMoves, keys: list, unit:
     room = float(np.ptp(x)) or 1.0
     ax.set(xlim=(x.min() - 0.07 * room, x.max() + 0.42 * room), ylim=(last + 0.7, -0.6))
     _mark(ax, lambda at: part.amount(way * at))
-    rule = _RULES.get(part.shown.link, (f"each bar adds on the {part.shown.link} scale", ""))[0]
-    ax.set_xlabel(f"{part.label}: {rule}")
+    ax.set_xlabel(f"{part.label}: {part._rule[0]}")
 
 
 def draw_row(e: Explanation, *, unit: str | None, start: str, end: str) -> Figure:
@@ -203,8 +178,8 @@ def _strips(ax: Axes, e: Explanation, part: ParameterMoves, keys: list, tones: d
         ax.bar(edges[:-1], 2 * half, np.diff(edges), i - half, align="edge", color=colour, lw=0)
         ends = [_effect(part, move) for move in part.middle(key)[:: int(way)]]
         ax.text(1.02, i, _OPEN if part.unsettled[key].all() else " to ".join(ends), **beside)
-    rule = _RULES.get(part.shown.link, ("", f"amount added on the {part.shown.link} scale"))[1]
-    ax.set(xlim=edges[[0, -1]], ylim=(len(keys) - 0.4, -1.0), xlabel=f"{part.label}: {rule}")
+    said = f"{part.label}: {part._rule[1]}"
+    ax.set(xlim=edges[[0, -1]], ylim=(len(keys) - 0.4, -1.0), xlabel=said)
     _mark(ax, lambda at: part.shown.to_display(way * at), "" if part.shown.adds else "×")
 
 

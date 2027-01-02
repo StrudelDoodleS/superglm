@@ -26,6 +26,7 @@ from superglm import (
 from superglm.distributional.families import LowerBoundedLogLink
 from superglm.editor import EditorSession, edit, notebook
 from superglm.editor.errors import EditorKeyError, EditorValueError
+from superglm.editor.explain import risk_row
 from superglm.editor.lss.apply import lss_model_with_edits
 from superglm.editor.lss.laws import COUNT_REACH, TOLERANCE
 from superglm.editor.lss.panel import (
@@ -37,7 +38,7 @@ from superglm.editor.lss.panel import (
     OUT_OF_RANGE,
     distribution_panel_payload,
 )
-from superglm.editor.lss.risk import risk_payload, risk_row
+from superglm.editor.lss.risk import risk_payload
 from superglm.editor.server import create_editor_app
 from tests._lss_editor_fixtures import (
     EPS,
@@ -73,7 +74,15 @@ def _predict_link(model, session, values):
     frame = session.model.reference_row()
     for column, value in values.items():
         frame[column] = value
-    return model.predict_link(frame).to_numpy()[0]
+    none = {name: np.zeros(1) for name in model.parameter_names_}
+    return model.predict_link(frame, offsets=none).to_numpy()[0]
+
+
+def _moves(risk, which="fitted", start="reference"):
+    """Each step of the risk's walk by its label: its move of every parameter, 0 where it has none."""
+    walk = risk["walks"][start]
+    moves = [[move or 0.0 for move in part["moves"]] for part in walk[which]]
+    return dict(zip([step["label"] for step in walk["steps"]], np.transpose(moves), strict=True))
 
 
 def _tolerance(session, eta):
@@ -117,31 +126,27 @@ def test_each_feature_moved_alone_from_the_reference_risk_explains_the_risk(case
     session.shift("scale:age", 0.3)
     edited_model = lss_model_with_edits(session.model, session.terms)
     payload = _risks(session, RISKS)
-    columns = [feature["column"] for feature in payload["features"]]
-    young = payload["risks"][0]["effects"]
-    age = columns.index("age")
-    assert young["edited"][age][1] - young["fitted"][age][1] > 0.1
-    assert young["edited"][age][0] == young["fitted"][age][0]
+    young = payload["risks"][0]
+    change = _moves(young, "edited")["age"] - _moves(young)["age"]
+    assert change[1] > 0.1 and change[0] == 0.0
 
     for which, model in (("fitted", case.model), ("edited", edited_model)):
         base = _predict_link(model, session, {})
         tol = _tolerance(session, base)
-        np.testing.assert_allclose(payload["reference"][which], base, rtol=0, atol=tol)
         for risk in payload["risks"]:
-            moved = np.asarray(risk["effects"][which])
-            assert moved.shape == (len(columns), len(base))
-            for column, effect in zip(columns, moved, strict=True):
+            moves = _moves(risk, which)
+            for column, effect in moves.items():
                 alone = _predict_link(model, session, {column: risk["values"][column]})
                 np.testing.assert_allclose(effect, alone - base, rtol=0, atol=2 * tol)
             # These fixtures hold main effects only, so the moves add up to the risk's own.
             np.testing.assert_allclose(
-                base + moved.sum(axis=0), risk["eta"][which], rtol=0, atol=4 * tol
+                base + sum(moves.values()), risk["eta"][which], rtol=0, atol=4 * tol
             )
     # The first risk leaves ``power`` at the reference, and ``power`` feeds the mean only.
     first, second = payload["risks"]
-    assert first["effects"]["fitted"][columns.index("power")] == [0.0, 0.0]
-    assert second["effects"]["fitted"][columns.index("power")][1] == 0.0
-    assert second["effects"]["fitted"][columns.index("power")][0] != 0.0
+    assert set(_moves(first)) == {"age", "region"} and set(_moves(second)) == {"power"}
+    (walk,) = [second["walks"]["reference"]["fitted"]]
+    assert walk[0]["moves"][0] != 0.0 and walk[1]["moves"] == [None]
     json.dumps(payload)
 
 
@@ -219,12 +224,13 @@ def test_a_feature_names_every_fitted_term_it_moves_when_only_some_are_editable(
     assert features["age"]["terms"] == {"mean": "mean:age", "scale": "scale:age"}
 
 
-def test_a_numeric_column_read_as_levels_takes_its_declared_level_as_a_number():
+def test_a_numeric_column_read_as_levels_is_a_list_of_them_the_declared_one_included():
     model, X, session = _grade_session(False)
     feature = _risks(session, [{}])["features"][-1]
-    assert feature["kind"] == "numeric" and (feature["min"], feature["max"]) == (1.0, 2.0)
+    assert feature["kind"] == "levels" and feature["levels"] == ["1", "2", "3"]
+    assert risk_row(session, 1)["values"]["grade"] == "2"
     for risk, level in zip(
-        _risks(session, [{"grade": 3}, {"grade": 1}])["risks"], (3, 1), strict=True
+        _risks(session, [{"grade": "3"}, {"grade": "1"}])["risks"], (3, 1), strict=True
     ):
         own = model.predict_link(X.iloc[:1].assign(grade=level)).to_numpy()[0]
         np.testing.assert_allclose(risk["eta"]["fitted"], own, rtol=1e-12)
@@ -251,14 +257,14 @@ def test_a_count_family_is_read_as_counts_with_no_amount_axis():
     # Its risks are explained as any other's: the reference risk plus each feature's own move.
     moved = _risks(session, [{"age": 30.0, "region": "R3"}])
     risk = moved["risks"][0]
-    base = np.asarray(moved["reference"]["fitted"])
+    base = _predict_link(session.model.lss, session, {})
     np.testing.assert_allclose(
-        base + np.asarray(risk["effects"]["fitted"]).sum(axis=0),
+        base + sum(_moves(risk).values()),
         risk["eta"]["fitted"],
         rtol=0,
         atol=4 * _tolerance(session, base),
     )
-    assert risk["eta"]["fitted"] != moved["reference"]["fitted"]
+    assert risk["eta"]["fitted"] != payload["risks"][0]["eta"]["fitted"]
 
 
 def test_a_tweedie_risk_has_three_predictors_and_an_axis_for_its_positive_part():
@@ -273,17 +279,15 @@ def test_a_tweedie_risk_has_three_predictors_and_an_axis_for_its_positive_part()
         "power",
     ]
     assert payload["amount_axis"]["min"] < payload["amount_axis"]["max"]
-    base = np.asarray(payload["reference"]["fitted"])
+    base = _predict_link(case.model, session, {})
     for risk, asked in zip(payload["risks"], ({}, {"age": 30.0, "region": "R3"}), strict=True):
         fitted = _predict_link(case.model, session, asked)
         tol = _tolerance(session, fitted)
         np.testing.assert_allclose(risk["eta"]["fitted"], fitted, rtol=0, atol=tol)
-        moved = np.asarray(risk["effects"]["fitted"])
-        np.testing.assert_allclose(
-            base + moved.sum(axis=0), risk["eta"]["fitted"], rtol=0, atol=4 * tol
-        )
+        moved = sum(_moves(risk).values(), np.zeros(3))
+        np.testing.assert_allclose(base + moved, risk["eta"]["fitted"], rtol=0, atol=4 * tol)
         # The power is a constant: no feature moves it.
-        assert not moved[:, 2].any()
+        assert not any(risk["walks"]["reference"]["fitted"][2]["moves"])
     assert payload["risks"][1]["eta"]["fitted"][:2] != payload["risks"][0]["eta"]["fitted"][:2]
 
 
@@ -309,20 +313,18 @@ def test_refusals_say_what_to_change():
     for risks in ([], [{}] * 9):
         with pytest.raises(EditorValueError) as count:
             _risks(session, risks)
-        assert count.value.public_message == "Give between 1 and 8 risks to compare."
+        assert count.value.public_message == "Give between 1 and 8 rows to compare."
     with pytest.raises(EditorValueError, match="mapping"):
         _risks(session, [3.0])
     # A value outside the training range is extrapolated, not clamped.
     assert _risks(session, [{"age": 500.0}])["risks"][0]["values"]["age"] == 500.0
 
 
-def test_a_superglm_session_has_no_risk_view(editor_model):  # noqa: F811
+def test_a_superglm_session_has_no_distribution_to_draw(editor_model):  # noqa: F811
     session = EditorSession.from_model(editor_model)
     with pytest.raises(EditorValueError) as refusal:
         risk_payload(session, [{}], edited=session.model)
     assert refusal.value.public_message == NOT_SUPERLSS
-    with pytest.raises(EditorValueError, match="SuperLSS"):
-        risk_row(session)
 
 
 def test_the_original_after_a_refit_and_an_edit_is_the_model_the_editor_opened():
@@ -418,7 +420,6 @@ def test_a_model_that_reads_no_column_explains_its_one_risk():
     """An intercept-only fit opens in the editor; its Explain tab has risks and no features."""
     from superglm import GammaLS, SuperLSS
     from superglm.editor import edit
-    from superglm.editor.lss.risk import risk_payload, risk_row
 
     X = pd.DataFrame({"unused": np.arange(50.0)})
     y = np.random.default_rng(3).gamma(4.0, 10.0, 50)
@@ -533,9 +534,7 @@ def test_a_text_numeric_column_with_a_missing_zero_weight_row_reads_after_a_relo
 
 
 def _entries(payload):
-    """The reference risk and each risk, with their link-scale predictors by model."""
-    reference = payload["reference"]
-    yield reference, {"fitted": reference["fitted"], "edited": reference["edited"]}
+    """Each risk, with its link-scale predictors by model."""
     for risk in payload["risks"]:
         yield risk, risk["eta"]
 
