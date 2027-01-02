@@ -56,6 +56,10 @@ gives proper scores per row, the log score and the CRPS, and
 {py:meth}`~superglm.SuperLSS.compare` the paired score difference against
 another fitted candidate. The [how-to on checking a distributional
 fit](../../how-to/check-a-distributional-fit.md) reads each of these in turn.
+{py:meth}`~superglm.SuperLSS.report` checks averages, spread, surprises and
+(when common) zeros across groups — and optionally compares with another model —
+on rows the model was not fitted on, writing one HTML file; see
+[Report on a model](../../how-to/report-on-a-model.md).
 
 ```{eval-rst}
 .. autosummary::
@@ -72,6 +76,7 @@ fit](../../how-to/check-a-distributional-fit.md) reads each of these in turn.
    ~superglm.SuperLSS.calibration
    ~superglm.SuperLSS.scores
    ~superglm.SuperLSS.compare
+   ~superglm.SuperLSS.report
 ```
 
 ## Example

@@ -2350,6 +2350,13 @@ class Splice:
             "method, splice.exceedance_."
         )
 
+    def report(self, *args: Any, **kwargs: Any) -> Any:
+        """Raise ``NotImplementedError``: report on each piece instead."""
+        raise NotImplementedError(
+            "Splice has no report() because it joins two or three models. Report on each piece: "
+            "splice.body_.report(X, y), splice.tail_ or, in the split method, splice.exceedance_."
+        )
+
     def compare(self, other: Any, X: FrameLike, y: ArrayLike, **kwargs: Any) -> Any:
         """Compare this splice's predictions with another model's on the same rows, paired.
 

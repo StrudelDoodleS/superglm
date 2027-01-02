@@ -24,6 +24,7 @@ names the parent rules holding each interaction. `TermInference.points` has a
    superglm.SandwichCovariance
    superglm.RandomEffectResult
    superglm.Explanation
+   superglm.Report
    superglm.FactorSmoothResult
    superglm.SplineRedundancyReport
 ```

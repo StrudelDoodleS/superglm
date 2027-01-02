@@ -218,6 +218,13 @@ def _steps(side: Side) -> np.ndarray:
     return np.concatenate([part.start, np.sum(of_offset, axis=0), *others])
 
 
+def _reported(side: Side) -> np.ndarray:
+    """Every miss and its range, over all rows and by prediction."""
+    groups = side.model.report(side.V, side.yv, offset=side.ov, clusters=False).groups
+    own = groups[groups["kind"] != "input"]
+    return own[["found", "due", "size", "low", "high"]].to_numpy(float)
+
+
 def _wrapped_errors(estimator: Any, side: Side) -> np.ndarray:
     n = len(side.V)
     beside = side.wrapped(side.X[:n], side.o[:n])
@@ -354,6 +361,7 @@ CASES: dict[str, tuple[tuple[str, ...], Callable[[Side], Any]]] = {
         _mean_and_errors,
     ),
     "explain": (("SuperGLM.explain",), _steps),
+    "report": (("SuperGLM.report",), _reported),
     "pickle": ((), lambda s: pickle.loads(pickle.dumps(s.model)).predict(s.V, offset=s.ov)),
     "metrics": (
         ("SuperGLM.metrics",),

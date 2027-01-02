@@ -164,6 +164,10 @@ _EXEMPT_PAGES: dict[str, str] = {
         "fits real models and draws them, which the doubles do not hold; executed in "
         "test_the_explain_guide_runs_as_written"
     ),
+    "docs/how-to/report-on-a-model.md": (
+        "fits real models and reports on them, which the doubles do not hold; executed in "
+        "test_the_report_guide_runs_as_written"
+    ),
     "docs/how-to/rate-blank-values.md": (
         "fits real models on rows with blank values, which the test doubles do not hold; "
         "exercised on a synthetic book in test_the_blank_values_guide_runs_as_written"
@@ -1114,6 +1118,22 @@ def test_the_explain_guide_runs_as_written() -> None:
     assert steps.before.iloc[0] == pytest.approx(model.predict(reference)[0])
     assert steps.after.iloc[-1] == pytest.approx(model.predict(saturday)[0])
     assert f"{steps.before.iloc[0]:.0f} rides" in page.read_text(encoding="utf-8")
+
+
+def test_the_report_guide_runs_as_written() -> None:
+    """The guide's blocks run in order; both forms of the rate give the same averages."""
+    page = _ROOT / "docs/how-to/report-on-a-model.md"
+    shown: dict[str, object] = {}
+    for index, block in enumerate(_python_blocks(page), 1):
+        exec(compile(block, f"{page}#python-{index}", "exec"), shown)
+    answers = shown["report"].findings.set_index("check")["answer"]
+    assert list(answers[answers == "over your limit"].index) == ["Surprises", "Spread"]
+    counts, rates = (shown[name].findings.set_index("check") for name in ("by_count", "by_rate"))
+    ends = ["low", "high"]
+    for check in ("Averages", "By prediction"):
+        assert list(counts.loc[check, ends]) == pytest.approx(
+            list(rates.loc[check, ends]), rel=1e-5
+        )
 
 
 @pytest.mark.filterwarnings("ignore")

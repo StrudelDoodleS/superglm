@@ -20,6 +20,7 @@ specify-interactions
 constrain-a-smooth
 constrain-interactions
 compare-models-on-holdout
+report-on-a-model
 read-a-summary-and-plot-effects
 how-sure-is-a-quote
 explain-one-prediction
