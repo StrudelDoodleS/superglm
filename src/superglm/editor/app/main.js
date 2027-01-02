@@ -92,7 +92,7 @@ import { freeLevelsShown, specialActions } from "./specials.js";
 import { unsmoothedEntry, unsmoothedToggle, withUnsmoothed } from "./unsmoothed.js";
 import { CLICK_SLOP, bindInteractions } from "./interactions.js";
 import {
-  withRiskAdded, withRiskRemoved, withRiskSelected, withRiskValue, withRiskValues
+  withRiskAdded, withRiskRemoved, withRiskSelected, withRiskStart, withRiskValue, withRiskValues
 } from "./state/risk.js";
 import {
   evidenceDisplay,
@@ -229,7 +229,7 @@ if (assessWindow) {
   document.documentElement.dataset.window = "assess";
   document.title = "Assess · SuperGLM Editor";
   // Hidden, not only by style, so the tabs' arrow keys pass over it.
-  document.getElementById("editorTab").hidden = true;
+  for (const id of ["editorTab", "explainTab"]) document.getElementById(id).hidden = true;
 }
 
 const appBar = document.getElementById("appBar");
@@ -323,7 +323,6 @@ const ratingTableFrame = document.getElementById("ratingTableFrame");
 const distributionPanel = document.getElementById("distributionPanel");
 const riskView = document.getElementById("riskView");
 const riskPanel = document.getElementById("riskPanel");
-const explainTab = document.getElementById("explainTab");
 const featureListNodes = Object.freeze({
   root: document.getElementById("featureList"),
   search: document.getElementById("featureSearch"),
@@ -1958,9 +1957,8 @@ function selectDistributionRequest(state) {
   };
 }
 
-// The Explain tab, SuperLSS sessions only: the whole distribution of each risk held. The store
-// holds the risks; the controller asks for them and holds what is drawn; the tab and the
-// distribution panel read one line.
+// Explain tab: per-row steps for all classes and distributions for SuperLSS/Splice.
+// The store owns the rows, riskController fetches them, and the line is shared with the panel.
 const riskController = createRiskController({ client: editorClient, draw: scheduleRiskRender });
 let riskFrame = 0;
 let riskSize = { width: 0, height: 0 };
@@ -1968,7 +1966,7 @@ let riskSize = { width: 0, height: 0 };
 function selectRiskWant(state) {
   const snapshot = state.remote.snapshot;
   return {
-    active: isLssSession(snapshot) && state.view.activeView === "risk",
+    active: Boolean(snapshot) && state.view.activeView === "risk",
     generation: snapshot?.chart_generation ?? 0,
     revision: selectModelRevision(state),
     profiles: state.view.risks
@@ -2016,13 +2014,16 @@ const riskHandlers = {
     const next = withRiskSelected(risks, id);
     if (next !== risks) patchRisks(next);
   },
+  onStart(start) {
+    patchRisks(withRiskStart(store.getState().view.risks, start));
+  },
   onReset(id) {
     patchRisks(withRiskValues(store.getState().view.risks, id, {}));
   },
   async onBookRow(id) {
     const values = await riskController.bookRow();
     if (values) patchRisks(withRiskValues(store.getState().view.risks, id, values));
-    else actions.showNotice("A row could not be read from the book: the editor's server did not answer. Try again.");
+    else actions.showNotice("A training row could not be read: the editor's server did not answer. Try again.");
   },
   onLine: (next) => distributionController.setLine(next),
   onRetry: () => riskController.retry()
@@ -2033,7 +2034,7 @@ function renderRisk() {
   const want = selectRiskWant(store.getState());
   if (!want.active) return;
   const view = riskController.view();
-  if (view.reply && distributionController.line() === null) {
+  if (view.reply && view.reply.kind !== "mean" && distributionController.line() === null) {
     distributionController.seedLine(defaultRiskLine(view.reply));
   }
   try {
@@ -3593,14 +3594,6 @@ store.subscribe(
     scheduleRiskRender();
   },
   sameRiskWant
-);
-// The Explain tab is offered to a SuperLSS session alone; another session shown it goes back.
-store.subscribe(
-  (state) => isLssSession(state.remote.snapshot),
-  (lss) => {
-    explainTab.hidden = !lss || assessWindow;
-    if (!lss && store.getState().view.activeView === "risk") void showView("editor");
-  }
 );
 store.subscribe((state) => state.view.preview === null, endDistributionPreview);
 store.subscribe(

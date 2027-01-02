@@ -761,12 +761,13 @@ def _reference(
     reference: Any,
     offsets: Mapping[str, NDArray] | None,
     reference_offsets: Mapping[str, Any] | None,
+    templates: Sequence[Any] | None = None,
 ) -> tuple[EagerFrame, dict[str, NDArray | None]]:
     needed = prediction_design._required_columns(fitted.compiled_predictors)
     designs = designs_of(fitted.compiled_predictors)
     beside = reference_frame(reference, frame, needed, blanks_pass(designs))
     warn_blanks(frame, designs, beside)
-    templates = fitted.fit_state.predictor_templates
+    templates = templates or fitted.fit_state.predictor_templates
     return beside, offset_changes(templates, frame, offsets, beside, reference_offsets)
 
 

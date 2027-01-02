@@ -123,12 +123,6 @@ def test_the_explain_tab_is_a_page_of_its_own_and_starts_at_the_reference_risk(
         assert page.locator("#editorView").is_visible()
 
 
-def test_a_superglm_session_has_no_explain_tab(open_editor_page):
-    with open_editor_page() as (page, _session):
-        assert page.locator("#explainTab").is_hidden()
-        assert page.get_by_role("tab", name="Assess", exact=True).is_visible()
-
-
 @pytest.mark.parametrize(
     "viewport",
     [{"width": 1600, "height": 900}, {"width": 1100, "height": 720}],
@@ -227,7 +221,7 @@ def test_the_plus_button_adds_risks_that_keep_their_letters(open_lss_editor_page
             page, page.locator('#riskPanel [data-risk="h"][data-risk-action="remove"]').click
         )
         assert copies.first.is_enabled()
-        assert "copy of this risk" in copies.first.get_attribute("title")
+        assert "Copy this row" in copies.first.get_attribute("title")
 
 
 def test_the_walk_multiplies_from_the_reference_risk_or_risk_a_to_the_selected_risk(
@@ -239,14 +233,15 @@ def test_the_walk_multiplies_from_the_reference_risk_or_risk_a_to_the_selected_r
         # At the reference risk no feature moves anything: one line says so, not two equal rows.
         assert page.locator("#riskPanel .risk-drivers-table").count() == 0
         assert page.locator("#riskPanel .risk-drivers-empty").inner_text() == (
-            "Risk A is the reference risk. Change a value or add a risk to see what moves it."
+            "Row A is the reference row. Change a value or add a row to see what moves the prediction."
         )
 
         with page.expect_response(lambda r: urlsplit(r.url).path == "/risk") as answered:
             _set(page, "a", "age", "22")
         reply = answered.value.json()
-        columns = [feature["column"] for feature in reply["features"]]
-        moves = reply["risks"][0]["effects"]["edited"][columns.index("age")]
+        walk = reply["risks"][0]["walks"]["reference"]
+        assert [step["label"] for step in walk["steps"]] == ["age"]
+        moves = [part["moves"][0] for part in walk["edited"]]
         start, age, end = page.evaluate(_WALK)
         assert age["label"] == "age" and age["detail"].endswith(" → 22")
         for cell, move in zip(age["cells"], moves, strict=True):
@@ -622,5 +617,5 @@ def test_the_rows_and_risks_with_no_law_are_named_and_the_others_drawn(chromium_
         paths = page.evaluate(_PLOT_PATHS)
         assert len(paths) == 2 and all(path and "NaN" not in path for path in paths)
         hint = page.locator("#riskPanel .risk-plots-pane > .distribution-hint").first
-        assert hint.inner_text().startswith("Not drawn: risk B.")
+        assert hint.inner_text().startswith("Not drawn: row B.")
         assert errors == []

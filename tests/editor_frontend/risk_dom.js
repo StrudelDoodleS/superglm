@@ -66,6 +66,9 @@ export class FakeElement extends FakeNode {
     return (this.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
   }
 
+  get className() { return this.getAttribute("class") ?? ""; }
+  set className(value) { this.setAttribute("class", value); }
+
   setAttribute(name, value) { this.attrs.set(name, String(value)); }
   getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
   hasAttribute(name) { return this.attrs.has(name); }
@@ -100,6 +103,15 @@ export class FakeElement extends FakeNode {
 
   append(...nodes) {
     for (const node of nodes) this.appendChild(typeof node === "string" ? new FakeText(node) : node);
+  }
+
+  remove() {
+    this.parentNode?.removeChild(this);
+  }
+
+  /** Every letter is as wide as this. */
+  getComputedTextLength() {
+    return 6.6 * this.textContent.length;
   }
 
   removeChild(node) {

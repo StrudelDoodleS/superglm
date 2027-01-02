@@ -647,8 +647,8 @@
   stroke-dasharray: 5 3;
 }
 
-/* The Explain view (SuperLSS sessions): one risk's whole predicted
-   distribution, or two risks side by side, on a page of its own. */
+/* The Explain view: what moves one risk's prediction, or up to eight side
+   by side, on a page of its own. */
 .risk-view {
   min-height: 0;
   overflow: auto;
@@ -858,6 +858,59 @@
   overflow: hidden;
 }
 
+/* A SuperGLM's waterfall is as tall as its steps, and has no line or table of steps. */
+.is-steps :is(.risk-linebar, .risk-drivers, .distribution-hint) {
+  display: none;
+}
+
+.is-steps .risk-plots-host {
+  flex: none;
+  height: auto;
+}
+
+.is-steps .risk-plots {
+  cursor: default;
+}
+
+.risk-step {
+  fill: var(--text);
+  font-size: var(--font-size-md);
+}
+
+.risk-step.is-end {
+  font-weight: 600;
+}
+
+.risk-step.is-open {
+  fill: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.risk-step-bar {
+  fill: var(--map-n3);
+  stroke: var(--map-n-edge);
+}
+
+.risk-step-bar.is-rise {
+  fill: var(--map-p3);
+  stroke: var(--map-p-edge);
+}
+
+.risk-step-bar.is-open {
+  fill: none;
+  stroke: var(--muted);
+}
+
+.risk-step-stripes {
+  fill: url("#risk-stripes");
+  pointer-events: none;
+}
+
+.risk-stripe {
+  fill: var(--surface);
+  fill-opacity: 0.6;
+}
+
 .risk-side {
   flex: 1 1 0;
   min-width: 452px;
@@ -1039,6 +1092,11 @@
   color: var(--muted);
 }
 
+.risk-startbar {
+  padding: 16px 2px 0;
+  border-bottom: 0;
+}
+
 .risk-drivers {
   margin-top: 18px;
 }
@@ -1073,6 +1131,19 @@
   position: relative;
   display: block;
   height: 14px;
+}
+
+/* A step the training rows do not determine: no fill, and words for its figure. */
+.risk-bar.is-open {
+  border-color: var(--muted);
+  background: none;
+}
+
+.risk-drivers-table td.risk-open {
+  width: 90px;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  white-space: normal;
 }
 
 /* The rule every bar starts from: a multiplier of one. */

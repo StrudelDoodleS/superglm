@@ -10,6 +10,7 @@ import {
   withRiskAdded,
   withRiskRemoved,
   withRiskSelected,
+  withRiskStart,
   withRiskValue,
   withRiskValues
 } from "../../src/superglm/editor/app/state/risk.js";
@@ -29,7 +30,8 @@ import {
   riskScales,
   sampleLaw
 } from "../../src/superglm/editor/app/views/risk_panel.js";
-import { driversModel } from "../../src/superglm/editor/app/views/risk_drivers.js";
+import { driversModel, renderDrivers, shownValue } from "../../src/superglm/editor/app/views/risk_drivers.js";
+import { meanTable, shortened, waterfallModel } from "../../src/superglm/editor/app/views/risk_mean.js";
 import { countReach, nbCountLaw } from "../../src/superglm/editor/app/views/risk_counts.js";
 import { TABLE_PROBABILITY_MIN } from "../../src/superglm/editor/app/distribution/tabulated.js";
 /** @typedef {import('../../src/superglm/editor/app/api/contracts.js').RiskProfiles} RiskProfiles */
@@ -59,11 +61,48 @@ const LOG = /** @type {const} */ ({ kind: "log" });
 /** @typedef {{mean: number | "infinite" | null, spread: number | "infinite" | null}} Moments */
 
 /**
- * The reply with every risk's and the reference risk's natural parameters and moments, as the
- * server sends them, worked out here from their predictors.
+ * The walk between two risks as the server sends it, worked out here from predictors: each
+ * feature's `effects` over the start's, then what the two `joint` ones add together.
+ * @param {any} given @param {any} from @param {any} risk @param {(eta: number[]) => number[]} natural
+ */
+function walkOf(given, from, risk, natural) {
+  const moved = given.features.flatMap((/** @type {any} */ feature, /** @type {number} */ j) =>
+    (risk.values[feature.column] === (from.values?.[feature.column] ?? feature.reference) ? [] : [{ feature, j }]));
+  /** @param {"fitted" | "edited"} which */
+  const parts = (which) => {
+    /** @param {any} one @param {number} p */
+    const joint = (one, p) => one.joint?.[p] ?? 0;
+    const moves = [
+      ...moved.map((/** @type {any} */ { feature, j }) => given.parameters.map((/** @type {any} */ parameter, /** @type {number} */ p) =>
+        (parameter.name in feature.terms ? risk.effects[which][j][p] - (from.effects?.[which][j][p] ?? 0) : null))),
+      ...(risk.joint ? [given.parameters.map((/** @type {any} */ _, /** @type {number} */ p) => joint(risk, p) - joint(from, p) || null)] : []),
+    ];
+    const etas = [(from.eta ?? from)[which]];
+    for (const move of moves) etas.push(etas[etas.length - 1].map((/** @type {number} */ v, /** @type {number} */ p) => v + (move[p] ?? 0)));
+    return given.parameters.map((/** @type {any} */ { display }, /** @type {number} */ p) => {
+      const turned = display?.kind === "inverse_theta";
+      const finite = (/** @type {number} */ v) => (Number.isFinite(v) ? v : null);
+      return {
+        start: etas[0][p],
+        amounts: etas.map((eta) => finite(turned ? 1 / natural(eta)[p] : natural(eta)[p])),
+        moves: moves.map((move) => move[p]),
+        effects: moves.map(({ [p]: m }) => (m === null ? null : finite(display?.kind === "additive" ? m : Math.exp(turned ? -m : m)))),
+        settled: moves.map(() => true),
+        held: moves.map(() => ""),
+      };
+    });
+  };
+  const steps = moved.map((/** @type {any} */ { feature }) => ({ label: feature.column, column: feature.column }));
+  if (risk.joint) steps.push({ label: "age × region", column: null });
+  return { steps, fitted: parts("fitted"), edited: parts("edited") };
+}
+
+/**
+ * The reply with every risk's natural parameters, moments and walks, as the server sends them,
+ * worked out here from their predictors. It keeps the `reference` and `effects` it was made from.
  * @param {any} given a reply without them @param {(eta: number[]) => number[]} natural
  * @param {(theta: number[]) => Moments} moments
- * @returns {RiskResponse}
+ * @returns {any}
  */
 function described(given, natural, moments) {
   /** @param {{fitted: number[], edited: number[]}} eta */
@@ -73,8 +112,13 @@ function described(given, natural, moments) {
   };
   return {
     ...given,
-    reference: { fitted: given.reference.fitted, edited: given.reference.edited, ...of(given.reference) },
-    risks: given.risks.map((/** @type {any} */ risk) => ({ ...risk, ...of(risk.eta), law: risk.law ?? null })),
+    risks: given.risks.map((/** @type {any} */ risk, /** @type {number} */ i) => ({
+      ...risk, ...of(risk.eta), law: risk.law ?? null,
+      walks: {
+        reference: walkOf(given, given.reference, risk, natural),
+        first: i ? walkOf(given, given.risks[0], risk, natural) : null,
+      },
+    })),
   };
 }
 /** A gamma's natural parameters, the mean and the CV, and its moments. */
@@ -174,11 +218,11 @@ test("risks change one value at a time, and a new risk copies the selected one u
   const start = createRiskProfiles();
   const aged = withRiskValue(start, "a", "age", 30);
 
-  assert.deepEqual(aged, { risks: [{ id: "a", values: { age: 30 } }], selected: "a" });
+  assert.deepEqual(aged, { risks: [{ id: "a", values: { age: 30 } }], selected: "a", start: "first" });
   assert.strictEqual(withRiskValue(aged, "a", "age", 30), aged);
   assert.strictEqual(withRiskValue(aged, "b", "age", 50), aged, "there is no risk B to change");
   const two = withRiskAdded(aged);
-  assert.deepEqual(two, { risks: [{ id: "a", values: { age: 30 } }, { id: "b", values: { age: 30 } }], selected: "b" });
+  assert.deepEqual(two, { risks: [{ id: "a", values: { age: 30 } }, { id: "b", values: { age: 30 } }], selected: "b", start: "first" });
   assert.notStrictEqual(two.risks[1].values, two.risks[0].values);
   // Given values, the new risk takes them and not the selected risk's.
   assert.deepEqual(withRiskAdded(aged, { age: 61, region: "R4" }).risks[1], { id: "b", values: { age: 61, region: "R4" } });
@@ -379,7 +423,7 @@ test("three risks keep their letters and have no ratio, and the selection falls 
   };
   const model = riskModel(three, LINE, "d");
 
-  assert.deepEqual(model.curves.map((curve) => [curve.id, curve.name]), [["a", "Risk A"], ["d", "Risk D"], ["b", "Risk B"]]);
+  assert.deepEqual(model.curves.map((curve) => [curve.id, curve.name]), [["a", "Row A"], ["d", "Row D"], ["b", "Row B"]]);
   assert.deepEqual(model.table.rows.map((row) => row.label), ["A", "D", "B"]);
   assert.equal(model.selected, "d");
   assert.equal(riskModel(three, LINE, "c").selected, "a", "risk C is not in the reply");
@@ -723,7 +767,7 @@ test("an off-path count family draws its tabulated bars", () => {
   assert.equal(model.counts?.[0].inForce?.pmf(2), pmf[2]);
   assert.equal(model.counts?.[1].inForce, null);
   assert.equal(countReach([/** @type {NonNullable<typeof model.counts>} */ (model.counts)[0].inForce].flatMap((law) => (law ? [law] : [])), -4), 5);
-  assert.match(String(model.undrawnNote), /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
+  assert.match(String(model.undrawnNote), /^Not drawn: row B\. .* Choose values nearer the training data\.$/);
 });
 
 test("counts too high for a bar each are drawn in the server's groups, in the model's unit and no trade's words", (t) => {
@@ -735,26 +779,26 @@ test("counts too high for a bar each are drawn in the server's groups, in the mo
   const nothing = () => {};
   const handlers = {
     onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
-    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: nothing, onLine: nothing, onRetry: nothing,
   };
   /** @param {RiskResponse} reply */
   const drawn = (reply) => {
     const root = /** @type {any} */ (dom.document.createElement("div"));
     riskPanel.renderRiskPanel(root, {
       reply, loading: false, message: null, retry: false,
-      profiles: { risks: [{ id: "a", values: reply.risks[0].values }], selected: "a" }, line: { ...LINE, style: "percent" }, width: 700, height: 420,
+      profiles: { risks: [{ id: "a", values: reply.risks[0].values }], selected: "a", start: "first" }, line: { ...LINE, style: "percent" }, width: 700, height: 420,
     }, handlers);
     const svg = root.querySelector(".risk-plots");
     return { svg, texts: svg.querySelectorAll("text").map((/** @type {any} */ node) => node.textContent), hovers: svg.querySelectorAll(".risk-count-bar title").map((/** @type {any} */ node) => node.textContent) };
   };
   const { svg, texts, hovers } = drawn({ ...given, amount_unit: "rides", count_groups: groups });
-  assert.deepEqual(hovers, ["Risk A: 60.0% chance of 100 to 199 rides", "Risk A: 40.0% chance of 200 to 299 rides"]);
+  assert.deepEqual(hovers, ["Row A: 60.0% chance of 100 to 199 rides", "Row A: 40.0% chance of 200 to 299 rides"]);
   // The original's chance of each group is marked, the first too, where the edit leaves no bar.
   const marks = svg.querySelectorAll(".risk-line-original").map((/** @type {any} */ node) => Number(node.getAttribute("y1")));
   const at = (/** @type {number} */ p) => 30 + (Math.log10(p) / -4) * (420 - 44 - 30);
   assert.deepEqual(marks.map(Math.round), [0.2, 0.7, 0.1].map((p) => Math.round(at(p))));
-  assert.equal(svg.querySelector(".risk-line-original title").textContent, "Risk A, original: 20.0% chance of 0 to 99 rides");
-  assert.equal(svg.getAttribute("aria-label"), "How likely each range of counts is for Risk A, from 0 to 299: the table beside it holds the means");
+  assert.equal(svg.querySelector(".risk-line-original title").textContent, "Row A, original: 20.0% chance of 0 to 99 rides");
+  assert.equal(svg.getAttribute("aria-label"), "How likely each range of counts is for Row A, from 0 to 299: the table beside it holds the means");
 
   // An edit that leaves the risk no law still shows where the original's chances were.
   const lost = { ...countsReply(), count_groups: { ...groups, edited: [[0, 0, 0]] } };
@@ -769,7 +813,7 @@ test("counts too high for a bar each are drawn in the server's groups, in the mo
 
   // A small average keeps a bar per count, named under it.
   const few = drawn({ ...countsReply(), count_groups: null });
-  assert.equal(few.hovers[2], `Risk A: ${formatChance(nbPmf(2, Math.exp(-3), 2), "percent")} chance of 2`);
+  assert.equal(few.hovers[2], `Row A: ${formatChance(nbPmf(2, Math.exp(-3), 2), "percent")} chance of 2`);
   for (const text of ["0", "1", "2", "3", "count", "How likely each count is"]) assert.ok(few.texts.includes(text), text);
   const titles = [countsReply(), tweedieReply()].flatMap((reply) => riskModel(reply, LINE).table.columns.flatMap(({ label, title }) => [label, title]));
   assert.deepEqual(neutralCopy([...texts, ...hovers, ...few.texts, ...few.hovers, ...titles].join(" ")), []);
@@ -787,14 +831,14 @@ test("a negative binomial risk whose parameters cannot be formed is left out, an
   const nothing = () => {};
   const handlers = {
     onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
-    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: nothing, onLine: nothing, onRetry: nothing,
   };
   for (const risks of [[near, far], [far, near]]) {
     for (const selected of /** @type {const} */ (["a", "b"])) {
       const root = /** @type {any} */ (dom.document.createElement("div"));
       riskPanel.renderRiskPanel(root, {
         reply: { ...given, risks }, loading: false, message: null, retry: false,
-        profiles: { risks: risks.map(({ id, values }) => ({ id, values })), selected }, line: LINE, width: 700, height: 420,
+        profiles: { risks: risks.map(({ id, values }) => ({ id, values })), selected, start: "first" }, line: LINE, width: 700, height: 420,
       }, handlers);
       assert.equal(root.querySelector(".risk-main").hidden, false);
       const bars = root.querySelectorAll(".risk-count-bar");
@@ -804,7 +848,7 @@ test("a negative binomial risk whose parameters cannot be formed is left out, an
       assert.deepEqual(row("A"), Object.values(alone));
       assert.deepEqual(row("B"), Object.values(alone).map(() => "—"));
       const hint = root.querySelector(".risk-linebar").nextSibling;
-      assert.match(hint.textContent, /^Not drawn: risk B\. .* Choose values nearer the training data\.$/);
+      assert.match(hint.textContent, /^Not drawn: row B\. .* Choose values nearer the training data\.$/);
       // Its step of the walk, a multiplier of exp(1003), has no figure either.
       assert.ok(!shownWords(root).includes("×"), selected);
     }
@@ -853,7 +897,7 @@ test("a risk with no distribution leaves a dash in each cell and one note, and t
   const [first, second] = given.risks;
   Object.assign(first, { id: "a" });
   // The same predictors, so the walk between the two draws no bar.
-  Object.assign(second, { id: "b", eta: first.eta, effects: first.effects });
+  Object.assign(second, { id: "b", eta: first.eta, walks: { reference: first.walks.reference, first: first.walks.reference } });
   const alone = riskModel({ ...given, risks: [given.risks[0]] }, LINE);
   const model = riskModel(given, LINE, "b");
   assert.deepEqual(model.curves.map((curve) => curve.id), ["a"]);
@@ -863,7 +907,7 @@ test("a risk with no distribution leaves a dash in each cell and one note, and t
   assert.ok(Object.values(cells.B).every((cell) => cell === "—"), JSON.stringify(cells.B));
   assert.ok(Object.values(cells["B ÷ A"]).every((cell) => cell === ""));
   const why = "A distribution is left out where its amounts are too large or too small to compute, or a parameter is outside the values it can take.";
-  assert.equal(model.undrawnNote, `Not drawn: risk B. ${why} Choose values nearer the training data.`);
+  assert.equal(model.undrawnNote, `Not drawn: row B. ${why} Choose values nearer the training data.`);
   // A missing table, as for parameters that cannot be formed, is the same.
   const missing = { ...given, risks: [given.risks[0], { ...given.risks[1], law: { fitted: null, edited: null } }] };
   assert.deepEqual(tableCells(riskModel(missing, LINE)), cells);
@@ -873,7 +917,7 @@ test("a risk with no distribution leaves a dash in each cell and one note, and t
   // An edit that loses the risk is what to undo, and the original model is still read beside it.
   const edited = { ...given.risks[0], id: /** @type {const} */ ("b"), eta: { fitted: [7, -0.5], edited: [7, 3] }, law: { fitted: table, edited: EMPTY_TABLE } };
   const lost = riskModel(/** @type {RiskResponse} */ ({ ...given, risks: [given.risks[0], edited] }), LINE);
-  assert.match(String(lost.undrawnNote), /^Not drawn: risk B\. .* Undo the last edit or make it smaller\.$/);
+  assert.match(String(lost.undrawnNote), /^Not drawn: row B\. .* Undo the last edit or make it smaller\.$/);
   assert.deepEqual(guardedRiskModel(/** @type {RiskResponse} */ ({ ...given, risks: [edited] }), LINE), { ok: false, message: riskPanel.RISK_UNDRAWABLE });
 
   // Drawn with the lost risk selected: risk A's curve stands, and nothing is marked as selected.
@@ -882,13 +926,13 @@ test("a risk with no distribution leaves a dash in each cell and one note, and t
   const nothing = () => {};
   const handlers = {
     onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
-    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: nothing, onLine: nothing, onRetry: nothing,
   };
   const root = /** @type {any} */ (dom.root);
   const note = "Some readouts may be off by up to 0.03% here.";
   riskPanel.renderRiskPanel(root, {
     reply: { ...given, accuracy_note: note }, loading: false, message: null, retry: false,
-    profiles: { risks: [{ id: "a", values: {} }, { id: "b", values: {} }], selected: "b" },
+    profiles: { risks: [{ id: "a", values: {} }, { id: "b", values: {} }], selected: "b", start: "first" },
     line: LINE, width: 700, height: 420,
   }, handlers);
   assert.equal(root.querySelectorAll(".risk-plots .risk-line").length, 2);
@@ -940,7 +984,7 @@ const LN = Math.log;
  * predictors are the reference's plus each feature's own move, plus `joint` where the features
  * add more together than apart.
  * @param {Array<{values: {age: number, region: string}, fitted: number[][], edited?: number[][], joint?: number[]}>} risks
- * @returns {RiskResponse}
+ * @returns {any}
  */
 function walked(risks) {
   /** @param {number[][]} moves @param {number[]} joint */
@@ -950,6 +994,7 @@ function walked(risks) {
     reference: { fitted: BASE, edited: BASE },
     risks: risks.map(({ values, fitted, edited = fitted, joint = [0, 0] }) => ({
       values,
+      ...(joint[0] ? { joint } : {}),
       eta: { fitted: sum(fitted, joint), edited: sum(edited, joint) },
       effects: { fitted, edited }
     }))
@@ -970,10 +1015,9 @@ test("the first risk is walked from the reference risk, a feature at a time", ()
   });
   // region keeps the reference's value, so it moves nothing and has no row.
   assert.deepEqual(model.rows, [{
-    label: "age", detail: "40 → 22",
-    steps: [{ move: LN(0.8), text: "×0.800", was: null }, { move: LN(1.25), text: "×1.25", was: null }]
+    label: "age", pair: false, ends: ["40", "22"], held: "", detail: "40 → 22",
+    steps: [{ move: LN(0.8), settled: true, text: "×0.800", was: null }, { move: LN(1.25), settled: true, text: "×1.25", was: null }]
   }]);
-  assert.equal(model.together, null);
   assert.deepEqual(model.end, {
     label: "A", swatch: "a",
     values: [{ text: "€877", was: null }, { text: "0.758", was: null }]
@@ -986,24 +1030,38 @@ test("a walk where nothing differs from its start is one line, not two identical
   assert.equal(atReference.title, "Reference → A");
   assert.equal(
     atReference.empty,
-    "Risk A is the reference risk. Change a value or add a risk to see what moves it."
+    "Row A is the reference row. Change a value or add a row to see what moves the prediction."
   );
   // Two risks that agree have no steps between them either.
   const twins = walked([
     { values: { age: 30, region: "R4" }, fitted: [[LN(1.1), 0], [LN(0.5), 0]] },
     { values: { age: 30, region: "R4" }, fitted: [[LN(1.1), 0], [LN(0.5), 0]] }
   ]);
-  twins.risks.forEach((risk, i) => { risk.id = /** @type {const} */ (["a", "b"])[i]; });
+  twins.risks.forEach((/** @type {any} */ risk, /** @type {number} */ i) => { risk.id = /** @type {const} */ (["a", "b"])[i]; });
   assert.equal(
     driversModel(twins, "b").empty,
-    "Risk B has the same values as risk A. Change a value to see what moves it."
+    "Row B has the same values as row A. Change a value to see what moves the prediction."
   );
   // A walk with a step, a joint step, or an edit that moved an end keeps its table.
   const moved = driversModel(walked([{ values: { age: 22, region: "R0" }, fitted: [[LN(0.8), 0], [0, 0]] }]));
   assert.equal(moved.empty, null);
   assert.equal(driversModel(walked([{ values: REFERENCE, fitted: [[0, 0], [0, 0]], joint: [LN(1.2), 0] }])).empty, null);
-  const edited = driversModel(walked([{ values: REFERENCE, fitted: [[0, 0], [0, 0]], edited: [[0, LN(1.5)], [0, 0]] }]));
-  assert.equal(edited.empty, null);
+  const edited = walked([{ values: REFERENCE, fitted: [[0, 0], [0, 0]] }]);
+  edited.risks[0].walks.reference.edited[1].amounts = [0.9];
+  assert.equal(driversModel(edited).empty, null);
+});
+
+test("a whole number is shown in full, and two values that differ never read the same", () => {
+  assert.deepEqual([10002, -20260003, 0, 3].map((value) => shownValue(value)), ["10002", "-20260003", "0", "3"]);
+  assert.deepEqual([0.123456, 12345.6, "R4"].map((value) => shownValue(value)), ["0.1235", "12346", "R4"]);
+  const told = (/** @type {number} */ a, /** @type {number} */ b) => [shownValue(a, b), shownValue(b, a)];
+  assert.deepEqual(told(0.123456, 0.123457), ["0.123456", "0.123457"]);
+  assert.deepEqual(told(0.25, 7.123456), ["0.25", "7.123"]);
+  assert.deepEqual(told(10000, 10000.4), ["10000", "10000.4"]);
+  assert.deepEqual(told(0.1, 0.1 + 2 ** -56), ["0.1", "0.10000000000000002"]);
+  const codes = walked([{ values: { age: 10001, region: "R0" }, fitted: [[LN(0.8), 0], [0, 0]] }]);
+  codes.features[0].reference = 10002;
+  assert.equal(driversModel(codes).rows[0].detail, "10002 → 10001");
 });
 
 test("a numeric value outside the training rows' range is flagged, one inside is not", () => {
@@ -1037,7 +1095,7 @@ test("another risk is walked from risk A by what each feature puts on it over A"
     { values: { age: 22, region: "R4" }, fitted: [[LN(0.8), LN(1.25)], [LN(0.5), 0]] },
     { values: { age: 30, region: "R0" }, fitted: [[LN(1.1), 0], [0, 0]] }
   ]);
-  reply3.risks.forEach((risk, i) => { risk.id = /** @type {const} */ (["a", "d", "b"])[i]; });
+  reply3.risks.forEach((/** @type {any} */ risk, /** @type {number} */ i) => { risk.id = /** @type {const} */ (["a", "d", "b"])[i]; });
   const model = driversModel(reply3, "d");
 
   assert.equal(model.title, "A → D");
@@ -1046,7 +1104,6 @@ test("another risk is walked from risk A by what each feature puts on it over A"
   // Only age differs between A and D.
   assert.deepEqual(model.rows.map((row) => [row.label, row.detail]), [["age", "30 → 22"]]);
   assert.deepEqual(model.rows[0].steps.map((step) => step.text), [`×${(0.8 / 1.1).toFixed(3)}`, "×1.25"]);
-  assert.equal(model.together, null);
   // The start times every step is the end.
   assert.equal(model.end.values[0].text, `€${Math.round(Math.exp(BASE[0]) * 1.1 * 0.5 * (0.8 / 1.1))}`);
 
@@ -1058,16 +1115,70 @@ test("another risk is walked from risk A by what each feature puts on it over A"
   assert.equal(driversModel(reply3, "h").title, "Reference → A");
 });
 
-test("what the features add only together is a row of its own", () => {
-  const model = driversModel(walked([
+test("what a pair adds only together is a row of its own, and the steps still add up", () => {
+  const given = walked([
     { values: { age: 22, region: "R4" }, fitted: [[LN(0.8), 0], [LN(0.5), 0]], joint: [LN(1.2), 0] }
-  ]));
-
-  assert.ok(model.together);
-  assert.equal(model.together.label, "Together");
-  assert.deepEqual(model.together.steps.map((step) => step.text), ["×1.20", "×1.00"]);
-  const walkedTo = [model.rows[0], model.rows[1], model.together].reduce((sum, row) => sum + row.steps[0].move, BASE[0]);
+  ]);
+  const model = driversModel(given);
+  assert.deepEqual(model.rows.map(({ label, detail, pair }) => [label, detail, pair]), [
+    ["age", "40 → 22", false], ["region", "R0 → R4", false], ["age × region", "extra from both", true],
+  ]);
+  // The pair acts on the mean alone, so its other cell is empty.
+  assert.deepEqual(model.rows[2].steps.map((step) => step.text), ["×1.20", ""]);
+  const walkedTo = model.rows.reduce((sum, row) => sum + row.steps[0].move, BASE[0]);
   assert.ok(Math.abs(Math.exp(walkedTo) - Math.exp(BASE[0]) * 0.8 * 0.5 * 1.2) < 1e-9);
+  // The rows keep the server's order: a pair straight after the later of its two, wherever they sit.
+  const [walk] = [given.risks[0].walks.reference];
+  const turned = (/** @type {any[]} */ list) => [list[1], list[0], list[2]];
+  walk.steps = turned(walk.steps);
+  for (const part of [...walk.fitted, ...walk.edited]) for (const key of ["moves", "effects"]) part[key] = turned(part[key]);
+  assert.deepEqual(driversModel(given).rows.map((row) => row.label), ["region", "age", "age × region"]);
+});
+
+test("the walk starts where the switch says: at the first risk, or at the reference risk", () => {
+  const given = walked([
+    { values: { age: 30, region: "R4" }, fitted: [[LN(1.1), 0], [LN(0.5), 0]] },
+    { values: { age: 22, region: "R4" }, fitted: [[LN(0.8), 0], [LN(0.5), 0]] },
+  ]);
+  given.risks.forEach((/** @type {any} */ risk, /** @type {number} */ i) => { risk.id = ["a", "b"][i]; });
+  const read = (/** @type {any[]} */ ...at) => {
+    const model = driversModel(given, ...at);
+    return [model.title, model.start.swatch, ...model.rows.map((row) => row.steps[0].text)];
+  };
+  assert.deepEqual(read("b"), ["A → B", "a", "×0.727"]);
+  assert.deepEqual(read("b", "first"), read("b"));
+  assert.deepEqual(read("b", "reference"), ["Reference → B", null, "×0.800", "×0.500"]);
+  // The first risk has no other start, whatever the switch says.
+  assert.deepEqual(read("a", "first"), read("a", "reference"));
+
+  const profiles = withRiskAdded(createRiskProfiles());
+  assert.equal(profiles.start, "first");
+  const moved = withRiskStart(profiles, "reference");
+  assert.equal(moved.start, "reference");
+  assert.equal(withRiskStart(moved, "reference"), moved);
+  // Adding, selecting or removing a risk leaves the switch, and the answer already holds both starts.
+  assert.equal(withRiskRemoved(withRiskAdded(moved), "b").start, "reference");
+  assert.equal(riskRequestKey(1, 1, moved), riskRequestKey(1, 1, profiles));
+});
+
+test("a step the training rows do not settle says so, and one the user holds is marked in grey words", (t) => {
+  const given = walked([{ values: { age: 22, region: "R4" }, fitted: [[LN(0.8), LN(1.25)], [LN(0.5), 0]] }]);
+  const { fitted, edited: [mean, scale] } = given.risks[0].walks.reference;
+  mean.settled = fitted[0].settled = [true, false];
+  mean.held = ["edited by hand", ""];
+  const model = driversModel(given);
+  assert.deepEqual(model.rows.map((row) => [row.detail, row.steps[0].text]), [
+    ["40 → 22 · held in Mean: edited by hand", "×0.800"], ["R0 → R4", "not settled by the training rows"],
+  ]);
+  scale.held = ["shape rule", ""];
+  assert.equal(driversModel(given).rows[0].detail, "40 → 22 · held in Mean, CV: edited by hand and shape rule");
+
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  renderDrivers(/** @type {any} */ (dom.root), model);
+  const cells = dom.root.querySelectorAll("td.risk-open").map((/** @type {any} */ cell) => cell.textContent);
+  assert.deepEqual(cells, ["not settled by the training rows"]);
+  assert.equal(dom.root.querySelectorAll(".risk-bar.is-open").length, 1);
 });
 
 test("a step the session's edits moved says what it was under the original model", () => {
@@ -1083,7 +1194,7 @@ test("a step the session's edits moved says what it was under the original model
 });
 
 test("theta is read as the overdispersion 1/theta, and a log-normal's scale as its sigma", () => {
-  const counts = /** @type {RiskResponse} */ ({
+  const counts = described({
     ...walked([{ values: { age: 22, region: "R0" }, fitted: [[0, LN(2)], [0, 0]] }]),
     family: "negative_binomial",
     parameters: [
@@ -1091,7 +1202,7 @@ test("theta is read as the overdispersion 1/theta, and a log-normal's scale as i
       { name: "theta", label: "Overdispersion", role: "spread", link: LOG, display: { kind: "inverse_theta", link: "log" } }
     ],
     features: [{ ...reply().features[0], terms: { mean: "mean:age", theta: "theta:age" } }, reply().features[1]]
-  });
+  }, (e) => e.map(Math.exp), () => ({ mean: null, spread: null }));
   // Doubling theta halves the overdispersion.
   const step = driversModel(counts).rows[0].steps[1];
   assert.deepEqual([step.text, step.move], ["×0.500", -LN(2)]);
@@ -1119,27 +1230,18 @@ test("theta is read as the overdispersion 1/theta, and a log-normal's scale as i
   assert.deepEqual([moved.rows[0].steps[1].text, start, end], ["×2.00", "1.01", "2.01"]);
 });
 
-test("the walk reads natural values from the payload", () => {
-  // The predictors say nothing about the values shown: the server's natural parameters do.
-  const base = walked([{ values: { age: 22, region: "R0" }, fitted: [[150, 0.2], [0, 0]] }]);
-  const shown = /** @type {RiskResponse} */ ({
-    ...base,
-    family: null,
-    parameters: [
-      { name: "location", label: "Location", role: "average", link: { kind: "identity" }, display: { kind: "additive", link: "identity" } },
-      { name: "theta", label: "Overdispersion", role: "spread", link: { kind: "other" }, display: { kind: "inverse_theta", link: "log" } }
-    ],
-    features: [{ ...reply().features[0], terms: { location: "location:age", theta: "theta:age" } }, reply().features[1]],
-    amount_unit: null,
-    reference: { ...base.reference, natural: { fitted: [10, 4], edited: [10, 4] } },
-    risks: [{ ...base.risks[0], natural: { fitted: [-3, 2], edited: [-3, 2] } }],
-  });
-  const model = driversModel(shown);
+test("the walk reads its values from the payload", () => {
+  // The predictors say nothing about the values shown: the server's amounts do.
+  const shown = walked([{ values: { age: 22, region: "R0" }, fitted: [[LN(2), LN(2)], [0, 0]] }]);
+  const walk = shown.risks[0].walks.reference;
+  for (const which of ["fitted", "edited"]) {
+    walk[which][0].amounts = [10, -3];
+    walk[which][1].amounts = [0.25, null];
+  }
+  const model = driversModel({ ...shown, amount_unit: null });
   assert.deepEqual(model.start.values.map((value) => value.text), ["10", "0.250"]);
-  assert.deepEqual(model.end.values.map((value) => value.text), ["−3", "0.500"]);
-  // A model whose parameters cannot be formed for a risk leaves its figures blank.
-  const far = driversModel({ ...shown, risks: [{ ...shown.risks[0], natural: { fitted: null, edited: null } }] });
-  assert.deepEqual(far.end.values, [{ text: "—", was: null }, { text: "—", was: null }]);
+  // An amount the model does not give is blank.
+  assert.deepEqual(model.end.values, [{ text: "−3", was: null }, { text: "—", was: null }]);
 });
 
 test("an additive parameter's step reads as the amount added, its value the server's", () => {
@@ -1166,15 +1268,211 @@ test("an additive parameter's step reads as the amount added, its value the serv
   // larger: an amount added has no fixed unit, as a factor of x1.25 is.
   assert.deepEqual(model.reach, [0.25 * 1150, 0.25 * 1.2]);
   // A step of 3e-4 on an inverse link whose value is 1e-3 is most of a full bar, not none of it.
-  const tiny = driversModel({
+  const tiny = driversModel(described({
     ...gaussian,
-    reference: { ...gaussian.reference, fitted: [1000, 1e-3], edited: [1000, 1e-3] },
+    reference: { fitted: [1000, 1e-3], edited: [1000, 1e-3] },
     risks: [{ ...gaussian.risks[0], eta: { fitted: [1150, 1.3e-3], edited: [1150, 1.3e-3] },
       effects: { fitted: [[150, 3e-4], [0, 0]], edited: [[150, 3e-4], [0, 0]] } }]
-  });
+  }, (e) => [e[0], 1 / e[1]], () => ({ mean: null, spread: null })));
   assert.ok(tiny.rows[0].steps[1].move / tiny.reach[1] > 0.9, String(tiny.reach[1]));
   // An unavailable reply says why the view draws no distribution.
   assert.equal(riskModel(gaussian, { mode: "amount", value: 100, style: "percent" }).empty, "Not drawn yet.");
+});
+
+// ---------------------------------------------------------------------------------------------
+// A SuperGLM: its mean's waterfall and table
+
+/**
+ * A SuperGLM's reply for these means: each risk's walk from the reference risk, 100, is one step of
+ * age, and the walk from the first risk is a step of age, one of region and their pair.
+ * @param {number[]} means @param {{kind: "relativity" | "additive", link: string}} [display]
+ * @returns {any}
+ */
+function meanReply(means, display = { kind: "relativity", link: "log" }) {
+  const adds = display.kind === "additive";
+  const link = (/** @type {number} */ mean) => (adds ? mean : LN(mean));
+  /** @param {number[]} amounts @param {any[]} steps */
+  const walk = (amounts, steps) => {
+    const at = amounts.map(link);
+    const moves = at.slice(1).map((v, k) => v - at[k]);
+    const part = {
+      start: at[0], amounts, moves, effects: adds ? moves : moves.map(Math.exp),
+      settled: moves.map(() => true), held: moves.map(() => ""),
+    };
+    const axis = { low: Math.min(...at) - 0.1, high: Math.max(...at) + 0.1, marks: [{ at: link(100), text: "100" }] };
+    return { steps, fitted: [part], edited: [part], axis };
+  };
+  const [age, region] = ["age", "region"].map((column) => ({ label: column, column }));
+  const pair = { label: "age × region", column: null };
+  return {
+    kind: "mean", amount_unit: null, features: reply().features,
+    parameters: [{ name: "mean", label: "Mean", role: "average", display, rule: adds ? "each bar adds" : "each bar multiplies" }],
+    risks: means.map((mean, i) => ({
+      id: ["a", "b", "c"][i],
+      values: i ? { age: 22, region: "R4" } : { age: 30, region: "R0" },
+      walks: {
+        reference: walk([100, mean], [age]),
+        first: i ? walk([means[0], means[0] / 2, means[0] / 4, mean], [age, region, pair]) : null,
+      },
+      range: { fitted: [mean - 5, mean + 5], edited: [mean - 5, mean + 5] },
+    })),
+  };
+}
+
+test("a waterfall's bars run from the start to the end on the link scale, the pair after its two inputs", () => {
+  const given = meanReply([80, 120]);
+  const model = waterfallModel(given, "b");
+  assert.deepEqual([model.title, model.rule], ["A → B", "Mean: each bar multiplies"]);
+  assert.deepEqual(model.rows.map(({ label, pair, steps: [step] }) => [label, pair, step.text]), [
+    ["age", false, "×0.500"], ["region", false, "×0.500"], ["age × region", true, "×6.00"],
+  ]);
+  assert.deepEqual(model.at.map((at) => Math.round(Math.exp(at))), [80, 40, 20, 120]);
+  assert.deepEqual(model.rises, [false, false, true]);
+  assert.deepEqual([model.start.values[0].text, model.end.values[0].text], ["80", "120"]);
+  // The switch draws the other walk of the same answer.
+  const other = waterfallModel(given, "b", "reference");
+  assert.deepEqual([other.title, other.rows.length, other.start.values[0].text], ["Reference → B", 1, "100"]);
+  // A risk at the reference risk has a start and an end, and no bar.
+  const still = meanReply([100]);
+  still.risks[0].walks.reference = { ...still.risks[0].walks.reference, steps: [] };
+  for (const which of ["fitted", "edited"]) {
+    still.risks[0].walks.reference[which] = [{ start: LN(100), amounts: [100], moves: [], effects: [], settled: [], held: [] }];
+  }
+  assert.deepEqual([waterfallModel(still, "a").rows, waterfallModel(still, "a").at], [[], [LN(100)]]);
+});
+
+test("a SuperGLM's table has each mean and its range, then the ratio, or the difference where the model adds", () => {
+  const rows = (/** @type {any} */ given) => meanTable(given).rows.map(({ label, cells }) => [label, ...cells]);
+  assert.deepEqual(rows(meanReply([80, 120])), [["A", "80", "75 to 85"], ["B", "120", "115 to 125"], ["B ÷ A", "×1.50", ""]]);
+  assert.deepEqual(rows(meanReply([80, 120], { kind: "additive", link: "identity" }))[2], ["B − A", "+40.0", ""]);
+  assert.equal(rows(meanReply([80, 120, 90])).length, 3);
+  // An edit or refit that moves the range alone is read beside the original too.
+  const ranged = meanReply([80]);
+  assert.deepEqual(rows(ranged), [["A", "80", "75 to 85"]]);
+  ranged.risks[0].range.edited = [70, 90];
+  assert.deepEqual(rows(ranged).slice(0, 2), [["A, original", "80", "75 to 85"], ["A", "80", "70 to 90"]]);
+  // A range the training rows leave open is a dash, and an edited risk is read beside the original.
+  const edited = meanReply([80]);
+  const [risk] = edited.risks;
+  risk.walks.reference.fitted = [{ ...risk.walks.reference.fitted[0], amounts: [100, 160] }];
+  risk.range.edited = null;
+  assert.deepEqual(rows(edited), [["A, original", "160", "75 to 85"], ["A", "80", "—"], ["Current ÷ original", "×0.500", ""]]);
+});
+
+test("a SuperGLM draws its waterfall and its switch, and no line or table of steps", (t) => {
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const nothing = () => {};
+  /** @type {string[]} */
+  const starts = [];
+  const handlers = {
+    onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: (/** @type {string} */ start) => starts.push(start), onLine: nothing, onRetry: nothing,
+  };
+  const given = meanReply([80, 120]);
+  const root = /** @type {any} */ (dom.root);
+  /** @param {any} reply @param {"a" | "b"} selected @param {"reference" | "first"} [start] */
+  const draw = (reply, selected, start = "first") => riskPanel.renderRiskPanel(root, {
+    reply, loading: false, message: null, retry: false,
+    profiles: { risks: reply.risks.map((/** @type {any} */ { id, values }) => ({ id, values })), selected, start }, line: LINE, width: 800, height: 420,
+  }, handlers);
+  draw(given, "b");
+  assert.ok(root.querySelector(".risk-main").classList.contains("is-steps"));
+  const bars = () => root.querySelectorAll(".risk-step-bar").map((/** @type {any} */ bar) => bar.getAttribute("class").split(" ")[1]);
+  assert.deepEqual(bars(), ["is-fall", "is-fall", "is-rise"]);
+  assert.equal(root.querySelectorAll(".risk-step-stripes").length, 1);
+  assert.equal(root.querySelector(".risk-plots").getAttribute("aria-label"), "A 80; age ×0.500; region ×0.500; age × region ×6.00; B 120");
+  const [reference, first] = root.querySelectorAll("button[data-start]");
+  const pressed = () => [reference, first].map((button) => button.getAttribute("aria-pressed"));
+  assert.deepEqual([first.textContent, first.disabled, pressed()], ["A", false, ["false", "true"]]);
+  reference.dispatch("click");
+  assert.deepEqual(starts, ["reference"]);
+  draw(given, "b", "reference");
+  assert.deepEqual([bars().length, pressed()], [1, ["true", "false"]]);
+  // The first risk starts from the reference risk alone, and one risk has no choice to make.
+  draw(given, "a");
+  assert.deepEqual([first.disabled, pressed()], [true, ["true", "false"]]);
+  draw(meanReply([80]), "a");
+  assert.equal(root.querySelector(".risk-startbar").hidden, true);
+
+  // A step the rows do not settle has an open bar, and its words in place of its figure.
+  given.risks[1].walks.first.edited = [{ ...given.risks[1].walks.first.edited[0], settled: [true, true, false] }];
+  draw(given, "b");
+  assert.deepEqual([bars()[2], root.querySelectorAll(".risk-step-stripes").length], ["is-open", 0]);
+  const words = root.querySelectorAll(".risk-plots text").map((/** @type {any} */ node) => node.textContent);
+  assert.ok(words.includes("not settled by") && words.includes("the training rows"));
+  // One the edit unsettled says what it was, and one the edit settled says it was not.
+  const [now, was] = [given.risks[1].walks.first.edited[0], given.risks[1].walks.first.fitted[0]];
+  was.settled = [true, false, true];
+  now.held = ["edited by hand", "", ""];
+  draw(given, "b");
+  const lines = root.querySelectorAll(".risk-plots text").map((/** @type {any} */ node) => node.textContent);
+  const after = (/** @type {string} */ text, /** @type {number} */ n) => lines.slice(lines.indexOf(text) + 1).slice(0, n);
+  assert.deepEqual(after("not settled by", 2), ["the training rows", "was ×6.00"]);
+  assert.deepEqual(after("×0.500", 99).filter((/** @type {string} */ text) => /^was|rows$/.test(text)).slice(0, 2),
+    ["was not settled by", "the training rows"]);
+  assert.ok(root.querySelector(".risk-plots").getAttribute("aria-label").includes("age ×0.500 · held;"));
+  assert.deepEqual(neutralCopy(shownWords(root).join(" ")), []);
+});
+
+test("a waterfall with nothing to move says so, and a model with no inputs has its two equal ends", (t) => {
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const root = /** @type {any} */ (dom.root);
+  const still = meanReply([100]);
+  const [risk] = still.risks;
+  const part = { start: LN(100), amounts: [100], moves: [], effects: [], settled: [], held: [] };
+  risk.walks.reference = { ...risk.walks.reference, steps: [], fitted: [part], edited: [{ ...part }] };
+  const words = (/** @type {any} */ reply) => {
+    riskPanel.renderRiskPanel(root, {
+      reply, loading: false, message: null, retry: false,
+      profiles: { risks: [{ id: "a", values: {} }], selected: "a", start: "first" }, line: LINE, width: 800, height: 420,
+    }, /** @type {any} */ ({}));
+    return root.querySelectorAll(".risk-plots text").map((/** @type {any} */ node) => node.textContent);
+  };
+  assert.deepEqual(words(still), [
+    "Steps, Reference → A", "Row A is the reference row.", "Change a value or add a row to see what moves the prediction.",
+  ]);
+  assert.equal(root.querySelectorAll(".risk-point").length, 0);
+  // An edit that moved both ends alike has something to show.
+  const edited = structuredClone(still);
+  edited.risks[0].walks.reference.edited[0].amounts = [110];
+  assert.ok(words(edited).includes("was 100"));
+  const bare = words({ ...still, features: [] });
+  assert.deepEqual(bare.filter((/** @type {string} */ text) => ["Reference", "A"].includes(text)), ["Reference", "A"]);
+  assert.equal(bare.filter((/** @type {string} */ text) => text === "100").length, 3); // Both ends and the axis mark.
+  assert.deepEqual([root.querySelectorAll(".risk-point").length, root.querySelectorAll(".risk-step-bar").length], [2, 0]);
+});
+
+test("a label too long for its room keeps the arrow, both levels told apart, and held", () => {
+  /** @param {string[]} parts @param {number} room @param {string} [tail] */
+  const cut = (parts, room, tail = "") => shortened(parts, " → ", tail, (text) => text.length <= room);
+  assert.equal(cut(["40", "22"], 30, " · held"), "40 → 22 · held");
+  assert.equal(cut(["3", "a very long level"], 20, " · held"), "3 → a very l… · held");
+  // Levels that start alike are cut before what tells them apart, wherever that is.
+  const area = "Municipal division of the greater urban area ";
+  for (const [a, b] of [[`${area}1`, `${area}27`], [`${area}100`, `${area}1000`], [`North ${area}`, `South ${area}`], [`${area}x ${area}`, `${area}y ${area}`]]) {
+    for (let room = 20; room < 2 * area.length; room += 1) {
+      const text = cut([a, b], room, " · held");
+      const [from, to] = text.replace(" · held", "").split(" → ");
+      assert.ok(text.length <= room && text.endsWith(" · held") && from !== to, text);
+    }
+  }
+  assert.equal(cut([`${area}1`, `${area}27`], 24, " · held"), "…rea 1 → …rea 27 · held");
+  assert.equal(shortened(["MEASUREMENTS", "day"], " × ", "", (text) => text.length <= 12), "MEASU… × day");
+  // With no room at all the shortest form stands.
+  assert.equal(cut(["abcdef", "abcxyz"], 1), "…d… → …x…");
+});
+
+test("a row of a family with no distribution does not offer the steps it does not show", (t) => {
+  const dom = installRiskDom();
+  t.after(dom.restore);
+  const given = { ...walked([{ values: { age: 22, region: "R0" }, fitted: [[LN(0.8), 0], [0, 0]] }]), kind: "unavailable", reason: "Not drawn." };
+  riskPanel.renderRiskPanel(/** @type {any} */ (dom.root), {
+    reply: given, loading: false, message: null, retry: false,
+    profiles: { risks: [{ id: "a", values: {} }], selected: "a", start: "first" }, line: LINE, width: 800, height: 420,
+  }, /** @type {any} */ ({}));
+  assert.equal(/** @type {any} */ (dom.root).querySelector(".risk-pick").title, "Row A: select it; this model's distributions and steps are not drawn");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1204,10 +1502,10 @@ function tweedieReply(second) {
       { ...base.features[0], terms: { mean: "mean:age", dispersion: "dispersion:age" } },
       base.features[1]
     ],
-    risks: base.risks.map((risk, i) => ({
+    risks: /** @type {any} */ (base).risks.map((/** @type {any} */ risk, /** @type {number} */ i) => ({
       ...risk,
-      id: /** @type {const} */ (["a", "b"])[i],
-      effects: { fitted: risk.effects.fitted.map((row) => [...row, 0].slice(0, 3)), edited: risk.effects.edited.map((row) => [...row, 0].slice(0, 3)) }
+      id: ["a", "b"][i],
+      effects: { fitted: risk.effects.fitted.map((/** @type {number[]} */ row) => [...row, 0].slice(0, 3)), edited: risk.effects.edited.map((/** @type {number[]} */ row) => [...row, 0].slice(0, 3)) }
     })),
     amount_axis: { scale: "log10", min: 0, max: 4, clipped_below: false }
   }, (e) => [Math.exp(e[0]), Math.exp(e[1]), 1.05 + 0.9 / (1 + Math.exp(-e[2]))],
@@ -1509,12 +1807,12 @@ function drawSplice(t, reply, { layer = null } = {}) {
   const nothing = () => {};
   const handlers = {
     onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
-    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: nothing, onLine: nothing, onRetry: nothing,
   };
   /** @param {{attachment: number, end: number} | null} held */
   const draw = (held) => renderRiskPanel(/** @type {any} */ (dom.root), {
     reply, loading: false, message: null, retry: false,
-    profiles: { risks: reply.risks.map((risk, i) => ({ id: risk.id ?? (i ? "b" : "a"), values: {} })), selected: "a" },
+    profiles: { risks: reply.risks.map((risk, i) => ({ id: risk.id ?? (i ? "b" : "a"), values: {} })), selected: "a", start: "first" },
     line: LINE, width: WIDTH, height: HEIGHT, layer: held, onLayer: (next) => asked.push(next),
   }, handlers);
   draw(layer);
@@ -1671,7 +1969,7 @@ test("every word a splice's Explain draws is neutral, the layer boxes, the sourc
     for (const word of words) assert.deepEqual(spliceBannedWords(word), [], `${splice.method}: ${word}`);
     // A splice has no walk: selecting a risk fills its curve and marks it, and its tooltip says so.
     for (const pick of root.querySelectorAll(".risk-pick")) {
-      assert.match(pick.title, /^Risk [AB]: select it, to fill its curve and mark its median and mean$/);
+      assert.match(pick.title, /^Row [AB]: select it, to fill its curve and mark its median and mean$/);
     }
     assert.equal(root.querySelector(".risk-drivers").hidden, true);
   }
@@ -1685,7 +1983,7 @@ test("an unavailable splice answer may name no body family, as the server sends 
   assert.equal(root.querySelector(".risk-note p").textContent, reply.reason);
   // Its risks have no curve to fill, and their buttons promise none.
   assert.equal(root.querySelector('button.risk-pick[data-risk="a"]').getAttribute("title"),
-    "Risk A: select it; this splice's curves are not drawn");
+    "Row A: select it; this splice's curves are not drawn");
 });
 
 test("a share with one mass has no word for the other, and an axis over its inside", () => {
@@ -1731,10 +2029,10 @@ test("a share is drawn on 0 to 1 with a bar at each end and its chances in the t
   const nothing = () => {};
   riskPanel.renderRiskPanel(root, {
     reply: given, loading: false, message: null, retry: false,
-    profiles: { risks: [{ id: "a", values: base.risks[0].values }], selected: "a" }, line, width: 700, height: 420,
+    profiles: { risks: [{ id: "a", values: base.risks[0].values }], selected: "a", start: "first" }, line, width: 700, height: 420,
   }, {
     onValue: nothing, onAdd: nothing, onCopy: nothing, onRemove: nothing, onSelect: nothing,
-    onReset: nothing, onBookRow: nothing, onLine: nothing, onRetry: nothing,
+    onReset: nothing, onBookRow: nothing, onStart: nothing, onLine: nothing, onRetry: nothing,
   });
   const heights = root.querySelectorAll(".risk-mass").map((/** @type {any} */ bar) => Number(bar.getAttribute("height")));
   const words = shownWords(root).join(" ");

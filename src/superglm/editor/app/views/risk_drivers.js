@@ -1,16 +1,10 @@
 // @ts-check
 /**
- * What explains a risk on the Explain tab: a walk to the selected risk, one feature at a time. It
- * starts at risk A, the first risk held, or at the reference risk when risk A is the one selected.
- * A step is how far its feature alone moves a parameter's link predictor, read as the parameter's
- * terms are shown. A relativity is a multiplier ("×"): of the parameter on a log link, of its part
- * above the floor on a log link with one, of the odds on a logit, and of 1/theta where the
- * overdispersion is shown. On any other link, a bounded one included, it is the amount added on
- * the link scale ("+"), and no multiplier of the parameter. What the features add only together,
- * through the model's interactions, is a step of its own. The values at the start and the end are
- * the server's natural parameters (`natural`), never a link inverted here.
- *
- * `driversModel` is pure and holds every number the walk shows; `renderDrivers` draws it.
+ * Explain-tab step table for a SuperLSS row, read from the server's `walks` (`model.explain()`).
+ * Steps display as multipliers (`×`) on log, floored-log, logit and inverse-theta links, or added
+ * link-scale amounts (`+`/`−`) otherwise; each interaction pair gets its own step after the later
+ * of its two inputs. `driversModel` is pure, `renderDrivers` draws the table, and `risk_mean.js`
+ * reuses `driversModel` for a SuperGLM waterfall.
  */
 
 import { axisResolution } from "../chart/amount_axis.js";
@@ -18,37 +12,26 @@ import { formatAmount } from "../distribution/line.js";
 import { fmtSignificant } from "../format.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
+/** @typedef {import('../api/contracts.js').MeanRiskResponse} MeanRiskResponse */
 /** @typedef {import('../api/contracts.js').RiskId} RiskId */
+/** @typedef {import('../api/contracts.js').RiskProfiles} RiskProfiles */
+/** @typedef {{text: string, was: string | null}} DriverValue */
 /**
- * A figure in force and, where the session's edits moved it, the original model's.
- * @typedef {{text: string, was: string | null}} DriverValue
+ * One step's link-scale `move`, formatted `text` (empty if unused) and `settled` flag.
+ * @typedef {DriverValue & {move: number, settled: boolean}} DriverStep
  */
-/**
- * A step's multiplier, or its added amount. `move` is the step on the parameter's link scale (the
- * log of the quantity shown, for a multiplier), which a bar draws; `text` is empty where the
- * feature does not act on the parameter.
- * @typedef {DriverValue & {move: number}} DriverStep
- */
-/**
- * @typedef {object} DriverRow
- * @property {string} label  the feature, or what the features add together
- * @property {string} detail  its value at the start and at the end
- * @property {DriverStep[]} steps  one per parameter
- */
+/** @typedef {{label: string, pair: boolean, ends: string[], held: string, detail: string, steps: DriverStep[]}} DriverRow */
 /** @typedef {{label: string, swatch: RiskId | null, values: DriverValue[]}} DriverEnd */
 /**
  * @typedef {object} DriversModel
- * @property {string} title  where the walk starts and ends
- * @property {RiskId} id  the risk the walk ends at, whose colour the bars take
- * @property {string[]} columns  the labels of the parameters some feature acts on; a parameter
- *   that is one constant, such as a Tweedie's power, has no column
+ * @property {string} title
+ * @property {RiskId} id
+ * @property {string[]} columns  parameters moved by at least one feature
  * @property {DriverEnd} start
- * @property {DriverRow[]} rows  one per feature that leaves the start's value, in the features' order
- * @property {DriverRow | null} together  what the interactions add, where it shows
+ * @property {DriverRow[]} rows
  * @property {DriverEnd} end
- * @property {string | null} empty  the one line that stands for the walk where nothing differs
- *   from its start
- * @property {number[]} reach  per parameter, the step a full bar stands for
+ * @property {string | null} empty  note shown when nothing differs from start
+ * @property {number[]} reach  step magnitude corresponding to a full bar per parameter
  */
 
 // A bar is full at a quarter up or down, or at the largest step drawn where that is larger:
@@ -56,137 +39,135 @@ import { fmtSignificant } from "../format.js";
 const MIN_REACH = Math.log(1.25);
 const MIN_SHARE = 0.25;
 
-/** @param {number | string} value a feature's value as the view writes it */
-export const shownValue = (value) =>
-  typeof value === "number" ? String(Number(value.toPrecision(4))) : value;
+/**
+ * A feature's value as the view writes it: a whole number in full, any other in four figures, or
+ * as many more as keep its whole part and tell it from `other`.
+ * @param {number | string} value @param {number | string} [other]
+ */
+export function shownValue(value, other = value) {
+  if (typeof value !== "number" || typeof other !== "number" || Number.isInteger(value)) return String(value);
+  /** @param {number} v */
+  const text = (v) => String(Number(v.toPrecision(figures)));
+  let figures = Math.max(4, Math.floor(Math.log10(Math.abs(value))) + 1);
+  while (value !== other && text(value) === text(other)) figures += 1;
+  return text(value);
+}
 
-/** A multiplier past float64 has no figure. @param {number} move */
-const times = (move) => (Math.exp(move) < Infinity ? `×${fmtSignificant(Math.exp(move), 3)}` : BLANK);
-/** @param {number} move */
-const plus = (move) => `${move < 0 ? "−" : "+"}${fmtSignificant(Math.abs(move), 3)}`;
+const UNSETTLED = "not settled by the training rows";
 
-// A figure the payload has no value for.
+/** Format a signed additive step. @param {number} move */
+export const plus = (move) => `${move < 0 ? "−" : "+"}${fmtSignificant(Math.abs(move), 3)}`;
+
 const BLANK = "—";
 
-/** @param {RiskResponse["parameters"][number]} parameter */
+/** @typedef {(RiskResponse | MeanRiskResponse)["parameters"][number]} Parameter */
+/** @param {Parameter} parameter */
 const isAdditive = (parameter) => parameter.display?.kind === "additive";
 
 /**
  * A walk column's heading: what its figures are the value of, which for a log-normal's CV is
  * sigma, the standard deviation of the log amount its steps multiply.
- * @param {RiskResponse["parameters"][number]} parameter
+ * @param {Parameter} parameter
  */
-const columnLabel = (parameter) => parameter.value_label ?? parameter.label;
+const columnLabel = (parameter) => ("value_label" in parameter ? parameter.value_label : null) ?? parameter.label;
 
 /**
- * What the walk says where no feature differs from its start.
- * @param {string | null} from the first risk's letter, or null where the walk starts at the reference risk
- * @param {string} to
+ * Select the walk to `selected` from `start` (the first row always walks from Reference).
+ * @template {RiskResponse | MeanRiskResponse} R
+ * @param {R} reply @param {RiskId} [selected] @param {RiskProfiles["start"]} [start]
  */
-function nothingMoves(from, to) {
-  return from === null
-    ? `Risk ${to} is the reference risk. Change a value or add a risk to see what moves it.`
-    : `Risk ${to} has the same values as risk ${from}. Change a value to see what moves it.`;
+export function chosenWalk(reply, selected, start = "first") {
+  /** @type {R["risks"][number][]} */
+  const risks = reply.risks;
+  const last = risks.find((risk) => risk.id === selected) ?? risks[0];
+  const first = start === "first" ? last.walks.first : null;
+  const walk = /** @type {NonNullable<R["risks"][number]["walks"]["first"]>} */ (first ?? last.walks.reference);
+  return { last, base: first ? risks[0] : null, walk };
 }
 
 /**
- * The walk to the selected risk: from risk A, or from the reference risk when risk A, the first
- * held, is the one selected.
- * @param {RiskResponse} reply @param {RiskId} [selected] the first risk where the reply lacks it
+ * Build the view model for the selected row's walk.
+ * @param {RiskResponse | MeanRiskResponse} reply @param {RiskId} [selected]
+ * @param {RiskProfiles["start"]} [start]
  * @returns {DriversModel}
  */
-export function driversModel(reply, selected) {
-  const first = reply.risks[0];
-  const last = reply.risks.find((risk) => risk.id === selected) ?? first;
-  const base = last === first ? null : first;
-  // Each parameter keeps its place in the predictors; `at` is where the walk's columns read.
+export function driversModel(reply, selected, start) {
+  const { last, base, walk } = chosenWalk(reply, selected, start);
+  // Each parameter keeps its place in the walk's parts; `at` is where the columns read. A
+  // SuperGLM's mean has its ends even where the model has no inputs.
   const at = reply.parameters.flatMap((parameter, p) =>
-    reply.features.some((feature) => parameter.name in feature.terms) ? [p] : []
+    reply.kind === "mean" || reply.features.some((feature) => parameter.name in feature.terms) ? [p] : []
   );
   const parameters = at.map((p) => reply.parameters[p]);
-  /** @param {RiskResponse["risks"][number]} risk */
+  const inForce = at.map((p) => walk.edited[p]);
+  const original = at.map((p) => walk.fitted[p]);
+  /** @param {{id?: RiskId}} risk */
   const letter = (risk) => (risk.id ?? "a").toUpperCase();
   // A higher theta is less overdispersion, so its steps turn over with the 1/theta shown.
   const signs = parameters.map((parameter) => (parameter.display?.kind === "inverse_theta" ? -1 : 1));
-  /** @param {number} p @param {number} move */
-  const stepText = (p, move) => (isAdditive(parameters[p]) ? plus(move) : times(move));
-  /** @param {'fitted' | 'edited'} which the model the walk is read under */
-  const walk = (which) => {
-    const from = at.map((p) => (base ? base.eta[which] : reply.reference[which])[p]);
-    const to = at.map((p) => last.eta[which][p]);
-    // What the walk shows at each end: the natural parameter, or for an overdispersion 1/theta.
-    /** @param {number[] | null} natural */
-    const shown = (natural) => at.map((p, i) => {
-      const value = natural ? natural[p] : Number.NaN;
-      return parameters[i].display?.kind === "inverse_theta" ? 1 / value : value;
-    });
-    const ends = { from: shown((base ?? reply.reference).natural[which]), to: shown(last.natural[which]) };
-    const steps = reply.features.map((_, j) =>
-      at.map((p) => last.effects[which][j][p] - (base ? base.effects[which][j][p] : 0))
-    );
-    const together = parameters.map(
-      (_p, p) => to[p] - from[p] - steps.reduce((sum, step) => sum + step[p], 0)
-    );
-    return { from, to, steps, together, ends };
-  };
-  const inForce = walk("edited");
-  const original = walk("fitted");
-
-  const resolution = axisResolution(reply.amount_axis);
-  /** @param {number} p @param {number} value the natural value shown */
+  const resolution = "amount_axis" in reply ? axisResolution(reply.amount_axis) : 0;
+  /** @param {number} p @param {number | null} value the value shown */
   const figure = (p, value) => {
-    if (!Number.isFinite(value)) return BLANK;
+    if (value === null) return BLANK;
     return parameters[p].role === "average" ? formatAmount(value, reply.amount_unit, resolution) : fmtSignificant(value, 3);
+  };
+  /** @param {number} p @param {typeof inForce[number]} part @param {number} k */
+  const stepText = (p, part, k) => {
+    const effect = part.effects[k];
+    if (part.moves[k] === null) return "";
+    if (!part.settled[k]) return UNSETTLED;
+    if (effect === null) return BLANK;
+    return isAdditive(parameters[p]) ? plus(effect) : `×${fmtSignificant(effect, 3)}`;
   };
   /** @param {string} text @param {string} was @returns {DriverValue} */
   const moved = (text, was) => ({ text, was: was === text || was === "" || was === BLANK ? null : was });
-  /** @param {number[]} now @param {number[]} before */
-  const values = (now, before) => parameters.map((_p, p) => moved(figure(p, now[p]), figure(p, before[p])));
-  /** @param {number[]} now @param {number[]} before @param {(p: number) => boolean} acts */
-  const steps = (now, before, acts) =>
-    parameters.map((_p, p) => ({
-      move: signs[p] * now[p],
-      ...moved(
-        acts(p) || now[p] !== 0 ? stepText(p, signs[p] * now[p]) : "",
-        acts(p) || before[p] !== 0 ? stepText(p, signs[p] * before[p]) : ""
-      ),
-    }));
+  /** @param {number} end 0 for the start, -1 for the end */
+  const values = (end) => parameters.map((_p, p) =>
+    moved(figure(p, inForce[p].amounts.at(end) ?? null), figure(p, original[p].amounts.at(end) ?? null)));
 
-  const rows = reply.features.flatMap((feature, j) => {
-    const from = base ? base.values[feature.column] : feature.reference;
-    const to = last.values[feature.column];
-    if (to === from) return [];
-    return [{
-      label: feature.column,
-      detail: `${shownValue(from)} → ${shownValue(to)}`,
-      steps: steps(inForce.steps[j], original.steps[j], (p) => parameters[p].name in feature.terms),
-    }];
+  const rows = walk.steps.map(({ label, column }, k) => {
+    const from = (base ? base.values[column ?? ""] : reply.features.find((f) => f.column === column)?.reference) ?? BLANK;
+    const to = last.values[column ?? ""];
+    const ends = column === null ? ["extra from both"] : [shownValue(from, to), shownValue(to, from)];
+    const holding = parameters.filter((_p, p) => inForce[p].held[k] !== "").map(columnLabel);
+    const why = [...new Set(inForce.map((part) => part.held[k]).filter(Boolean))].join(" and ");
+    const held = holding.length ? ` · held${parameters.length > 1 ? ` in ${holding.join(", ")}` : ""}` : "";
+    return {
+      label,
+      pair: column === null,
+      ends,
+      held,
+      detail: ends.join(" → ") + held + (why && `: ${why}`),
+      steps: parameters.map((_p, p) => ({
+        move: signs[p] * (inForce[p].moves[k] ?? 0),
+        settled: inForce[p].settled[k],
+        ...moved(stepText(p, inForce[p], k), stepText(p, original[p], k)),
+      })),
+    };
   });
-  const jointly = steps(inForce.together, original.together, () => true);
-  const together = jointly.some((step, p) => step.text !== stepText(p, 0) || step.was !== null)
-    ? { label: "Together", detail: "interactions", steps: jointly }
-    : null;
-  const drawn = [...rows, ...(together ? [together] : [])];
   const id = last.id ?? "a";
-  const end = { label: letter(last), swatch: id, values: values(inForce.ends.to, original.ends.to) };
-  const startValues = values(inForce.ends.from, original.ends.from);
-  const start = base
-    ? { label: letter(base), swatch: base.id ?? "a", values: startValues }
-    : { label: "Reference", swatch: null, values: startValues };
-  const edited = [...start.values, ...end.values].some((value) => value.was !== null);
+  const end = { label: letter(last), swatch: id, values: values(-1) };
+  const from = base
+    ? { label: letter(base), swatch: base.id ?? "a", values: values(0) }
+    : { label: "Reference", swatch: null, values: values(0) };
+  const edited = [...from.values, ...end.values].some((value) => value.was !== null);
+  // A model with no inputs has no value to change, so its two equal ends are drawn.
+  const still = !rows.length && !edited && (reply.kind !== "mean" || reply.features.length > 0);
   return {
-    title: `${base ? letter(base) : "Reference"} → ${letter(last)}`,
+    title: `${from.label} → ${end.label}`,
     id,
     columns: parameters.map(columnLabel),
-    start,
+    start: from,
     rows,
-    together,
     end,
-    empty: drawn.length || edited ? null : nothingMoves(base ? letter(base) : null, letter(last)),
-    reach: parameters.map((_p, p) => {
-      const largest = Math.max(0, ...drawn.map((row) => Math.abs(row.steps[p].move)));
-      if (!isAdditive(parameters[p])) return Math.max(MIN_REACH, largest);
-      const ends = [inForce.from[p], inForce.to[p], original.from[p], original.to[p]];
+    empty: !still ? null : base
+      ? `Row ${end.label} has the same values as row ${from.label}. Change a value to see what moves the prediction.`
+      : `Row ${end.label} is the reference row. Change a value or add a row to see what moves the prediction.`,
+    reach: parameters.map((parameter, p) => {
+      const largest = Math.max(0, ...rows.map((row) => Math.abs(row.steps[p].move)));
+      if (!isAdditive(parameter)) return Math.max(MIN_REACH, largest);
+      const ends = [inForce[p], original[p]].flatMap(({ start: first, moves }) =>
+        [first, moves.reduce((/** @type {number} */ sum, move) => sum + (move ?? 0), first)]);
       // A parameter at zero that nothing moves draws no bar; any reach will do.
       return Math.max(MIN_SHARE * Math.max(...ends.map(Math.abs)), largest) || 1;
     }),
@@ -194,7 +175,7 @@ export function driversModel(reply, selected) {
 }
 
 /**
- * Draws the walk as a table: the start, a row and a bar per feature, and the end.
+ * Render `model` as a step table (or empty note) inside `host`.
  * @param {HTMLElement} host @param {DriversModel} model
  */
 export function renderDrivers(host, model) {
@@ -244,7 +225,7 @@ export function renderDrivers(host, model) {
         const track = node("span", "risk-bar-track");
         if (cell.move !== 0) {
           const share = Math.min(1, Math.abs(cell.move) / model.reach[p]) * 50;
-          const bar = node("i", `risk-bar ${cell.move < 0 ? "is-down" : "is-up"}`);
+          const bar = node("i", `risk-bar ${cell.move < 0 ? "is-down" : "is-up"}${cell.settled ? "" : " is-open"}`);
           bar.dataset.risk = model.id;
           bar.style.left = `${cell.move < 0 ? 50 - share : 50}%`;
           bar.style.width = `${share}%`;
@@ -253,7 +234,9 @@ export function renderDrivers(host, model) {
         bars.append(track);
         row.title = `${row.title ? `${row.title}; ` : `${step.label} ${step.detail}: `}${model.columns[p]} ${cell.text}`;
       }
-      row.append(bars, figureCell(cell));
+      const figure = figureCell(cell);
+      if (!cell.settled) figure.className = "risk-open";
+      row.append(bars, figure);
     });
     return row;
   };
@@ -278,7 +261,6 @@ export function renderDrivers(host, model) {
   tbody.append(
     endRow(model.start),
     ...model.rows.map(stepRow),
-    ...(model.together ? [stepRow(model.together)] : []),
     endRow(model.end)
   );
   table.append(thead, tbody);

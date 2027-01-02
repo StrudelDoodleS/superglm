@@ -1536,7 +1536,7 @@ def test_text_selection_is_scoped_and_reduced_motion_stops_spinner(open_editor_p
 def test_application_bar_exposes_views_undo_redo_and_export(open_editor_page):
     with open_editor_page() as (page, _session):
         tabs = page.get_by_role("tablist", name="Editor views")
-        assert tabs.get_by_role("tab").all_inner_texts() == ["Editor", "Assess"]
+        assert tabs.get_by_role("tab").all_inner_texts() == ["Editor", "Assess", "Explain"]
         assert page.get_by_role("button", name="Undo edit").is_disabled()
         assert page.get_by_role("button", name="Redo edit").is_disabled()
         assert page.get_by_role("button", name="Export model or workbook").is_visible()

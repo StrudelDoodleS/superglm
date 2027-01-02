@@ -1,10 +1,9 @@
 // @ts-check
 /**
- * The Explain tab of a SuperLSS session: the whole predicted distribution of up to eight risks, a
- * value for every feature each. Two plots share the amount axis: how likely each amount is, and
- * the chance of an amount above each one. A table reads the same laws at fixed points and at the
- * line, and `risk_drivers.js` walks to the selected risk a feature at a time. A model of counts
- * draws `risk_counts.js`'s plot instead.
+ * The Explain tab: up to eight rows at the top, and under them what the session's model draws of
+ * each. A SuperGLM's means and waterfall are `risk_mean.js`'s; a SuperLSS has each row's whole
+ * predicted distribution (two plots sharing the amount axis, a summary table, and `risk_drivers.js`
+ * steps; or `risk_counts.js`'s plot for counts).
  *
  * A splice session's risks are spliced laws (`distribution/splice.js`), rebuilt from each piece's
  * predictors: the threshold is marked on both plots, the table reads the chance above it, and two
@@ -35,9 +34,12 @@ import { RISK_IDS } from "../state/risk.js";
 import { clampedLaw, lawInputs, lineModel, segmented } from "./distribution_panel.js";
 import { CHANCE_TICKS, countColumns, countLaw, drawCounts, orDash } from "./risk_counts.js";
 import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers.js";
+import { drawWaterfall, meanTable, waterfallModel } from "./risk_mean.js";
+import { tableOf } from "./risk_table.js";
 
 /** @typedef {import('../api/contracts.js').RiskResponse} RiskResponse */
 /** @typedef {import('../api/contracts.js').SpliceRiskResponse} SpliceRiskResponse */
+/** @typedef {import('../api/contracts.js').MeanRiskResponse} MeanRiskResponse */
 /** @typedef {import('../api/contracts.js').SplicePredictors} SplicePredictors */
 /** @typedef {RiskResponse | SpliceRiskResponse} AnyRiskResponse a SuperLSS's /risk answer, or a splice's */
 /** @typedef {import('../distribution/splice.js').SplicedLaw} SplicedLaw */
@@ -77,13 +79,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  * @property {RiskMoments | null} originalMoments  the fitted model's, where the edits moved this risk
  * @property {boolean} spreadPinned
  */
-/**
- * @typedef {object} RiskTable
- * @property {string | null} unit  the amounts' unit, shown once
- * @property {Array<{label: string, title: string}>} columns  the figures read from each law
- * @property {Array<{swatch: RiskId | 'original' | null, label: string, cells: string[]}>} rows  a
- *   risk each, then the ratio of the two rows where there are exactly two
- */
+/** @typedef {import('./risk_table.js').RiskTable} RiskTable */
 /**
  * @typedef {object} RiskModel
  * @property {string | null} empty  the reason the view draws nothing, or null
@@ -107,6 +103,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  * @property {(id: RiskId) => void} onCopy  one more risk, a copy of this one
  * @property {(id: RiskId) => void} onRemove
  * @property {(id: RiskId) => void} onSelect
+ * @property {(start: RiskProfiles["start"]) => void} onStart  where the walk starts
  * @property {(id: RiskId) => void} onReset
  * @property {(id: RiskId) => void} onBookRow
  * @property {(next: LineState) => void} onLine
@@ -114,7 +111,7 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  */
 /**
  * @typedef {object} RiskView
- * @property {AnyRiskResponse | null} reply  the last answer, drawn while a newer one loads
+ * @property {AnyRiskResponse | MeanRiskResponse | null} reply  the last answer, drawn while a newer one loads
  * @property {boolean} loading
  * @property {string | null} message  what to say instead of the plots
  * @property {boolean} retry  whether `message` offers Retry
@@ -126,18 +123,18 @@ import { driversModel, renderDrivers, shownValue as shown } from "./risk_drivers
  * @property {(layer: LayerEnds | null) => void} [onLayer]  a new layer typed in the boxes
  */
 
-export const RISK_LOADING = "Loading this risk's distribution...";
+export const RISK_LOADING = "Loading rows...";
 export const RISK_FAILED =
-  "This risk's distribution could not be loaded: the editor's server did not answer. Retry to load it again.";
+  "Explain could not be loaded: the editor's server did not answer. Retry to load it again.";
 export const RISK_SUPERSEDED =
   "The request was overtaken by a newer change. Retry to refresh this view.";
 export const RISK_UNDRAWABLE =
-  "This risk's distribution cannot be drawn: a predicted amount leaves the range the browser computes. Change the risk's values, or undo the last edit.";
+  "This row's distribution cannot be drawn: a predicted amount leaves the range the browser computes. Change the row's values, or undo the last edit.";
 const SPREAD_NOTE =
   "A CV above the largest the view computes is drawn at that limit, and the reported figures are read at that limit rather than the model's own CV.";
 
 /** @param {RiskId} id */
-const nameOf = (id) => `Risk ${id.toUpperCase()}`;
+const nameOf = (id) => `Row ${id.toUpperCase()}`;
 // The chance axis runs from certain down to 1 in 10,000, as the panel's dot column does.
 const CHANCE_FLOOR = -4;
 const DEFAULT_PERCENTILE = 0.99;
@@ -202,46 +199,6 @@ function countLawOf(reply, risk, which) {
   const moved = !sameEta(risk.eta.edited, risk.eta.fitted);
   const table = /** @type {CountTable | null | undefined} */ (which === "edited" && moved ? risk.law?.edited : risk.law?.fitted);
   return table && table.pmf.length ? tabulatedCountLaw(table, risk.moments[which]?.mean ?? null) : null;
-}
-
-/** @param {number} second @param {number} first */
-function ratioText(second, first) {
-  const ratio = second / first;
-  if (!(Number.isFinite(ratio) && first > 0)) return "";
-  return ratio > 0 && ratio < 0.001 ? "×<0.001" : `×${fmtSignificant(ratio, 3)}`;
-}
-
-/**
- * The table: a row per risk and a column per figure. One risk the session's edits moved is read
- * under the original model too, and two rows are followed by their ratio.
- * @template T
- * @param {Array<{id: RiskId, inForce: T, original: T | null}>} risks
- * @param {Array<{label: string, title: string, read: (value: T) => number, show: (value: number) => string}>} columns
- * @param {string | null} unit
- * @returns {RiskTable}
- */
-function tableOf(risks, columns, unit) {
-  const [only] = risks;
-  /** @type {Array<{swatch: RiskId | 'original', label: string, value: T}>} */
-  const sides = risks.length === 1 && only.original
-    ? [
-      { swatch: "original", label: `${only.id.toUpperCase()}, original`, value: only.original },
-      { swatch: only.id, label: only.id.toUpperCase(), value: only.inForce },
-    ]
-    : risks.map((risk) => ({ swatch: risk.id, label: risk.id.toUpperCase(), value: risk.inForce }));
-  const values = sides.map((side) => columns.map((column) => column.read(side.value)));
-  /** @type {RiskTable["rows"]} */
-  const rows = sides.map((side, i) => ({
-    swatch: side.swatch, label: side.label, cells: values[i].map((value, c) => columns[c].show(value)),
-  }));
-  if (sides.length === 2) {
-    rows.push({
-      swatch: null,
-      label: sides[0].swatch === "original" ? "Current ÷ original" : `${sides[1].label} ÷ ${sides[0].label}`,
-      cells: columns.map((_, c) => ratioText(values[1][c], values[0][c])),
-    });
-  }
-  return { unit, columns: columns.map(({ label, title }) => ({ label, title })), rows };
 }
 
 // The percentiles the table always reads. A line at one of them would repeat its column.
@@ -404,7 +361,7 @@ export const SPLICE_SOURCE = Object.freeze({
   layer: "The chance of passing the threshold comes from the model for values up to the threshold: its own chance of an amount above it.",
 });
 
-/** @param {AnyRiskResponse} reply @returns {reply is SpliceRiskResponse} */
+/** @param {AnyRiskResponse | MeanRiskResponse} reply @returns {reply is SpliceRiskResponse} */
 export const isSpliceRisk = (reply) => "splice" in reply && reply.splice !== null && typeof reply.splice === "object";
 
 /** @param {SplicePredictors} a @param {SplicePredictors} b */
@@ -561,7 +518,7 @@ function undrawnText(risks) {
   const lost = risks.filter((risk) => risk.lost);
   if (!lost.length) return null;
   const names = lost.map((risk) => risk.id.toUpperCase()).join(", ");
-  return `Not drawn: risk ${names}. A distribution is left out where its amounts are too large or too small to compute, or a parameter is outside the values it can take. ` +
+  return `Not drawn: row${lost.length === 1 ? "" : "s"} ${names}. A distribution is left out where its amounts are too large or too small to compute, or a parameter is outside the values it can take. ` +
     (lost.some((risk) => risk.byEdit) ? "Undo the last edit or make it smaller." : "Choose values nearer the training data.");
 }
 
@@ -620,7 +577,7 @@ export function riskModel(reply, state, selected, layer = null) {
     }];
     return drawn;
   });
-  if (!curves.length) throw new RangeError("riskModel: no risk has a distribution to draw");
+  if (!curves.length) throw new RangeError("riskModel: no row has a distribution to draw");
   const axis = plotAxis(curves, reply.amount_axis);
   const line = lineModel(lineSource(reply, axis), state);
   const ends = axis.scale === "linear" ? [0, 1].filter((end) => curves.some(({ law }) => (end ? law.one : law.zero))) : reply.atom ? [0] : [];
@@ -865,9 +822,11 @@ export const sameLayer = (a, b) => (a ?? null) === (b ?? null) ||
  * @property {HTMLElement} plotsHost  the plots are drawn its width and height
  * @property {SVGSVGElement} plots
  * @property {HTMLTableElement} table
+ * @property {HTMLElement} startBar  where the walk starts, where there is a choice
+ * @property {HTMLButtonElement[]} startButtons
  * @property {HTMLElement} drivers  the walk to the selected risk
  * @property {AnyRiskResponse | null} driversOf  the reply the walk was drawn from
- * @property {RiskId | null} driversTo  the risk it ends at
+ * @property {string} driversKey  the risk it ends at and where it starts
  * @property {RiskHandlers | null} handlers
  * @property {(x: number, y: number) => LineState | null} drag
  * @property {HTMLElement} layerBar  a splice's layer boxes
@@ -894,9 +853,9 @@ const ICONS = /** @type {const} */ ({
   reset: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5",
   remove: "M18 6 6 18M6 6l12 12",
 });
-const ADD_LABEL = "Add a risk: a training row drawn at random";
-const COPY_LABEL = "Add a copy of this risk, to change one value and compare";
-const FULL_LABEL = `The tab holds up to ${RISK_IDS.length} risks`;
+const ADD_LABEL = "Add a random training row";
+const COPY_LABEL = "Copy this row to change a value and compare";
+const FULL_LABEL = `The tab holds up to ${RISK_IDS.length} rows`;
 
 /**
  * @template {keyof HTMLElementTagNameMap} K
@@ -993,8 +952,11 @@ function mount(root) {
   const table = html("table", { class: "risk-table" });
   const layerCheck = html("p", { class: "risk-layer-check", hidden: "" });
   const source = html("p", { class: "risk-layer-check risk-splice-source", hidden: "" });
+  const startBar = html("div", { class: "distribution-bar risk-startbar", hidden: "" });
+  const start = segmented("Start from", [["reference", "Reference"], ["first", "A"]], "start");
+  startBar.append(html("span", { class: "risk-layer-label" }, "Start from"), start.group);
   const drivers = html("section", { class: "risk-drivers" });
-  side.append(table, source, layerCheck, drivers);
+  side.append(table, source, layerCheck, startBar, drivers);
   main.append(pane, side);
   root.append(rowsHost, levelsNote, note, main);
 
@@ -1003,11 +965,15 @@ function mount(root) {
     note, noteText, retry, rowsHost, levelsNote, rows, addButton, rowsKey: "", main,
     modeButtons: mode.buttons, styleButtons: style.buttons, box, boxPrefix, boxUnit, hint,
     invalid: null, remembered: { amount: null, percentile: null }, current: null,
-    plotsHost, plots, table, drivers, driversOf: null, driversTo: null, handlers: null, drag: () => null,
+    plotsHost, plots, table, startBar, startButtons: start.buttons, drivers, driversOf: null, driversKey: "", handlers: null, drag: () => null,
     layerBar, layerFrom, layerTo, layerUnits, layerHint, layerInvalid: null, layer: null, onLayer: null, layerCheck, source,
   };
   bindLineControls(nodes);
   bindLayerControls(nodes);
+  for (const button of start.buttons) {
+    button.addEventListener("click", () =>
+      nodes.handlers?.onStart(/** @type {RiskProfiles["start"]} */ (button.dataset.start)));
+  }
   retry.addEventListener("click", () => nodes.handlers?.onRetry());
   rowsHost.addEventListener("change", (event) => onRowChange(nodes, event));
   rowsHost.addEventListener("click", (event) => onRowClick(nodes, event));
@@ -1275,11 +1241,11 @@ function riskRow(id, features, removable, does) {
   }
   const actions = html("td", { class: "risk-actions" });
   actions.append(
-    iconButton("book", "Take the values of a training row drawn at random", id),
-    iconButton("reset", "Back to the reference risk", id),
+    iconButton("book", "Fill with a random training row", id),
+    iconButton("reset", "Reset to the reference row", id),
     iconButton("copy", COPY_LABEL, id)
   );
-  if (removable) actions.append(iconButton("remove", `Remove risk ${id.toUpperCase()}`, id));
+  if (removable) actions.append(iconButton("remove", `Remove row ${id.toUpperCase()}`, id));
   row.append(actions);
   return row;
 }
@@ -1287,16 +1253,18 @@ function riskRow(id, features, removable, does) {
 /**
  * Builds the rows once per set of features and risks, then keeps their values and the selection
  * in step. A control the analyst is typing in is left alone.
- * @param {RiskNodes} nodes @param {AnyRiskResponse} reply @param {RiskProfiles} profiles
+ * @param {RiskNodes} nodes @param {AnyRiskResponse | MeanRiskResponse} reply @param {RiskProfiles} profiles
  */
 function syncRows(nodes, reply, profiles) {
   const ids = profiles.risks.map((risk) => risk.id);
-  // A splice's risk has no walk, and one the page cannot draw has no curve to fill.
-  const does = !isSpliceRisk(reply)
-    ? "highlight it and walk to it"
+  // A splice has no steps, and an unavailable answer has neither steps nor a curve to fill.
+  const does = reply.kind === "mean"
+    ? "show its steps"
     : reply.kind === "unavailable"
-      ? "select it; this splice's curves are not drawn"
-      : "select it, to fill its curve and mark its median and mean";
+      ? isSpliceRisk(reply) ? "select it; this splice's curves are not drawn" : "select it; this model's distributions and steps are not drawn"
+      : isSpliceRisk(reply)
+        ? "select it, to fill its curve and mark its median and mean"
+        : "highlight it and show its steps";
   const key = JSON.stringify([reply.features, ids, does]);
   if (key !== nodes.rowsKey) {
     nodes.rowsKey = key;
@@ -1336,6 +1304,21 @@ function syncRows(nodes, reply, profiles) {
       }
     }
   }
+}
+
+/**
+ * Sync the Start from switch (hidden for one row or a splice; first row disabled when selected).
+ * @param {RiskNodes} nodes @param {RiskProfiles} profiles @param {boolean} walks
+ */
+function syncStart(nodes, { risks, selected, start }, walks) {
+  nodes.startBar.hidden = !walks || risks.length < 2;
+  const isFirst = selected === risks[0].id;
+  const [reference, first] = nodes.startButtons;
+  first.textContent = risks[0].id.toUpperCase();
+  first.disabled = isFirst;
+  first.title = isFirst ? "Select another row to start from this one" : "";
+  reference.setAttribute("aria-pressed", String(isFirst || start === "reference"));
+  first.setAttribute("aria-pressed", String(!isFirst && start === "first"));
 }
 
 /** @param {RiskNodes} nodes @param {RiskTable} table @param {RiskId} selected */
@@ -1621,14 +1604,22 @@ export function renderRiskPanel(root, view, handlers) {
     showNote(nodes, view.message ?? RISK_LOADING, view.message !== null && view.retry);
     return;
   }
+  syncStart(nodes, view.profiles, !isSpliceRisk(reply));
+  nodes.main.classList.toggle("is-steps", reply.kind === "mean");
+  const width = Math.max(360, Math.round(view.width || nodes.plotsHost.clientWidth || 560));
+  nodes.note.hidden = true;
+  nodes.main.hidden = false;
+  if (reply.kind === "mean") {
+    renderTable(nodes, meanTable(reply), view.profiles.selected);
+    drawWaterfall(nodes.plots, waterfallModel(reply, view.profiles.selected, view.profiles.start), width);
+    return;
+  }
   const guarded = guardedRiskModel(reply, view.line, view.profiles.selected, view.layer ?? null);
   if (!guarded.ok || guarded.model.empty !== null) {
     showNote(nodes, guarded.ok ? /** @type {string} */ (guarded.model.empty) : guarded.message, false);
     return;
   }
   const model = guarded.model;
-  nodes.note.hidden = true;
-  nodes.main.hidden = false;
   // A splice's payload carries no tables, so no note about them.
   const accuracy = isSpliceRisk(reply) ? null : reply.accuracy_note;
   syncLine(nodes, model.line, view.line, reply, [model.spreadNote, accuracy, model.undrawnNote].filter(Boolean).join(" ") || null);
@@ -1638,7 +1629,6 @@ export function renderRiskPanel(root, view, handlers) {
     node?.toggleAttribute("hidden", model.counts !== null);
   }
   renderTable(nodes, model.table, model.selected);
-  const width = Math.max(360, Math.round(view.width || nodes.plotsHost.clientWidth || 560));
   const height = Math.max(340, Math.round(view.height || nodes.plotsHost.clientHeight || 406));
   if (model.counts) {
     drawCounts(nodes.plots, model.counts, { style: view.line.style, width, height, floor: CHANCE_FLOOR, selected: model.selected, edges: model.countEdges, unit: model.unit });
@@ -1654,10 +1644,11 @@ export function renderRiskPanel(root, view, handlers) {
   }
   // A splice has five predictors across three models: the walk does not carry over to it.
   nodes.drivers.hidden = isSpliceRisk(reply);
-  if (!isSpliceRisk(reply) && (nodes.driversOf !== reply || nodes.driversTo !== model.selected)) {
+  const walked = `${model.selected}:${view.profiles.start}`;
+  if (!isSpliceRisk(reply) && (nodes.driversOf !== reply || nodes.driversKey !== walked)) {
     nodes.driversOf = reply;
-    nodes.driversTo = model.selected;
-    renderDrivers(nodes.drivers, driversModel(reply, model.selected));
+    nodes.driversKey = walked;
+    renderDrivers(nodes.drivers, driversModel(reply, model.selected, view.profiles.start));
   }
 }
 

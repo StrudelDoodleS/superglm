@@ -612,8 +612,9 @@
  */
 /** @typedef {"a"|"b"|"c"|"d"|"e"|"f"|"g"|"h"} RiskId a risk's letter, which it keeps while it is held */
 /**
- * The Explain tab's risks, in the order they were added, and the one its controls and walk are for.
- * @typedef {{risks:Array<{id:RiskId, values:RiskValues}>, selected:RiskId}} RiskProfiles
+ * Explain-tab rows in display order, the selected row, and the walk's starting point.
+ * @typedef {{risks:Array<{id:RiskId, values:RiskValues}>, selected:RiskId,
+ *   start:"reference"|"first"}} RiskProfiles
  */
 /**
  * A law's mean and spread (editor/lss/laws.py `law_moments`): each a number, "infinite", or null
@@ -633,27 +634,38 @@
  * @typedef {{edges:number[], fitted:number[][], edited:number[][]|null}} RiskCountGroups
  */
 /**
- * What a risk, or the reference risk, is under the fitted and the edited model, besides its
- * predictors: its natural parameters in `parameters` order and its moments, each null where the
- * model's parameters cannot be formed for it.
- * @typedef {Object} RiskDescription
- * @property {{fitted:number[]|null, edited:number[]|null}} natural
- * @property {{fitted:RiskMoments|null, edited:RiskMoments|null}} moments
+ * One parameter's steps along a walk (`editor/explain.py`): `amounts` at start and after each
+ * step, link-scale `moves`, display `effects` (`null` where unused or non-finite), `settled`,
+ * and `held` reason (or `""`).
+ * @typedef {{start:number, amounts:Array<number|null>, moves:Array<number|null>,
+ *   effects:Array<number|null>, settled:boolean[], held:string[]}} RiskWalkPart
  */
 /**
- * One risk of a /risk reply (`RiskRow`, with its `RiskDescription`).
- * @typedef {Object} RiskRowOwn
+ * Steps to a row (`column` is `null` for a pair) under the opened (`fitted`) and in-force models.
+ * @typedef {{steps:Array<{label:string, column:string|null}>, fitted:RiskWalkPart[],
+ *   edited:RiskWalkPart[]}} RiskWalk
+ */
+/**
+ * Walks from the reference row and from the first row (`null` for the first row itself).
+ * @template {RiskWalk} [W=RiskWalk]
+ * @typedef {{reference:W, first:W|null}} RiskWalks
+ */
+/**
+ * One risk of a /risk reply.
+ * @typedef {Object} RiskRow
  * @property {RiskId} [id] the letter the browser asked under, which it puts on the reply
  * @property {RiskValues} values
  * @property {{fitted:number[], edited:number[]}} eta
- * @property {{fitted:number[][], edited:number[][]}} effects
+ * @property {{fitted:number[]|null, edited:number[]|null}} natural  in `parameters` order, null
+ *   where the model's parameters cannot be formed, as `moments` is
+ * @property {{fitted:RiskMoments|null, edited:RiskMoments|null}} moments
+ * @property {RiskWalks} walks
  * @property {{fitted:DistributionLawTable|RiskCountTable|null,
  *   edited:DistributionLawTable|RiskCountTable|null}|null} law where `family` is null, the
  *   risk's law as a table, of its amounts on a "risk" reply and of its counts on a "counts" one:
  *   the opened model's, and the edited one's where an edit moved the model (null where the
  *   parameters cannot be formed); null for the browser's own maths
  */
-/** @typedef {RiskRowOwn & RiskDescription} RiskRow */
 /**
  * The /risk response (SuperLSS sessions only): each risk asked for, completed with the reference
  * row's values, and its link-scale predictors under the opened and the edited model, in
@@ -662,8 +674,6 @@
  * is "counts" for a family of counts, which has no amount axis, and "unavailable", with its
  * `reason`, where the family has no distribution function. A family the browser has maths for is
  * named in `family`; for every other, `family` is null and each risk carries its `law`.
- * `reference` is the reference risk's predictors, and a risk's `effects` how far each feature,
- * in `features` order, moves them when it alone takes the risk's value.
  * A reply overtaken by a newer model revision is `{status:"superseded", model_revision}` instead.
  * @typedef {Object} RiskResponse
  * @property {"lognormal_mean"|"gamma"|"tweedie"|"negative_binomial"|null} family
@@ -673,12 +683,25 @@
  * @property {string|null} [reason] why an "unavailable" reply draws no distribution
  * @property {boolean} atom the law has a chance of exactly zero, which the table reads
  * @property {RiskFeature[]} features
- * @property {{fitted:number[], edited:number[]} & RiskDescription} reference
  * @property {RiskRow[]} risks
  * @property {DistributionAxis|null} amount_axis
  * @property {RiskCountGroups|null} [count_groups] for counts too high for a bar each
  * @property {string|null} accuracy_note what to make of readouts the tables could not hold to
  *   the printed precision
+ */
+/**
+ * A waterfall walk with its link-scale axis bounds and round display marks.
+ * @typedef {RiskWalk & {axis:{low:number, high:number, marks:Array<{at:number, text:string}>}}} RiskAxisWalk
+ */
+/**
+ * SuperGLM `/risk` response: per-row waterfall walks and 95% mean intervals (`null` if undetermined).
+ * @typedef {Object} MeanRiskResponse
+ * @property {"mean"} kind
+ * @property {[{name:string, label:string, role:"average", display:DisplaySpec, rule:string}]} parameters
+ * @property {null} amount_unit
+ * @property {RiskFeature[]} features
+ * @property {Array<{id?:RiskId, values:RiskValues, walks:RiskWalks<RiskAxisWalk>,
+ *   range:{fitted:[number, number]|null, edited:[number, number]|null}}>} risks
  */
 /**
  * One model's answer to a check. An unavailable body carries only the first five fields, with
@@ -1119,7 +1142,7 @@
  * @property {Partial<Record<CheckReport, import('../chart/check_zoom.js').Viewport>>} checkViewport
  *   each zoomed check's viewport, kept for the session and drawn only on the rows it was made
  *   on (chart/check_zoom.js); a check not in it is drawn whole
- * @property {RiskProfiles} risks the Explain tab's risks (SuperLSS sessions)
+ * @property {RiskProfiles} risks the Explain tab's risks
  * @property {Record<string, UnsmoothedEntry>} unsmoothed each term's latest line
  *   or refusal, drawn while its fit is the one in force
  * @property {SummaryLevelDisplay} summaryLevelDisplay

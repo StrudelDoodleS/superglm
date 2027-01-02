@@ -40,6 +40,7 @@ from superglm.distributional.predictor import on_fitted_axis
 from superglm.distributional.terms import _held_as_number
 from superglm.editor.errors import EditorValueError
 from superglm.editor.evaluation import default_metrics_dataset
+from superglm.editor.explain import MAX_RISKS, _complete
 from superglm.editor.lss.apply import _native_levels
 from superglm.editor.lss.panel import (
     AXIS_QUANTILES,
@@ -48,7 +49,6 @@ from superglm.editor.lss.panel import (
     fast_path,
     link_spec,
 )
-from superglm.editor.lss.risk import MAX_RISKS, _complete
 from superglm.editor.lss.view import lss_key
 from superglm.editor.splice.levels import Unread, unread
 from superglm.editor.splice.summary import piece_words
@@ -368,7 +368,7 @@ def _amount_axis(laws: list[tuple[Any, np.ndarray]]) -> dict[str, Any]:
     low, high = np.concatenate(lows), np.concatenate(highs)
     if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
         raise EditorValueError(
-            "Explain cannot draw these risks: a risk's amounts leave the range of float64. "
+            "Explain cannot draw these rows: a row's amounts leave the range of float64. "
             "Check the edited curves of the CV up to the threshold and the scale above it."
         )
     top = math.ceil(math.log10(float(high.max())))
@@ -476,7 +476,7 @@ def risk_payload(
     """
     view = _view(session)
     if not isinstance(risks, list) or not 1 <= len(risks) <= MAX_RISKS:
-        raise EditorValueError(f"Give between 1 and {MAX_RISKS} risks to compare.")
+        raise EditorValueError(f"Give between 1 and {MAX_RISKS} rows to compare.")
     facts = splice_facts(view)
     frame = _counted_frame(view)
     fitted_terms = _every_piece_terms({p: view.piece_model(p) for p in view.pieces})

@@ -495,6 +495,8 @@ class EditorSession:
         self._dataset_epoch = 0
         # Numeric inputs without a term grid, read once per model revision (interaction_view._column).
         self._interaction_grids: dict[str, tuple | None] = {}
+        # Cached Explain column metadata per fit and training frame (explain.Inputs).
+        self._explain_inputs: Any = None
         # Every SuperLSS view reads its training split here, the one store the follow writes.
         for view in (self.model, self.reference_model):
             if isinstance(view, LSSModelView):
