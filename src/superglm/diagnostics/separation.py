@@ -726,8 +726,9 @@ def scan_interaction_term(
 ) -> list[SeparatedTerm]:
     """Scan one CategoricalInteraction term for separated crossed cells.
 
-    NEON: Blank rows that read a factor's average are in no cell, and read only cells with an
-    estimate (``interaction.blank_weights``), so they say nothing about the others.
+    Blank rows reading a factor's average belong to no crossed cell and weight only
+    estimated cells (``interaction.blank_weights``), so they provide no evidence on
+    unestimated cells.
     """
     from superglm.features.missing import averaged_cells
 
@@ -1937,9 +1938,9 @@ def _slope_families(specs, interaction_specs, groups, blocks, weights, together:
 
     Returns ``(terms, numbers, place, at, rows, part)`` tuples. ``at`` (shape ``(s, 1 + m)``)
     lists ``[intercept, beta]`` indices shifted up in row 0 and down in any remaining rows
-    (for a factor base, every non-base level's constant and slope). NEON: ``part`` is how much of
-    the shift each row reads: all of it or, on a blank that reads the levels' average, the level's
-    share. Such a blank is a row of every level with a share, so a claim on it tells of them all.
+    (for a factor base, every non-base level's constant and slope). ``part`` gives each row's
+    share of the shift: ``1.0`` on a level's own rows, or the level's share on an averaged
+    blank row, which therefore contributes evidence to every level with a positive share.
     """
     from superglm.features.interaction import (
         NumericCategorical,

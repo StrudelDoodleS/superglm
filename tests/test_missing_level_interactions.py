@@ -282,10 +282,10 @@ def claims_by_year(blanks):
 
 @in_turn("kind, engine", [slope, cubic], ["glm", "lss"])
 def test_claims_on_blank_rows_tell_of_every_levels_slope(kind, engine):
-    """NEON: Blank rows have claims in every year, which a slope of B alone could not follow.
+    """Blank rows with claims across all years inform every level's slope rather than holding B.
 
-    The reference gives the shares by hand, as numbers. If this fails, B's slope is held as if no row
-    told of it, and the price of a blank in year 9 is 0.0007 with base A and 0.053 with base B.
+    Matches a direct fit with explicit share columns; without shared blank weights, B's slope
+    is held and a blank in year 9 predicts 0.0007 under base A versus 0.053 under base B.
     """
     X, y = claims_by_year(np.full(10, 6))
     hand = X.assign(b=np.where(X.region.isna(), 0.5, X.region == "B"))
@@ -334,7 +334,7 @@ def test_a_blank_beside_a_held_slope_reads_it_where_it_is_held():
         np.testing.assert_allclose(fitted.result.deviance, deviance, rtol=1e-9)
     with pytest.raises(NotImplementedError, match="'years:region' cannot be exported"):
         fitted.rating_table_payload(X[young], y[young], impact_bins=())
-    # NEON: A blank with a slope of its own is one more level of the table, beside B's held slope.
+    # Under ``missing="level"``, blanks own a separate slope row beside B's held slope.
     X, y = claims_by_year(np.full(10, 6))
     X, y = X[~late(X)], y[~late(X)]
     own = sg.cat("region", base="A", missing="level"), slope("years")
@@ -383,8 +383,8 @@ def assert_near(found, wanted, size):
 def test_products_of_pairs_that_share_blank_rows_are_those_of_dense_arrays(seed, discrete):
     """Pin that ``Xb``, ``X'Wz`` and ``X'WX`` are the expanded design's, whatever route forms them.
 
-    NEON: Blank rows are read once for all the levels that share them. If this fails, one pair reads
-    another's blank rows or products, and prices and errors are wrong without a warning.
+    Shared blank rows are read once across all levels sharing them; if caching or routing
+    mixes blank rows between terms, predictions and errors silently become wrong.
     """
     rng, X, y, terms = shared_blanks(seed)
     fitted = model(*terms, discrete=discrete, spline_penalty=0.1).fit(X, y)
@@ -434,9 +434,9 @@ def test_products_of_pairs_that_share_blank_rows_are_those_of_dense_arrays(seed,
 
 
 def test_levels_that_share_blank_rows_are_one_term_of_the_lookup_tables():
-    """NEON: The curves of a factor's levels are one term, and a pair's cells are read as levels are.
+    """Shared-blank level curves merge into one lookup term and crossed cells keep the cell path.
 
-    If this fails, every product is still right, and large fits are slower.
+    If either falls back to separate terms or dense rows, products stay right but large fits slow.
     """
     curve, factor = (averaged_pair(kind, "A", True)[0]._dm for kind in ("curve", "factor"))
     assert len(lookup_plan(curve).terms) == 3 and lookup_plan(factor).terms[-1].cells
@@ -446,10 +446,10 @@ def crossed_books(claims):
     """Return ``(grid, rows, y, prices, link_se)`` with direct Poisson MLE predictions and link SEs.
 
     ``claims`` maps ``{region: {cover: (count, positives)}}``, with base levels first and ``None``
-    for blanks. NEON: A blank carries the known levels' row shares, and is a sum of the rows of the
-    cells with claims that keeps them: their products on those cells, corrected by least squares in
-    the cells' rows. A cell without claims is left out of the fit. NEON: A level with no cell with
-    claims keeps an effect of its own beside a blank, and that row is one more in the sum.
+    for blanks. Each blank carries known-level row shares and weights estimated cells by
+    share products adjusted by weighted least squares in the cell rows; cells without claims
+    are excluded from the fit. A level with no claim-bearing non-blank cell keeps its own
+    effect beside a blank, adding that row to the sum.
     """
     cells = [(r, c, *claims[r][c]) for r in claims for c in claims[r]]
     grid = pd.DataFrame(cells, columns=["region", "cover", "policies", "claims"])
@@ -497,10 +497,10 @@ def crossed_fit(engine, rows, y, **options):
 def test_a_cell_without_claims_and_a_blank_beside_it_leave_each_other_alone(
     engine, blanks, discrete
 ):
-    """NEON: Region A has no claims under "new": a blank there reads the other cells, for any base.
+    """A blank beside an unestimated cell averages estimated cells without rescuing that cell.
 
-    If this fails, the blank's price collapses with the cell's, or blank training rows with claims
-    give the cell a finite estimate that none of its own rows supports.
+    Region A has no claims under ``"new"``; without excluding unestimated cells from blanks,
+    either the blank collapses with the cell or blank claims falsely identify that cell.
     """
     claims = {
         "A": {"old": (400, 37), "new": (20, 0)},
@@ -529,10 +529,10 @@ def test_a_cell_without_claims_and_a_blank_beside_it_leave_each_other_alone(
 
 @in_turn("family, cap", [("poisson", (0.5, None)), ("binomial", (None, 2.0))])
 def test_a_cap_gives_no_cell_an_estimate_of_its_own(family, cap):
-    """NEON: Base region A has no claims under "new", or claims alone: a cap on B and C holds neither.
+    """A reaching cap on non-base regions does not turn an unestimated base cell into an estimate.
 
-    If this fails, a blank reads the cell where the fit stopped, and its price is 0.003 for 0.12, or
-    0.98 for 0.50.
+    Base region A has no positive (or only positive) responses under ``"new"``; reading that
+    cell into the blank shifts its prediction from 0.12 to 0.003 or from 0.50 to 0.98.
     """
     claims = {
         "A": {"old": (400, 200), "new": (60, 0)},
@@ -553,10 +553,10 @@ def test_a_cap_gives_no_cell_an_estimate_of_its_own(family, cap):
 
 
 def test_a_blank_reads_a_region_without_claims_where_a_cap_holds_it():
-    """NEON: Region C has no claims, and its cap holds it at half of region A beside either cover.
+    """A blank includes a claim-free region held by a reaching cap with a finite standard error.
 
-    If this fails, a blank takes C's share of the region's own effect without its share of the cells,
-    so its price is no average of the regions' and it has no standard error.
+    Region C has no claims and is held at half of A; omitting C's cell share breaks the
+    share-weighted average across regions and blanks the standard error.
     """
     claims = {
         "A": {"old": (400, 37), "new": (200, 24)},
@@ -589,28 +589,28 @@ TWO_NEW_REGIONS = {
     "D": {"new": (150, 21), None: (6, 0)},
     None: {"old": (120, 11), "new": (70, 7)},
 }
-# NEON: Region C and cover Z have no cell in common with the others. Their shares are equal, so a
-# blank in both factors still reads every cell.
+# Region C and cover Z share no level with the others; equal shares still keep all cells in a
+# double blank.
 SAME_ROWS = {
     "A": {"X": (400, 40), "Y": (160, 16)},
     "B": {"X": (300, 30), "Y": (220, 26)},
     "C": {"Z": (200, 40)},
     None: {None: (100, 7)},
 }
-# NEON: No row of region C gives its cover.
+# Region C appears only beside blank cover rows.
 NO_COVER_GIVEN = {
     "A": {"X": (300, 30), "Y": (200, 66)},
     "B": {"X": (250, 75), "Y": (200, 20)},
     "C": {None: (100, 20)},
     None: {"X": (40, 9), "Y": (90, 15)},
 }
-# NEON: Every claim of region C is on a row without a cover.
+# Every claim of region C sits on a row whose cover is blank.
 CLAIMS_BESIDE_BLANKS = {
     "A": {"old": (400, 42), "new": (190, 17)},
     "B": {"old": (300, 35), "new": (220, 26)},
     "C": {"old": (30, 0), "new": (20, 0), None: (40, 6)},
 }
-# NEON: No region has both covers.
+# Disconnected crossing: no region appears with both covers.
 IN_PARTS = {
     "A": {"old": (400, 40)},
     "B": {"old": (290, 32)},
@@ -622,10 +622,10 @@ IN_PARTS = {
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_level_sold_under_one_cover_beside_averaged_blanks_matches_a_direct_fit(engine, discrete):
-    """NEON: Compare prices and errors with a direct fit where some pairs of levels have no rows.
+    """Predictions and link SEs with unobserved level pairs match a direct Poisson MLE fit.
 
-    If this fails, blank rows read a pair nobody has as the base level's, or move the cells' own
-    prices through a column that was dropped as a copy.
+    Without additive least-squares blank weights, blanks read missing pairs at the base
+    level or shift fitted cell prices through an alias-pruned column.
     """
     for claims in (ONE_COVER, TWO_NEW_REGIONS, SAME_ROWS, NO_COVER_GIVEN):
         grid, rows, y, prices, errors = crossed_books(claims)
@@ -637,10 +637,10 @@ def test_a_level_sold_under_one_cover_beside_averaged_blanks_matches_a_direct_fi
 
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_blanks_own_effect_is_open_where_the_base_region_lacks_a_cover(engine):
-    """NEON: Region A is never sold "new", so no row gives "new" an effect of its own beside A.
+    """A blank cover's term effect loses its SE when the base region lacks a non-base cover.
 
-    If this fails, the share of it that a blank cover reads is reported with a standard error, while
-    the effect of "new" itself has none.
+    Region A never occurs under ``"new"``; without marking a blank's own factor effect open,
+    a blank cover reports a finite SE on a term whose ``"new"`` effect is undetermined.
     """
     claims = {
         "A": {"old": (400, 42)},
@@ -665,11 +665,12 @@ def test_a_blanks_own_effect_is_open_where_the_base_region_lacks_a_cover(engine)
     np.testing.assert_array_equal(np.isnan(error.to_numpy(float)[:, -3:]), is_open)
 
 
+@pytest.mark.pins_behaviour
 def test_an_unseen_region_leaves_the_error_of_a_blank_in_the_same_frame():
-    """NEON: The blank region's effect, cell and errors are those it has on its own.
+    """Pin that an unseen region in the frame leaves averaged blank rows' effects and SEs intact.
 
-    If this fails, one new region in a file takes the pair's standard error off every blank row, and
-    the warning counts those rows as rows of the new region.
+    Otherwise an unseen label clears the interaction SE on every blank row in the frame and
+    wrongly includes those blank rows in the unseen-label warning.
     """
     _, rows, y, *_ = crossed_books(ONE_COVER)
     region = sg.cat("region", base="A", missing="average", unseen="base")
@@ -688,13 +689,11 @@ def test_an_unseen_region_leaves_the_error_of_a_blank_in_the_same_frame():
 @pytest.mark.parametrize("discrete", EITHER)
 @pytest.mark.parametrize("engine", ["glm", "lss"])
 def test_a_blank_that_reads_parts_of_a_table_with_no_level_in_common_has_no_error(engine, discrete):
-    """NEON: Warn once at the fit, and return NaN errors, with or without such blanks in training.
+    """Warn once at fit and return NaN SEs whenever blank pairs are undetermined, else keep SEs.
 
-    Where no region has both covers, nothing says how the covers compare, so the price of a blank
-    region beside either follows from the base levels. Where one region has both, every blank is
-    settled, but for a region whose claims are all on rows without a cover: it shares one effect
-    between those rows and its cell beside the base. If this fails, an open price gets a confident
-    error, or a settled one gets none.
+    Disconnected estimated cells and levels whose informative rows all sit beside a blank
+    depend on the base levels; without this check, undetermined blanks get finite SEs or
+    determined ones lose theirs.
     """
     blanks = {None: {"old": (120, 12), "new": (50, 4)}}
     nested = {name: ONE_COVER[name] for name in "ABC"}

@@ -103,9 +103,10 @@ def learned(
     found, its = copy.deepcopy(spec), facts[name]
     for factor in factor_shares(found, terms):
         raise ValueError(
-            f"NEON: The rows kept have too few blanks in {factor!r} for a level of their own, so a "
-            "blank would read the average of its levels, which update() does not yet support in an "
-            f"interaction ({name!r}); keep more rows, or call fit_reml() on the rows to keep."
+            f"The retained rows have too few blanks in {factor!r} to keep a separate blank "
+            "level, so blanks would fall back to the levels' average, which update() does not "
+            f"yet support in interaction {name!r}. Retain more rows, or call fit_reml() on all "
+            "the rows to keep."
         )
     if isinstance(found, CategoricalInteraction):
         _place_pairs(found, spec, its, [facts[parent] for parent in spec.parent_names], terms)

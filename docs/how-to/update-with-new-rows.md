@@ -129,7 +129,7 @@ Each of the following is refused with a message before anything changes:
 
 - any family other than `"gaussian"` with the identity link: other families read every row again at each step of the fit, so no sums can stand for old rows;
 - a model fitted by `fit()` or `fit_ncv()`: `update()` starts from `fit_reml()`;
-- `re()` and factor smooths, [shape rules](constrain-a-smooth.md), places the fit finds (`change_point()`), an interaction on a stretch of a curve or of ordered levels, and an interaction of a plain number with blanks. NEON: So is an interaction of a factor whose blanks read its levels' average, also where the rows kept no longer hold a blank for `missing="level"`.
+- `re()` and factor smooths, [shape rules](constrain-a-smooth.md), places the fit finds (`change_point()`), an interaction on a stretch of a curve or of ordered levels, an interaction of a plain number with blanks, and any interaction whose categorical parent reads blank rows as its levels' average (including under `missing="level"` when the retained rows can no longer support a separate blank level).
 
 A call is also refused when labels have so few rows each that nearly every row would be held and memory would pass `max_memory`, or when the rows kept leave an interaction of two factors without a single pair of levels beside the two base levels. An interaction of two curves or two polynomials is likewise refused when no row kept has a value in both columns.
 

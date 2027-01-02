@@ -335,8 +335,8 @@ def test_a_level_held_in_a_search_beside_an_average_counts_as_in_a_fit(base, dis
 def test_a_search_that_ignores_rows_without_a_claim_ignores_them_beside_an_average(quiet, base):
     """Detect genuinely separated levels and cells quietly under ``separation="ignore"`` beside an averaged factor.
 
-    NEON: Averaged blank rows neither hide truly separated columns nor trigger warnings on
-    ``region``: they say nothing about a cell without claims, whichever region is the base.
+    Averaged blank rows neither hide separated columns nor emit false warnings on ``region``:
+    they contribute no evidence on boundary-only cells regardless of which region is base.
     """
     X, y, rows = book()
     X["area"] = np.where(np.arange(len(X)) % 3, "east", "west")

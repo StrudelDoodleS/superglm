@@ -545,7 +545,7 @@ class _Side:
     factors: tuple[NDArray[np.float64], NDArray[np.float64]] | None
     group: int
     margins: _Margins | None = None
-    gap: slice = slice(0, 0)  # NEON: places in ``levels`` between its own and those curves share
+    gap: slice = slice(0, 0)  # zero-padded gap in ``levels`` before shared tail bins
 
     @property
     def n_levels(self) -> int:
@@ -1144,17 +1144,18 @@ class JointTablePlan:
 def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice, NDArray, slice]] | None:
     """``{position: (index column, its levels, the curve's, its support over them, a gap in them)}``.
 
-    One entry per level curve of a design. A curve joins the column of the curve before it if no row
-    is on both, NEON: but for rows that the curves share and read alike (``level_tail``). Those are
-    the column's last levels, and such a curve runs from its own levels to them, over a gap where
-    its support is zero. None for a row or a bin out of its range.
+    One entry per level curve of a design. A curve joins the column of the curve before it if no
+    row is on both, except for shared tail rows read alike across curves (``level_tail``). Those
+    rows occupy the column's trailing levels, so each participating curve spans its own levels
+    and the shared tail across a zero-padded gap. Returns ``None`` if any row or bin is out of
+    range.
     """
     found: dict[int, tuple] = {}
     curves: list[tuple[int, int, Any]] = []
     index, used, shared = np.zeros(0), 0, None
 
     def close() -> None:
-        """NEON: Put the shared rows after the curves of the open column, and record its curves."""
+        """Append shared tail bins to the open column and record each queued curve."""
         stop = used + (0 if shared is None else len(shared.basis))
         if shared is not None:
             index[shared.rows] = used + shared.codes
@@ -1179,7 +1180,7 @@ def curve_columns(groups, n: int) -> dict[int, tuple[NDArray, int, slice, NDArra
         if not curves or (tail and shared and not alike) or np.any(index[taken]):
             close()
             index, used, shared = np.zeros(n, dtype=np.intp), 1, None
-        # NEON: No other curve may be on the shared rows, whose levels ``close`` gives them.
+        # Mark shared rows occupied so unrelated curves cannot join before ``close`` assigns them.
         index[rows], shared = used + bins, tail or shared
         curves.append((position, used, group))
         used += n_own
@@ -1697,7 +1698,7 @@ class JointTables:
         for k, row in enumerate(plan.sides):
             for side in row:
                 sums = self._sums(side.column, plan.n_inputs + k)[side.levels]
-                if side.gap.stop:  # NEON: The group's own bins, which end with the shared ones.
+                if side.gap.stop:  # Drop zero-padded gap bins so own and shared bins are adjacent.
                     sums = np.delete(sums, side.gap)
                 if side.margins is not None:
                     # A tensor's statistic reads the whole grid of its margins' bins.

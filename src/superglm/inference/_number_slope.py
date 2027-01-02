@@ -64,7 +64,7 @@ def keep_averages(X: Any, specs: Mapping, interaction_specs: Mapping, weight: ND
             elif isinstance(ispec, NumericCategorical):
                 levels = [ispec._base_level, *ispec._non_base]
                 labels = _categorical_build_labels(column, specs[other], context=other)
-                # 0 denotes the base level, NEON: and the last place a blank that reads them all.
+                # 0 denotes the base level, and the trailing index an averaged blank row.
                 places = [*ispec._non_base, *[LEVEL] * len(ispec._blank_shares)]
                 column = _codes_against(labels, places) + 1
                 own_level = np.where(column < len(levels), its, 0.0)
@@ -100,8 +100,8 @@ def _open_levels(
 def _average(ispec: Any, column: NDArray, weight: NDArray) -> NDArray:
     """Return the weighted mean per-unit contribution of ``ispec`` per coefficient.
 
-    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base and,
-    NEON: past the levels, a blank that reads each level by its share).
+    ``column`` holds numeric partner values or 1-based non-base level codes (0 for the base
+    and, past the non-base levels, an averaged blank reading each level by its share).
     """
     if isinstance(ispec, SplineNumeric):
         return ispec.average_slope_row(column, weight)

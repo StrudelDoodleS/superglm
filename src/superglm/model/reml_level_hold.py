@@ -468,7 +468,7 @@ class REMLLevelHold:
             if isinstance(spec, SplineCategorical):
                 curve, factor = spec.parent_names
                 levels = model._specs[factor]._non_base
-                # NEON: A blank that reads them all is no evidence for any one: coded as the base.
+                # An averaged blank row shares every level and identifies none; map it to base.
                 codes = np.minimum(level_codes(blocks[factor]), len(levels))
                 for place in np.setdiff1d(codes[given], codes[used]):
                     own = (name, levels[place]) if place < len(levels) else (curve, None)

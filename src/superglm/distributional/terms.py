@@ -1140,7 +1140,7 @@ def _blank_contrast(
 ) -> _BlankContrast:
     """Build the contrast giving ``term``'s blank-row effect on its reporting scale.
 
-    NEON: For a factor with per-level numeric slopes, evaluates the blank row at the numeric
+    For a factor with per-level numeric slopes, evaluates the blank row at the numeric
     partners' training averages alongside the other levels.
     """
     from superglm.features.interaction import average_numbers
@@ -1483,7 +1483,7 @@ def _prepare_term_effect(
     if getattr(spec, "_blank", None) is not None:
         at_blank = spec, _blank_contrast(fitted, parameter, term, state, spec, robust)
         if contrasts is not None and reads_average(spec):
-            # NEON: An averaged blank row reads its levels' slopes by share.
+            # An averaged blank row reads its levels' numeric slopes by share.
             effect[-1] = at_blank[1].value(beta)
     beside_it = None if grid is None else _population_columns(fitted, parameter, term, grid)
     if beside_it is not None:

@@ -27,10 +27,11 @@ One rule governs every term and both model classes:
   chance is excluded too (``claimless_stretches``), even when smoothing, a
   relativity cap, or a shape rule fixes the fitted curve there. If every row
   would be excluded, all stay.
-- NEON: A blank that reads a factor's average reads every level's slope, curve or cell in a pair
-  by the same shares (``factor_shares``), so it predicts the average of its levels' predictors. A
-  cell of two factors without an estimate enters at the additive fit to the others
-  (``interaction.blank_weights``).
+- In an interaction, a blank reading a factor's average weights every level's
+  slope, curve or cell by the same shares (``factor_shares``), predicting the
+  share-weighted average of its levels' linear predictors. In a two-factor
+  interaction, any pair without an estimate enters at the weighted least-squares
+  additive fit to the estimated pairs (``interaction.blank_weights``).
 - Who holds a level: with too little evidence, no term holds it and blank rows
   read the term's average; if another uncapped categorical or two-value numeric
   column without blanks marks the same rows, that term holds it; if several
@@ -553,7 +554,7 @@ def placed(index: NDArray, kept: NDArray[np.bool_], at: int) -> NDArray:
 
 
 def coded_support(codes: NDArray, blank: NDArray, rows: NDArray, index: Any = 0) -> tuple:
-    """NEON: Build distinct-row support ``(B_unique, bin_idx)`` placing ``rows[index]`` on ``blank``.
+    """Build distinct-row support ``(B_unique, bin_idx)`` placing ``rows[index]`` on ``blank``.
 
     Non-blank rows use one-hot columns for ``codes >= 0`` and an all-zero row for ``-1``.
     """
@@ -564,9 +565,10 @@ def coded_support(codes: NDArray, blank: NDArray, rows: NDArray, index: Any = 0)
 
 
 def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
-    """NEON: Return per-row codes for a factor or pair of factors with averaged blanks, or ``None``.
+    """Return per-row codes for a factor or factor pair with averaged blanks, or ``None``.
 
-    NEON: Columns map to ``0..k-1``, rows with none to ``k``, and blank rows to ``-1``.
+    Emitted columns map to ``0..k-1``, the zero row maps to ``k``, and averaged blank rows
+    map to ``-1``.
     """
     pair = hasattr(spec, "_pairs") and hasattr(matrix, "bin_idx")
     if not pair and not (reads_average(spec) and spec._term_kind == "categorical"):
@@ -577,13 +579,13 @@ def averaged_codes(matrix: Any, spec: Any) -> NDArray | None:
 def level_codes(matrix: Any) -> NDArray:
     """Return each row's level index in a factor block, with ``n_cols`` on the base level.
 
-    NEON: A blank that reads the factor's average has ``n_cols + 1``.
+    An averaged blank row is coded ``n_cols + 1``.
     """
     return matrix.bin_idx if hasattr(matrix, "bin_idx") else matrix.codes
 
 
 def factor_shares(pair: Any, parents: Mapping) -> dict[Hashable, NDArray[np.float64]]:
-    """NEON: Return the level shares a blank takes in ``pair``, by averaged factor among ``parents``."""
+    """Return averaged-blank level shares for ``pair``, keyed by each averaged parent factor."""
     factors = {name: parents[name] for name in getattr(pair, "parent_names", ()) if name in parents}
     return {
         name: spec._blank.row
@@ -593,10 +595,10 @@ def factor_shares(pair: Any, parents: Mapping) -> dict[Hashable, NDArray[np.floa
 
 
 def level_parts(pair: Any, labels: NDArray) -> Iterator[tuple[Any, NDArray]]:
-    """NEON: Yield each non-base level of ``pair``'s factor with the part of it every row reads.
+    """Yield each non-base level of ``pair``'s factor with its per-row participation weight.
 
-    NEON: All of it on the level's own rows and, on a blank that reads the factor's average, the
-    level's share (``pair._blank_shares``; none on a model saved before pairs kept the shares).
+    Rows on the level take ``1.0`` (or ``True`` when no blank shares exist) and averaged
+    blank rows take the level's share from ``pair._blank_shares``.
     """
     shares = pair._blank_shares.get(pair.cat_name)
     blank = shares is not None and labels == LEVEL

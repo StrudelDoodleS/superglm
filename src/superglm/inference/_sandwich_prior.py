@@ -209,7 +209,7 @@ class LevelShares:
                 n_levels = matrix.shape[1] + 1
                 first = add(np.where(averaged < 0, n_levels, averaged), n_levels + 1)
                 shared[name] = averaged < 0
-                based = name in model._specs  # NEON: Past a pair's cells lies no cell.
+                based = name in model._specs  # Interaction cells have no trailing base level.
                 self.terms.append((name, first, n_levels - (not based), based))
             elif type(matrix) in ONE_HOT_CODE_TYPES or isinstance(matrix, FactorSmoothGroupMatrix):
                 first = add(

@@ -721,7 +721,7 @@ def _cross_block(name: str, spec, specs: dict, groups, record: _Record, intercep
                 found[index1[a], index2[b]] = True
         return found
 
-    # NEON: A model saved by an earlier release lists averaged blank rows among its cells.
+    # Older saved models may include averaged blank rows in ``occupied``; strip them here.
     occ = mask(occupied) & ~averaged_cells(first, second, (len(index1), len(index2)))
     healthy = occ & ~mask(held)
     healthy[[index1[a] for a in out1 if a in index1]] = False
@@ -1132,7 +1132,7 @@ def _design_record(model, y: NDArray, sample_weight: NDArray) -> _Record:
         bounded[name] = b
         (codes1, labels1), (codes2, labels2) = cast(list, parents)
         n2 = len(labels2)
-        # NEON: Blank rows that read an average are coded -1 and are in no cell.
+        # Blank rows reading a factor's average are coded -1 and belong to no crossed cell.
         crossed = np.where((codes1 < 0) | (codes2 < 0), -1, codes1 * n2 + codes2)
         live, by_boundary = _crossed_boundary_flags(
             crossed,

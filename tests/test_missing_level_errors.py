@@ -273,8 +273,8 @@ def with_holes(n=2400):
 def test_only_what_the_rows_leave_open_has_no_error_beside_blanks(missing):
     """Estimability checks withhold errors only on empty or separated cells, never on valid blanks.
 
-    NEON: A blank ``region`` without a level is valid too: it reads only cells with claims. NEON: A
-    blank curve contributes 1.0 to a pair: zero contribution and zero error.
+    An averaged blank ``region`` is also estimable because it weights only estimated cells; a
+    blank spline contributes 1.0 (zero log contribution and zero SE) to the pair.
     """
     X, y = with_holes()
     region, fuel = sg.cat("region", base="A", missing=missing), sg.cat("fuel", base="d")
@@ -304,10 +304,10 @@ def test_only_what_the_rows_leave_open_has_no_error_beside_blanks(missing):
 
 
 def test_a_blank_beside_many_levels_has_the_error_of_the_average_it_reads():
-    """NEON: A pair of 64 cells or more is read by each row's cell, and a blank is in none of them.
+    """Averaged blanks on a wide (>= 64 cells) crossing keep the share-weighted average SE.
 
-    If this fails, the blank's price is the average of its levels' and its standard error is that
-    of a row in no cell, four times too large.
+    Without excluding averaged blank rows from single-cell coding, the blank's standard error
+    reflects a row in no cell rather than the levels' average, four times too large.
     """
     rng = np.random.default_rng(3)
     region, cover = rng.integers(0, 10, (2, 8000)).astype(str).astype(object)

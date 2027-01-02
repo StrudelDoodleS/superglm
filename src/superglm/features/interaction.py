@@ -693,7 +693,7 @@ class SplineCategorical:
     _given: Any = (None, None)
     # Whether either parent opts in to blank values (``_zero_where_unpaired``).
     _reads_blanks: bool = False
-    # NEON: Level shares a blank reads, by factor (``missing.factor_shares``); none in an older save.
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
     _blank_shares: Mapping = {}
     # (axis position, level label) pairs from an ordered spline parent for range formatting.
     _axis_names: tuple = ()
@@ -1095,11 +1095,12 @@ class SplineCategorical:
     def _with_shared_blanks(
         self, groups: list[GroupInfo], x_cat: NDArray, x_spline: NDArray
     ) -> list[GroupInfo]:
-        """NEON: Add the blank rows that read the factor's average to every level they share.
+        """Append averaged blank rows to every participating level's curve support.
 
-        NEON: A level's curve is declared and held on its own rows before this: a blank row tells
-        no level where its responses are. ``x_spline`` is what the fit reads, a bin's value there.
-        Each level gains one support row per distinct value of a blank row, as ``predict`` reads it.
+        Each level's curve is declared and held on its own rows beforehand so blank rows do
+        not alter a level's response range. ``x_spline`` carries the covariate values read by
+        the fit (bin values when binned), adding one scaled support row per distinct blank
+        covariate value to match ``predict``.
         """
         shares, blank = self._blank_shares.get(self.cat_name), x_cat == LEVEL
         if shares is None or not np.any(blank):
@@ -1301,7 +1302,7 @@ class SplineCategorical:
         base = self._base_level
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
-        # NEON: A blank that reads the curve by its share tells of it too, where its own rows do not.
+        # Averaged blank rows with positive share also inform a level where its own rows separate.
         if (shares := self._blank_shares.get(self.cat_name)) is not None:
             for level, share in zip([*self._non_base, base], [*shares, 1.0 - shares.sum()]):
                 read = share > SHARED_RANK_POLICY.factor_rcond
@@ -1919,12 +1920,12 @@ class SplineCategorical:
         return out
 
     def curves_read(self, x: NDArray, beta: NDArray) -> NDArray:
-        """NEON: :meth:`level_log_deviations` and, last, what a blank that reads its levels reads."""
+        """Return :meth:`level_log_deviations` with the averaged blank column appended last."""
         curves, shares = self.level_log_deviations(x, beta), self._blank_shares.get(self.cat_name)
         return curves if shares is None else np.column_stack([curves, curves @ shares])
 
     def _curve_of(self, labels: NDArray) -> NDArray[np.intp]:
-        """NEON: Return each resolved label's column of :meth:`curves_read`, or -1 for no curve."""
+        """Return each resolved label's column index in :meth:`curves_read`, or ``-1`` if absent."""
         index = np.full(len(labels), -1, dtype=np.intp)
         for j, level in enumerate([*self._non_base, *[LEVEL] * len(self._blank_shares)]):
             index[np.flatnonzero(labels == level)] = j
@@ -1940,12 +1941,11 @@ class SplineCategorical:
         return np.where(index < len(self._non_base), index, -1)
 
     def banded_deviation(self, band: NDArray, x_cat: NDArray, cells: NDArray) -> NDArray:
-        """Each row's cell: ``cells[band, j]`` for a row of non-base level ``j``, 0 for any other.
-        NEON: A blank that reads the factor's average reads the levels' cells by their shares.
+        """Return ``cells[band, j]`` for non-base level ``j``, 0 for base, or blank average.
 
-        ``cells`` is ``(bands, len(non_base))`` in ``_non_base`` order and
-        ``band`` gives each row's band; the row's level is the one its curve
-        would have been read for (``level_parts``).
+        Averaged blank rows weight the non-base cells by their factor shares. ``cells`` has
+        shape ``(bands, len(non_base))`` in ``_non_base`` order and ``band`` gives each row's
+        band; participation weights come from ``level_parts()``.
         """
         out = np.zeros(len(band), dtype=np.float64)
         for j, (_, part) in enumerate(level_parts(self, _level_labels(self, x_cat))):
@@ -1975,12 +1975,12 @@ class SplineCategorical:
 
 
 def _held_to_level_range(spec: Any, level: Hashable, x: Any) -> Any:
-    """NEON: ``x`` as ``level``'s curve reads it, on its own rows and on a blank that shares it.
+    """Return ``x`` clamped to ``level``'s held range, for both own rows and averaged blanks.
 
-    A ``NumericCategorical`` or ``PolynomialCategorical`` level whose curve
-    separates (``separation.separated_slopes``) is held beyond its rows'
-    range, as ``extrapolation="clip"`` holds a spline.  A model saved before 0.41
-    has no such record and predicts as it did.
+    A ``NumericCategorical`` or ``PolynomialCategorical`` level whose curve separates
+    (``separation.separated_slopes``) is held beyond its training range, as
+    ``extrapolation="clip"`` holds a spline. Older saves without ``_separated_ranges``
+    return ``x`` unchanged.
     """
     ranges = getattr(spec, "_separated_ranges", None) or {}
     return np.clip(x, *ranges[level]) if level in ranges else x
@@ -2003,7 +2003,7 @@ class PolynomialCategorical:
     is attempted.
     """
 
-    # NEON: Level shares a blank reads, by factor (``missing.factor_shares``); none in an older save.
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
     _blank_shares: Mapping = {}
 
     def __init__(self, poly_name: str, cat_name: str):
@@ -2036,7 +2036,7 @@ class PolynomialCategorical:
         return self._poly.transform(x_poly)
 
     def _level_basis(self, level: Hashable, x_poly: NDArray, P: NDArray) -> NDArray:
-        """NEON: ``level``'s basis at ``x_poly``: ``P``, or read again where its range is held."""
+        """Return ``level``'s polynomial basis at ``x_poly``, re-evaluating ``P`` if range-held."""
         held = _held_to_level_range(self, level, x_poly)
         return P if held is x_poly else self._poly_basis(held)
 
@@ -2171,7 +2171,7 @@ class NumericCategorical:
     # Fitted numeric average (where the factor's levels are reported) and display step;
     # ``None`` when absent from an older save, in which case levels are reported at 0.
     _number: NumberScale | None = None
-    # NEON: Level shares a blank reads, by factor (``missing.factor_shares``); none in an older save.
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
     _blank_shares: Mapping = {}
 
     def __init__(self, num_name: str, cat_name: str):
@@ -2272,7 +2272,7 @@ class NumericCategorical:
         return out
 
     def by_level(self, slopes: NDArray) -> dict[Any, float]:
-        """NEON: Return each non-base level's number of ``slopes`` and, where a blank reads them, its."""
+        """Return each non-base level's value from ``slopes``, plus the averaged blank if active."""
         levels, shares = self._non_base, self._blank_shares.get(self.cat_name)
         if shares is not None:
             levels, slopes = [*levels, LEVEL], np.append(slopes, shares @ slopes)
@@ -2326,7 +2326,7 @@ def average_note(name: Any, interaction_specs: Any) -> str:
 def slopes_at_averages(
     name: Any, interaction_specs: Any, groups: Any, beta: NDArray
 ) -> dict[Any, float]:
-    """NEON: Return the total log-effect shift at ``average_numbers``, by non-base level and blank."""
+    """Return total log-effect shifts at ``average_numbers``, keyed by non-base level and blank."""
     added: dict[Any, float] = {}
     for pair, average in average_numbers(name, interaction_specs).items():
         slopes = np.concatenate([beta[g.sl] for g in groups if g.feature_name == pair])
@@ -2360,19 +2360,21 @@ def _pair_codes(
 def blank_weights(
     shares: Sequence[NDArray], mass: NDArray, told: NDArray[np.bool_]
 ) -> tuple[NDArray, NDArray, NDArray]:
-    """NEON: Return every pair with a blank of two factors, its cell weights, and whether it is open.
+    """Return blank-pair indices, cell weights and undetermined flags for a two-factor crossing.
 
-    NEON: ``shares`` holds each factor's share of its levels for a blank, ``mass`` the weight of
-    each pair's rows and ``told`` the pairs with an estimate; base levels come first and a blank
-    last. The pairs with a blank are given by their places in ``told``. A blank reads the cells by
-    its shares, with any other cell at the value of the additive two-way fit by least squares to the
-    others, weighted by ``mass`` (estimable marginal means: Searle, Speed and Milliken, Am. Stat.
-    34(4), 1980). Its weights then keep both factors' shares, so its design row is that sum of the
-    cells' own rows. A level with rows beside a blank alone keeps its own effect there, and its cells
-    differ as the others' do; one with rows but no estimate is left to its own effect. A pair is open
-    where the cells fall into parts with no level in common and its shares differ between them: no
-    row tells the parts' levels apart. So is a level whose claims are all beside a blank, beside that
-    blank: it shares its effect there with a cell.
+    ``shares`` holds each factor's level shares for a blank (base first), ``mass`` holds
+    each pair's row weight, and ``told`` marks pairs with informative rows (base first,
+    blank last). Returned ``pairs`` index the blank entries of ``told``.
+
+    Each blank weights estimated cells by its factor shares, substituting the
+    ``mass``-weighted least-squares additive two-way fit to the estimated cells for any
+    unestimated cell (estimable marginal means: Searle, Speed and Milliken, *Am. Stat.*
+    34(4), 1980). The resulting cell weights preserve both parents' shares, so a blank's
+    design row is that weighted sum of cell rows. A level seen only beside blanks keeps its
+    own effect there while its missing cells take the other levels' pattern; a level with
+    rows but no informative non-blank cell is left to its own effect. A blank pair is marked
+    open when estimated cells split into disconnected components whose shares differ, or
+    when a level's informative rows all occur beside that blank.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -2476,9 +2478,9 @@ class CategoricalInteraction:
     _given: Any = (None, None)
     # Mask of averaged blank pairs left undetermined at fit time (``blank_weights``), or None.
     _open_blanks_at_fit: NDArray | None = None
-    # NEON: Level shares a blank reads, by factor (``missing.factor_shares``); none in an older save.
+    # Level shares read by averaged blanks, keyed by parent name (empty in older saves).
     _blank_shares: Mapping = {}
-    # NEON: Sparse design row of every pair of levels, by ``_pair_places``, where a blank reads them.
+    # Sparse design rows for all level pairs ordered by ``_pair_places``, including blank pairs.
     _pair_rows: Any = None
 
     def __init__(
@@ -2572,17 +2574,18 @@ class CategoricalInteraction:
             mass = np.bincount(place, weight, size).reshape(told.shape)
             pairs, weights, is_open = blank_weights(self.full_shares(), mass, told)
             read = sp.csr_matrix(weights[:, 1:, 1:].reshape(len(pairs), -1)[:, column >= 0])
-            code_of[code_of < 0] = width  # NEON: The zero row, then those of pairs with a blank.
+            code_of[code_of < 0] = width  # Zero row, followed by rows for pairs with a blank.
             code_of[pairs] = width + 1 + np.arange(len(pairs))
             self._pair_rows = sp.vstack([sp.eye(width + 1, width), read], format="csr")[code_of]
             if is_open.any():
                 is_open = np.isin(np.arange(size), pairs[is_open]).reshape(told.shape)
                 self._open_blanks_at_fit = is_open
                 warn_feature(
-                    "NEON: the pairs of levels with claims do not settle the price of every blank: "
-                    "they fall into groups with no level in common, or the claims of a level are all "
-                    "beside a blank. Such a price depends on the base levels and has no standard "
-                    "error. Use missing='level' to give blanks an estimate of their own.",
+                    "informative level pairs do not determine every blank-row prediction: they "
+                    "split into disconnected groups sharing no level, or a level's informative "
+                    "rows all occur beside a blank. Those blank-row predictions depend on the "
+                    "base levels and carry no standard error. Refit with missing='level' to "
+                    "estimate blank rows separately.",
                     f"{self.cat1_name}:{self.cat2_name}",
                 )
             if len(gap := np.flatnonzero(np.isin(place, pairs))):
@@ -2636,9 +2639,9 @@ class CategoricalInteraction:
         #   non-base level of one parent sits on the other parent's non-base grid, its
         #   main effect matches the sum of its occupied cells on every non-blank row.
         #   Dropping one cell per nested level matches earliest-representative zeroing
-        #   without forcing the dense streamed-QR fallback. NEON: Blank rows that read the
-        #   average change nothing here: they read a sum of the occupied cells' rows, and where
-        #   they do not (``blank_weights``) what they add is a main effect, which stays.
+        #   without forcing the dense streamed-QR fallback. Averaged blank rows do not affect
+        #   this rule: they combine occupied cell rows, and any residual from ``blank_weights``
+        #   lies in the retained main-effect space.
         # A grid with no occupied cell, or where the alias rule would empty the block,
         # keeps its columns and leaves rank handling to the solver.
         self._all_pairs, n_pairs = list(self._pairs), len(self._pairs)
@@ -2722,9 +2725,10 @@ class CategoricalInteraction:
         return never
 
     def _pair_places(self, x_cat1: NDArray, x_cat2: NDArray) -> NDArray[np.intp]:
-        """NEON: Return each row's place ``i * (n_2 + 1) + j`` among the pairs of levels.
+        """Return each row's flat index ``i * (len(_non_base2) + 2) + j`` in the full pair grid.
 
-        NEON: Each factor's base comes first, and a blank that reads its levels after them all.
+        Each axis places base at ``0``, non-base levels at ``1..len(_non_base)``, and an
+        averaged blank at the trailing slot ``len(_non_base) + 1``.
         """
         one, two = (
             _codes_against(labels, [*own, *[LEVEL] * (name in self._blank_shares)]) + 1
@@ -2735,7 +2739,7 @@ class CategoricalInteraction:
         return one * (len(self._non_base2) + 2) + two
 
     def full_shares(self) -> list[NDArray[np.float64]]:
-        """NEON: Return each factor's shares of a blank, base level first; all base where it has none."""
+        """Return each parent's blank-row level shares with base first (``[1, 0, ...]`` if none)."""
         sides = zip(self.parent_names, (self._non_base1, self._non_base2), strict=True)
         own = [self._blank_shares.get(name, np.zeros(len(levels))) for name, levels in sides]
         return [np.append(1.0 - its.sum(), its) for its in own]

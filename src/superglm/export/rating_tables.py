@@ -1059,11 +1059,12 @@ def _as_listed(table: pd.DataFrame, spec: Any, axis: int, spell: Callable) -> pd
 def with_blank_cells(
     block: InteractionTableBlock, model: Any, spell: Callable = as_cell
 ) -> InteractionTableBlock:
-    """Return ``block`` with ``"(missing)"`` entries, notes and each categorical parent's main-table levels.
+    """Return ``block`` with ``"(missing)"`` entries, notes and parent main-table levels.
 
-    NEON: Gives a factor whose blanks read the average, beside a curve, an entry
-    averaged over its levels, by share and on the link scale (``pair_block`` gives two factors
-    theirs). Appends ``1.0`` ``"(missing)"`` entries for other parents that opt in to blanks (or a training-average note for numeric slopes), then aligns each ``Categorical``
+    For a spline-by-categorical pair with averaged blanks, adds a ``"(missing)"`` column
+    averaging the non-base levels by share on the link scale (``pair_block`` handles
+    categorical pairs). Appends no-effect ``"(missing)"`` entries for other opted-in parents
+    (or a training-average note for numeric slopes), then aligns each ``Categorical``
     parent's axis to its main table via ``_as_listed`` using ``spell``. Leaves
     ``FactorSmooth`` blocks unchanged because prediction refuses blanks there.
     """
@@ -1097,7 +1098,7 @@ def pair_block(model: Any, name: str, raw: dict, sign: float = 1.0) -> Interacti
     """Build a categorical-interaction cell block keyed on raw fitted levels.
 
     On multiplicative links, ``sign=-1.0`` tabulates reciprocal factors (``1 / factor``).
-    NEON: A factor whose blanks read the average gets a ``"(missing)"`` row or column.
+    Each factor whose blanks read the levels' average gets a ``"(missing)"`` row or column.
     """
     # Look up by level pair rather than "level1:level2" strings, which collide if a level contains a colon.
     shown, ispec = shown_on(model), model._interaction_specs[name]
@@ -1105,7 +1106,7 @@ def pair_block(model: Any, name: str, raw: dict, sign: float = 1.0) -> Interacti
     cells = interaction_cells(raw, "log_relativities" if shown.adds else "relativities")
     levels1, levels2, none = raw["levels1"], raw["levels2"], shown.no_effect
     values = [[cells.get((one, two), none) ** sign for two in levels2] for one in levels1]
-    if ispec._blank_shares:  # NEON: Every pair of levels, in the order of ``_pair_places``.
+    if ispec._blank_shares:  # All level pairs ordered as in ``_pair_places``.
         logs = interaction_cells(raw, "log_relativities")
         read = shown.to_display(ispec._pair_rows @ [logs[pair] for pair in ispec._pairs])
         read = read.reshape(-1, len(levels2) + 1) ** sign
@@ -1959,9 +1960,10 @@ def _number_by_factor_block(
         )
         if parent in ispec._blank_shares:
             raise NotImplementedError(
-                f"NEON: Interaction {name!r} cannot be exported: a blank {parent!r} reads the "
-                f"slopes of its levels, which stop at their own ends ({ranges}), so no one factor "
-                "gives its row. Predict with model.predict, or use missing='level'."
+                f"Interaction {name!r} cannot be exported: a blank {parent!r} averages its "
+                f"levels' slopes, which are clamped to separate ranges ({ranges}), so no single "
+                f"per-unit factor represents that row. Use model.predict(), or refit {parent!r} "
+                "with missing='level'."
             )
         block = replace(
             block,

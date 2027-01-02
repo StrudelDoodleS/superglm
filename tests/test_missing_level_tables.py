@@ -194,9 +194,9 @@ def test_tables_and_c_give_a_factors_blank_the_average_of_its_levels(kind, tmp_p
 
 @pytest.mark.skipif(CC is None, reason="no C compiler (cc, gcc or clang) here")
 def test_to_c_gives_a_spelling_grouped_with_the_blanks_their_average(tmp_path):
-    """NEON: "UNK" is grouped with the blanks, and beside a curve it reads the levels' average too.
+    """``to_c()`` scores a label grouped into ``(missing)`` at the share-weighted curve average.
 
-    If this fails, the C function prices it on the base level's curve, here 8% off.
+    Otherwise the generated C code evaluates ``"UNK"`` on the base level's curve, 8% off here.
     """
     X, y, rows = crossed_book()
     X = X.assign(age=X.age.fillna(30.0), region=X.region.replace("C", "UNK"))

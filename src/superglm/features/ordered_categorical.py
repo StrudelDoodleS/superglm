@@ -2155,11 +2155,12 @@ def resolve_interaction_parent(spec: Any, x: NDArray) -> tuple[Any, NDArray]:
     validation, and score mapping its own ``build``/``transform`` apply.
     A term carrying ``specials=`` cannot parent an interaction: a special is
     a free level with no position on the spline axis, so there is no single
-    marginal smooth to cross with. NEON: Categorical blanks resolve to their label
-    (giving cells or a curve when fitted, or every level's by its share when averaged); linear numeric
-    blanks evaluate at their training average; smooth, polynomial and ordered
-    blanks stay ``NaN`` so the interaction contributes 1.0. A separated ``Numeric``
-    clamps values past its single off-boundary value to that value.
+    marginal smooth to cross with. Categorical blanks resolve to their label
+    (giving their own cells or curve when fitted, or averaging all levels by
+    share when unestimated); linear numeric blanks evaluate at their training
+    average; smooth, polynomial and ordered blanks stay ``NaN`` so the
+    interaction contributes 1.0. A separated ``Numeric`` clamps values past its
+    single off-boundary value to that value.
     """
     if isinstance(spec, Numeric):
         return spec, spec._centred_values(x)

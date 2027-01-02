@@ -907,7 +907,7 @@ class _BlockWeightCache:
         return permuted
 
     def shared_rows_gram(self, left: SharedRows, right: SharedRows, W: NDArray) -> NDArray:
-        """NEON: ``basis' W basis`` over the rows two levels share, formed once for all such pairs."""
+        """Return ``basis' W basis`` on shared tail rows, cached across level pairs sharing them."""
         both = left.basis, left.codes, right.basis, right.codes  # Codes are of one set of rows.
         store, key = self._shared_rows, tuple(map(id, (*both, W)))
         return self._once(store, key, lambda: _support_support_raw_cross(*both, W[left.rows]))[0]
@@ -2309,7 +2309,7 @@ def _cross_gram_spline_categorical_spline_categorical(
     tails = level_tails(gm_i, gm_j)
     if tails is not None and None in tails:
         return np.zeros((gm_i.shape[1], gm_j.shape[1]))
-    if tails is not None:  # NEON: They share rows, and nothing else.
+    if tails is not None:  # Disjoint own rows; only the shared tail rows overlap.
         raw = (cache or _BlockWeightCache()).shared_rows_gram(*tails, W)
         return tails[0].scale * tails[1].scale * (gm_i.R_inv.T @ raw @ gm_j.R_inv)
     same_cat_parent = getattr(gm_i, "spline_cat_feature", None) is not None and getattr(

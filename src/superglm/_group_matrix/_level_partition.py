@@ -1,6 +1,7 @@
 """Construction-time certificates for disjoint categorical row supports.
 
-NEON: Levels may also share one set of rows whole, their tail, as blank rows that read every level.
+Levels may also share one trailing set of rows as a whole (their tail), such as
+averaged blank rows that read every level.
 """
 
 from __future__ import annotations
@@ -26,10 +27,11 @@ def _level_types():
 
 
 class SharedRows(NamedTuple):
-    """NEON: The rows a level shares with others, as its group reads them: ``scale * basis[codes]``.
+    """Trailing rows shared across levels, evaluated as ``scale * basis[codes]``.
 
-    NEON: They alone read the group's support from ``start`` to its end. Groups that read them by the
-    same codes hold one ``codes`` array, and those whose rows there are proportional one ``basis``.
+    These rows alone read the group's row support from ``start`` to the end. Groups
+    sharing identical index assignments reuse one ``codes`` array, and groups with
+    proportional tail rows reuse one ``basis``.
     """
 
     rows: np.ndarray
@@ -67,9 +69,9 @@ def certify_level_partitions(groups, n: int, *, shared_only: bool = False) -> No
     """Certify actual supports once, at the scalar design builder boundary.
 
     Labels only propose partitions. Equal labels must have equal rows; different
-    labels must have disjoint rows, tested against one transient n-byte bitmap. NEON: Except
-    for one set of rows that several levels may share whole, as blank rows that read every level;
-    with ``shared_only``, only levels that do share one are certified.
+    labels must have disjoint rows, tested against one transient n-byte bitmap, except
+    for one shared tail of rows read as a whole by multiple levels (such as averaged
+    blank rows); with ``shared_only=True``, only partitions that share a tail are certified.
     On refusal the entire candidate keeps its ordinary intersection path. On
     acceptance equal supports share immutable bytes-backed indices, whose
     identity, backing, shape and dtype can subsequently be checked in O(1).
@@ -117,7 +119,7 @@ def certify_level_partitions(groups, n: int, *, shared_only: bool = False) -> No
 
 
 def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
-    """NEON: Return each group's ``SharedRows`` by id, ``None`` unless the shared rows are one set."""
+    """Return ``SharedRows`` keyed by ``id(group)``, or ``None`` if shared tails are invalid."""
     shared, tails = np.flatnonzero(twice), {}
     places = ((group, twice[rows]) for same_level, rows in members for group in same_level)
     for group, at in places if len(shared) else ():
@@ -131,7 +133,7 @@ def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
             return None
         codes, basis = codes - first, group.B_unique[first:]
         codes = next((t.codes for t in tails.values() if np.array_equal(t.codes, codes)), codes)
-        # NEON: Two shares of one basis, each over its largest entry, are six roundings apart.
+        # Two scaled copies of one basis, each divided by its largest entry, agree within 8u.
         scale = float(basis.flat[np.argmax(np.abs(basis))]) or 1.0
         basis = basis / scale
         basis = next((t.basis for t in tails.values() if _alike(t.basis, basis)), basis)
@@ -162,7 +164,7 @@ def has_ascending_rows(group) -> bool:
 
 
 def level_tail(group) -> SharedRows | None:
-    """NEON: The rows a certified level shares with others, or ``None``."""
+    """Return the shared trailing rows of a certified level group, or ``None``."""
     return group._level_support.tail if has_ascending_rows(group) else None
 
 
@@ -173,7 +175,7 @@ def certified_disjoint(left, right) -> bool:
 
 
 def level_tails(left, right) -> tuple | None:
-    """NEON: Return both tails of two different levels certified in one partition, or ``None``."""
+    """Return both shared tails for two distinct levels in one certified partition, or ``None``."""
     a: Any = getattr(left, "_level_support", None)
     b: Any = getattr(right, "_level_support", None)
     if (

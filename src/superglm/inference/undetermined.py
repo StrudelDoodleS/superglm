@@ -202,10 +202,11 @@ class Found:
 class _Factor:
     """Integer-coded categorical levels across sides (0 for base, fitted levels, then unseen).
 
-    NEON: A last entry of ``labels`` and of each mask is a blank's own effect, which no mask opens.
-    ``open`` maps each cause to a boolean mask over ``labels``; ``routed`` marks rows on
-    each side whose unseen label was mapped onto a configured group. ``crossed`` holds
-    the codes used inside interactions, where averaged blank rows act like the base.
+    The trailing entry of ``labels`` and each mask represents an averaged blank's own
+    effect, which no factor-level mask marks open. ``open`` maps each cause to a boolean mask
+    over ``labels``; ``routed`` marks rows on each side whose unseen label mapped onto a
+    configured group. ``crossed`` holds the codes used inside interactions, where averaged
+    blank rows act like the base.
     """
 
     name: Any
@@ -562,10 +563,10 @@ def _level_causes(factor: _Factor, axis: int) -> list[_Cause]:
 def _cell_causes(
     name: Any, spec: CategoricalInteraction, one: _Factor, two: _Factor, parts: bool
 ) -> list[_Cause]:
-    """NEON: Return the causes of a pair's undetermined cells, for whole rows or (``parts``) terms.
+    """Return causes of undetermined interaction cells for whole rows or (``parts``) terms.
 
-    NEON: A whole row with a blank reads cells with an estimate alone, but the blank's own effect
-    of a factor reads each level's beside the other base, by its share.
+    Whole rows with an averaged blank read only estimated cells, whereas a factor's own
+    blank term effect reads each level beside the other parent's base by share.
     """
     from superglm.model.estimability_ops import PREDICTION_TOLERANCE
 
@@ -638,8 +639,8 @@ def _open_cells(
     crossed = isinstance(spec, CategoricalInteraction)
     read = own = one.crossed, crossed_with
     if getattr(spec, "_blank_shares", None):
-        # NEON: The pair reads a blank as its factors do. -1 is a blank's own effect: it reads each
-        # level's beside the base, which the blank's row there may not, so the two do not cancel.
+        # The interaction evaluates blanks using factor codes; ``-1`` marks a factor's own blank
+        # effect (each level beside the other base), which need not cancel with the blank row.
         read, held = (one.codes, others), read
         own = tuple([np.where(i == j, i, -1) for i, j in zip(*its)] for its in zip(read, held))
     figures: dict[Any, list] = {one.name: [], second: [], name: []} if found.parts else {ROW: []}

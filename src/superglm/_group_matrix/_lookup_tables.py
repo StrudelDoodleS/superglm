@@ -18,8 +18,9 @@ row pass reduces to sweeps over the term index columns:
 
 Consecutive spline-by-category levels with disjoint rows merge into one term
 (their table stacks the levels' rows; a row outside every level reads a zero
-row).  NEON: Rows that several levels share whole, as blank rows do, are one more stretch of that
-table, which reads all of those levels (``_level_partition.SharedRows``).
+row).  Rows that several levels share as a whole (such as averaged blank rows)
+form an additional stretch of that table reading all participating levels
+(``_level_partition.SharedRows``).
 The structural plan (:func:`lookup_plan`) depends on the design and the
 effective memory budget (``resolve_max_memory``); it is held in the design's
 ``_structured_layout_cache`` (owner: the ``DesignMatrix``; lifetime: one fit,
@@ -139,7 +140,7 @@ class _Term:
     hi: NDArray  # (m_t,) int32 window stop (raw rows if raw_read, else p_t)
     offset: NDArray  # (p_t,) the rows' common part: a design row is raw[k] + offset
     identity: bool = False  # a categorical: raw is the identity over a zero row
-    cells: bool = False  # NEON: raw + offset is that, over the rows of blanks that read many cells
+    cells: bool = False  # raw + offset leads with identity cells and zero row, then blank rows
 
 
 @dataclass
@@ -150,7 +151,7 @@ class _LevelRun:
     tables: list[NDArray] = field(default_factory=list)
     columns: list[NDArray] = field(default_factory=list)
     next: int = 0  # first stacked-table row of the next level
-    tails: list[SharedRows | None] = field(default_factory=list)  # NEON: what each level shares
+    tails: list[SharedRows | None] = field(default_factory=list)  # shared tail rows per level
 
 
 @dataclass(frozen=True)
@@ -333,9 +334,9 @@ def _sweep_bounds(dm) -> tuple[int, int]:
 
 
 def _leads_with_cells(raw: NDArray, transform: NDArray) -> bool:
-    """NEON: Whether a support is the cells of two factors, a zero row, then several blanks' rows.
+    """Return whether a row support leads with cell indicators, a zero row, and multiple blank rows.
 
-    NEON: A factor alone has one blank row at most, and too few columns to gain.
+    A single factor has at most one blank row and too few columns to benefit from this path.
     """
     rows, width = raw.shape
     each = np.eye(width + 1, width)
@@ -407,7 +408,7 @@ def _build_plan(dm) -> LookupPlan | None:
         if run is None:
             return
         tables, codes = run.tables, run.codes
-        # NEON: Below the levels, for each set of shared rows, one row of all its levels a code.
+        # Below the individual levels, append one combined row per code for each shared-row set.
         stop, starts = run.next, {}
         for tail in {id(tail.codes): tail for tail in run.tails if tail}.values():
             codes[tail.rows], starts[id(tail.codes)] = stop + tail.codes, stop
