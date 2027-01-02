@@ -337,7 +337,7 @@ def reference_row(read: Sequence[Any], X: Any, offsets: Sequence[str] = ()) -> p
         values = frame.column_array(name)
         if name in offsets:
             row[name] = np.nanmedian(on_fitted_axis(read, name, values))
-        elif holds_dates(values) and _as_number(read, frame, name):
+        elif holds_dates(values) and row[name].notna()[0] and _as_number(read, frame, name):
             values = np.sort(values[~pd.isna(values)])
             row[name] = values[(len(values) - 1) // 2]
     return row

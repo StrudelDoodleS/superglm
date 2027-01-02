@@ -222,7 +222,7 @@ def test_whole_numbers_any_term_reads_as_levels_are_a_list(storage):
         assert mean == pytest.approx(model.predict(row)[0])
 
 
-@pytest.mark.parametrize("name", ["glm", "lss"])
+@pytest.mark.parametrize("name", ["glm", "lss", "lss, two spellings"])
 @pytest.mark.parametrize("opened", [None, "hour"])
 def test_levels_declared_as_whole_numbers_are_found_in_a_column_of_decimals(name, opened):
     """One blank in a column of whole numbers stores it as decimals; no row holds level 3."""
@@ -231,14 +231,16 @@ def test_levels_declared_as_whole_numbers_are_found_in_a_column_of_decimals(name
     if name == "glm":
         model, y = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0), RIDES
     else:
-        model, y = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=[sg.offset("zone")]), AMOUNT
+        scale = sg.offset("zone") if name == "lss" else sg.cat("zone")  # Its levels: 1.0 and 2.0.
+        model, y = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=[scale]), AMOUNT
     model.fit(wide, y, **({} if name == "glm" else {"lambdas": 1.0}))
     only = None if opened is None else [opened if name == "glm" else f"mean:{opened}"]
     session = edit(model, train_data=(wide, y), terms=only)
-    reply = _reply(session, [{}, {"zone": "3"}])
+    second = risk_row(session, 1)["values"]
+    reply = _reply(session, [{}, second if "two" in name else {"zone": "3"}])
     (feature,) = [each for each in reply["features"] if each["column"] == "zone"]
-    assert (feature["levels"], feature["reference"]) == (["1", "2", "3"], "1")
-    assert risk_row(session, 1)["values"]["zone"] == "2"
+    assert [float(level) for level in feature["levels"]] == [1.0, 2.0, 3.0]
+    assert feature["levels"][:2] == [feature["reference"], second["zone"]]
 
 
 @pytest.mark.parametrize("n", [1, 3])

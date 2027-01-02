@@ -12,6 +12,7 @@ from tests.editor.conftest import _open_session_page
 
 import superglm as sg
 from superglm.editor import edit
+from superglm.editor.explain import risk_row
 
 pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.browser
@@ -205,6 +206,50 @@ def test_typing_keeps_the_focus_while_an_answer_is_awaited_and_a_late_one_is_dro
         page.wait_for_timeout(100)
         assert page.evaluate(_ENDS)[3] == mean
         assert box.evaluate("node => node === document.activeElement")
+
+
+def test_a_random_training_row_never_replaces_a_newer_edit(chromium_browser):
+    with _explain(chromium_browser) as (page, session, model, reference):
+        rows = (risk_row(session, index) for index in range(50))
+        drawn = next(row for row in rows if row["values"]["hour"] == 3.0)
+        held = []
+        page.route("**/risk_row", lambda route: held.append(route))
+        with page.expect_request("**/risk_row"):
+            page.locator('#riskPanel [data-risk="a"][data-risk-action="book"]').click()
+        _set(page, "a", "hour", 17)
+        mean = _figure(model.predict(reference.assign(hour=17.0))[0])
+        assert page.evaluate(_TABLE)["A"][0] == mean
+        with page.expect_response("**/risk_row"):
+            held[0].fulfill(json=drawn)
+        page.wait_for_timeout(300)
+        assert page.evaluate(_TABLE)["A"][0] == mean
+
+
+@pytest.mark.parametrize("width", [639, 900, 1278, 1440])
+def test_long_names_keep_a_superlss_s_steps_inside_the_page(chromium_browser, width):
+    rng = np.random.default_rng(20270106)
+    X = pd.DataFrame({LONG: rng.uniform(0.0, 100.0, 300)})
+    terms = [sg.term(LONG, sg.Numeric())]
+    y = rng.gamma(4.0, np.exp(1.0 + X[LONG] / 80.0) / 4.0)
+    model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=terms).fit(X, y)
+    with ExitStack() as resources:
+        session, key = edit(model, train_data=(X, y)), f"mean:{LONG}"
+        page = _open_session_page(
+            resources,
+            chromium_browser,
+            session,
+            viewport={"width": width, "height": 900},
+            prepare=None,
+            first_term=key,
+            selected_term=key,
+        )
+        page.get_by_role("tab", name="Explain", exact=True).click()
+        page.locator("#riskPanel .risk-table tbody tr").first.wait_for()
+        _set(page, "a", LONG, 80)
+        beyond = page.locator("#riskPanel .risk-drivers-table").evaluate(
+            "t => t.getBoundingClientRect().right - t.parentElement.getBoundingClientRect().right"
+        )
+        assert beyond <= 1
 
 
 def test_a_curve_edited_by_hand_reads_as_held_beside_what_it_was(chromium_browser):

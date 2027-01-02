@@ -2021,7 +2021,10 @@ const riskHandlers = {
     patchRisks(withRiskValues(store.getState().view.risks, id, {}));
   },
   async onBookRow(id) {
+    const held = () => store.getState().view.risks.risks.find((risk) => risk.id === id)?.values;
+    const before = held();
     const values = await riskController.bookRow();
+    if (held() !== before) return; // The row was changed, filled or removed meanwhile.
     if (values) patchRisks(withRiskValues(store.getState().view.risks, id, values));
     else actions.showNotice("A training row could not be read: the editor's server did not answer. Try again.");
   },
