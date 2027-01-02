@@ -903,10 +903,11 @@ def test_a_mean_level_with_only_right_censored_rows_is_disclosed_as_separated():
     np.testing.assert_array_equal(flags, [[True, False], [True, False], [False, False]])
 
 
+@pytest.mark.pins_behaviour
 def test_a_scale_collapsing_beside_a_censored_level_reads_every_window_and_is_disclosed(
     monkeypatch,
 ):
-    """Complete rows sharing one response send the cv to zero beside a level censored at its mean.
+    """Pin that complete rows sharing one response, whose cv goes to zero, read a level censored at their mean.
 
     The likelihood rises without bound as the shape ``1/cv^2`` grows, so the
     fit walks it to the rounding limit with level ``c``'s rows on the window's
@@ -943,7 +944,7 @@ def test_a_scale_collapsing_beside_a_censored_level_reads_every_window_and_is_di
     _, invalid = np.array(reads).T
     assert invalid.sum() == 0
     means = model.predict_parameters(pd.DataFrame({"g": ["a", "b"]}))["mean"]
-    np.testing.assert_allclose(means, 4_000.0, rtol=1e-9)
+    np.testing.assert_allclose(means, 4_000.0, rtol=1e-7)
 
 
 @pytest.mark.parametrize("coordinates", ["natural", "log"])

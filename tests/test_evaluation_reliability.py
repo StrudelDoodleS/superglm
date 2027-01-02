@@ -811,13 +811,13 @@ def _exact_fit(case: str):
     X = pd.DataFrame({"g": np.zeros(20)})
     y = np.full(20, float(level))
     if family == "GammaLS":
-        # its CV is about 1e-21; this offset takes it below 1e-155, where the shape 1 / CV^2
-        # overflows to infinity
+        # its CV is about 1e-8 where the fit stops; this offset takes it below 1e-155, where the
+        # shape 1 / CV^2 overflows to infinity
         lss = GammaLS()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # its null model stops short on equal outcomes
             model = SuperLSS(lss, lss.mean(), lss.scale()).fit(X, y)
-        return model, X, y, {"offsets": {"scale": np.full(20, -320.0)}}
+        return model, X, y, {"offsets": {"scale": np.full(20, -360.0)}}
     law = sg.families.tweedie(p=float(family[7:])) if family.startswith("tweedie") else family
     return SuperGLM(family=law, features={}).fit(X, y), X, y, {}
 

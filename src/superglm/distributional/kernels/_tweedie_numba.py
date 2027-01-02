@@ -363,6 +363,16 @@ def _series_summary(
     if not math.isfinite(peak):
         return _series_failure(KERNEL_PEAK, terms)
 
+    # Refuse series needing more than ``max_terms`` before summing. Adjacent log-term ratios are
+    # convex in the index, so the trapezium upper-bounds the log drop over ``half`` steps below
+    # the mode and over ``half - 1`` steps above it. Below ``log_cutoff``, the upper side needs at
+    # least ``half`` terms and (with ``mode > max_terms - half``) the total exceeds ``max_terms``.
+    half = max_terms // 2
+    if mode > max_terms - half:
+        below = mode_lower_ratio + _log_adjacent_ratio(mode - half, zeta, alpha, coefficients)
+        if 0.5 * float(half) * below < (1.0 - 1e-6) * log_cutoff:
+            return _series_failure(KERNEL_MAX_TERMS, _ZERO_TERMS)
+
     mass = 1.0
     anchor_rho = math.nan
     anchor_p = math.nan

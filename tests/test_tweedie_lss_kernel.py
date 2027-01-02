@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from types import FunctionType, SimpleNamespace
 
 import numpy as np
@@ -481,6 +482,29 @@ def test_adversarial_grid_matches_frozen_characterization(
         case,
         derivative_order=derivative_order,
     )
+
+
+@pytest.mark.pins_behaviour
+@pytest.mark.parametrize("power", [1.05, 1.5, 1.95])
+@pytest.mark.parametrize("cutoff", [18.0, 37.0])
+def test_only_a_series_longer_than_the_limit_is_refused(power: float, cutoff: float) -> None:
+    """Pin that the pre-summation series-length check matches direct term counts down to one term.
+
+    Includes dispersion 0.42, where terms below the mode end before those above it; a loose bound
+    would refuse valid series or miss ones exceeding ``max_terms``.
+    """
+    for dispersion in [*np.geomspace(1e-7, 1.0, 80), 0.42]:
+        row = [np.array([value]) for value in (1.0, 1.0, dispersion, power, 1.0)]
+        evaluate = partial(
+            evaluate_tweedie_rows, *row, "prior", derivative_order=0, log_cutoff=cutoff
+        )
+        try:
+            needed = int(evaluate().terms[0])
+        except TweedieNumericalRefusal:
+            continue
+        evaluate(max_terms=needed)
+        with pytest.raises(TweedieNumericalRefusal, match="max_terms"):
+            evaluate(max_terms=needed - 1)
 
 
 def test_huge_max_terms_matches_frozen_evidence_without_new_native_signature() -> None:

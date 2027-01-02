@@ -36,6 +36,7 @@ from superglm.distributional.smoothing.penalty_face import build_penalty_face
 from superglm.distributional.solver.packing import packed_pairs
 from superglm.features import CubicRegressionSpline, Numeric
 from superglm.features.interaction import SplineCategorical
+from superglm.solvers.rank import _IndefiniteGramError
 
 from ._traced_memory import own_traced_peak
 
@@ -1476,6 +1477,24 @@ def test_a_bound_that_is_not_finite_discloses_an_uncertified_rank(monkeypatch):
     n = 2000
     frame = pd.DataFrame({"x": rng.normal(size=n)})
     y = 1.0 + 0.5 * frame.x.to_numpy() + rng.normal(size=n)
+    family = GaussianLS()
+    model = SuperLSS(family, family.location(term("x", Numeric())), family.scale())
+    assert _fit(model, frame, y).terminal_curvature.certified is False
+
+
+def test_a_matrix_that_rounding_made_indefinite_discloses_an_uncertified_rank(monkeypatch):
+    """Pin that ``_IndefiniteGramError`` in rank certification keeps the formed rank uncertified.
+
+    Simulates a rounding-indefinite semidefinite matrix under a runaway spread; without catching
+    it, terminal rank certification aborts the fit instead of disclosing ``certified=False``.
+    """
+
+    def indefinite(*args, **kwargs):
+        raise _IndefiniteGramError("matrix is materially indefinite")
+
+    monkeypatch.setattr(certificate, "decompose_symmetric_deflated", indefinite)
+    frame = pd.DataFrame({"x": np.linspace(-1.0, 1.0, 50)})
+    y = 1.0 + 0.5 * frame.x.to_numpy() + np.tile([0.1, -0.1], 25)
     family = GaussianLS()
     model = SuperLSS(family, family.location(term("x", Numeric())), family.scale())
     assert _fit(model, frame, y).terminal_curvature.certified is False

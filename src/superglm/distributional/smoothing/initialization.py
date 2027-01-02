@@ -17,8 +17,9 @@ from superglm.distributional.family import (
     expected_information_provider,
     plan_observation,
 )
-from superglm.distributional.layout import StackedLayout
+from superglm.distributional.layout import StackedLayout, is_spread, labelled
 from superglm.distributional.results.iteration import DistributionalEFSConfig
+from superglm.distributional.results.smoothing import DistributionalEFSResult
 from superglm.distributional.results.solver import DenseSolverConfig
 from superglm.distributional.smoothing.objective import initialize_distributional_lambdas
 from superglm.distributional.solver.assembly import _evaluate_predictors_from_matrices
@@ -36,6 +37,10 @@ from superglm.distributional.solver.solver import (
 )
 from superglm.distributional.timing import FitPhaseRecorder
 from superglm.reml.penalty_algebra import penalty_component_dense_matrix
+
+# Factor by which estimated smoothing parameters on spread terms start smoother in a retry
+# search. Of 10 to 1e6, 1,000 left the spread nearest the truth on 115 skewed tables.
+_SMOOTHER = 1000.0
 
 
 def _information_scaled_lambda(fisher: NDArray, penalty: NDArray, rank: float) -> float | None:
@@ -135,6 +140,33 @@ def has_second_start(
         and getattr(family, "information_scaled_start", True)
         and expected_information_provider(family, complete_row_plan(plan)) is not None
     )
+
+
+def smoother_start(
+    family: DistributionalFamily,
+    layout: StackedLayout,
+    first: DistributionalEFSResult,
+    supplied: Mapping[str, float] | None,
+) -> dict[str, float]:
+    """Return ``_SMOOTHER``-scaled spread starts for a retry search, or an empty dict.
+
+    Applies only when ``first`` stopped with ``"coefficient_not_converged"``, no start was
+    supplied via ``supplied`` or ``initial_lambda``, ``family`` is not user-labelled, and the
+    search-box upper bound exceeds the first start. Non-spread terms keep their original starts
+    so a smoother start does not flatten a genuine curve.
+    """
+    given = supplied or first.config.initial_lambda is not None
+    settled = first.convergence_reason != "coefficient_not_converged"
+    if given or settled or labelled(family):  # Class or share labels may be named "scale".
+        return {}
+    starts, upper, estimated = first.initial_lambdas, first.config.upper, _estimated(layout)
+    return {
+        part.name: min(_SMOOTHER * starts[part.name], upper(part.name))
+        for state, its in zip(layout.predictors[1:], family.parameters[1:], strict=True)
+        if is_spread(its, family)
+        for part in state.penalties
+        if part.name in estimated and starts[part.name] < upper(part.name)
+    }
 
 
 def unscaled_start(family: DistributionalFamily, plan: FamilyLikelihoodPlan) -> float:

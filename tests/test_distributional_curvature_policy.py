@@ -300,6 +300,23 @@ def test_materially_indefinite_fisher_falls_through_to_the_semidefinite_matrix()
     np.testing.assert_array_equal(decision.matrix, np.eye(2))
 
 
+def test_a_nearest_matrix_that_rounding_made_indefinite_is_kept() -> None:
+    """Pin that a rounding-indefinite nearest-semidefinite matrix is kept without error.
+
+    Without this, rounding on a sum of semidefinite rows raises ``CurvaturePolicyError``.
+    """
+    rounded = np.array([[1.0, 1.0], [1.0, 1.0 - 1e-9]])
+    decision = resolve_curvature(
+        "observed",
+        np.array([[1.0, 2.0], [2.0, 1.0]]),
+        semidefinite_fallback=lambda: rounded,
+        state=CurvaturePolicyState(retry_attempted=True),
+    )
+    assert decision.telemetry.actual_source == "nearest_semidefinite"
+    assert decision.telemetry.rank == 1
+    np.testing.assert_array_equal(decision.matrix, rounded)
+
+
 def test_row_projection_keeps_semidefinite_rows_and_clips_the_rest() -> None:
     """Higham's Frobenius projection per row: exact rows untouched, negative spectrum dropped."""
     from superglm.distributional.solver.derivatives import nearest_semidefinite_curvature

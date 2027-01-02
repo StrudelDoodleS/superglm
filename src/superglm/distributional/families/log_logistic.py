@@ -98,6 +98,8 @@ class LogLogisticLSS(
     """
 
     spec: ClassVar[DeclaredScalarSpec] = _SPEC
+    # On the log-response scale, spread is 1 / shape (read by ``layout.is_spread``).
+    spread: ClassVar[str] = "shape"
     # Start REML with stronger smoothing than the 0.1 default for families without expected
     # information, matching GB2LSS so shape smooths stay bounded beside sparse levels on the
     # first inner fit.
