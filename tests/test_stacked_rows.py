@@ -136,6 +136,8 @@ def test_rows_read_in_pieces_are_the_rows_of_the_whole(discrete, monkeypatch):
     assert np.array_equal(design.row_subset(some).toarray(), design.toarray()[some])
     v = rng.standard_normal(design.n)
     np.testing.assert_allclose(design.rmatvec(v), whole.T @ v, rtol=0, atol=1e-10)
+    beta = rng.standard_normal(design.p)
+    np.testing.assert_allclose(design.matvec(beta), whole @ beta, rtol=0, atol=1e-11)
     monkeypatch.setattr(cluster_mode, "_BATCH_BYTES", 16 * design.p * 100)
     pieces = list(design.pieces())
     assert len(pieces) > 5

@@ -110,7 +110,7 @@ class Rows:
             return_xtwx=True,
             cache_out=cache,
             compute_rank_info=False,
-            # Beside levels solved out Mode builds its own sums; otherwise it uses the solver inverse.
+            # Beside solved-out levels Mode builds its own sums; solver inverse is a fallback.
             direct_solve="auto" if beside else "gram",
             separation="record",
             weight_semantics=self.weight_semantics,
@@ -119,7 +119,7 @@ class Rows:
             # No downstream reader here needs compensated centred-intercept accuracy.
             _compensate_centred_intercept=False,
         )
-        mode = self._mode(lambdas, solved[0], None if beside else solved[1], cache)
+        mode = self._mode(lambdas, *solved[:2], cache, beside)
         if mode is None:
             # Drop the rejected factor and clear all reuse caches so the retry starts clean.
             self._wide.pop(0)
@@ -172,11 +172,12 @@ class Rows:
         )
         return mode.phi if found is None else float(found)
 
-    def _mode(self, lambdas, result, slopes, cache) -> Mode | None:
+    def _mode(self, lambdas, result, slopes, cache, beside: bool) -> Mode | None:
         """Build a ``Mode`` from the solved fit.
 
-        Uses the solver inverse ``slopes``, or solves out the levels of the first of ``_wide`` when
-        ``None``, and returns ``None`` where other columns repeat them.
+        When ``beside`` is true, solves out the levels of the first of ``_wide`` (passing
+        ``slopes`` as a fallback inverse block if rounding drops a direction) and returns ``None``
+        where other columns repeat them; otherwise uses ``slopes`` directly.
         """
         width = 1 + int(self.design.p)
         penalty = np.zeros((width, width))
@@ -190,9 +191,11 @@ class Rows:
         score, curvature = _score_and_curvature(self, result)
         phi = 1.0 if scale_is_known(self.distribution) else float(result.phi)
         beta = np.asarray(result.beta, dtype=np.float64)
-        if slopes is None:
-            own = score, curvature, beta, penalty, phi
-            return Mode.beside_levels(self.design, self._wide[0], *own, self.levels_kept)
+        if beside:
+            dense = isinstance(slopes, np.ndarray)
+            block = (lambda at: slopes[np.ix_(at, at)]) if dense else slopes.selected_inverse_block
+            own = score, curvature, beta, penalty, phi, self.levels_kept, block
+            return Mode.beside_levels(self.design, self._wide[0], *own)
         inverse, data = np.zeros((2, width, width))
         inverse[0, 0], data[0, 0] = 1.0 / float(cache["sum_W"]), float(cache["sum_W"])
         inverse[1:, 1:], data[1:, 1:] = slopes, cache["centered_XtWX"]

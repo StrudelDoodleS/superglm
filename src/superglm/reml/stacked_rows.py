@@ -19,7 +19,7 @@ the same way; ``C_i`` extends this to coupled parameter curvatures.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from functools import cached_property
 from types import SimpleNamespace
@@ -75,8 +75,8 @@ class StackedRows(DesignMatrix):
     on large-origin columns because ``Mode`` centres around a single intercept only.
 
     ``group_matrices`` exposes the underlying ``n``-row term blocks for penalty inspection, while
-    ``row_subset``, ``toarray``, ``rmatvec``, ``fill``, ``summed``, ``gram`` and ``pieces`` operate
-    on the ``n * K`` pseudo-rows.
+    ``row_subset``, ``toarray``, ``matvec``, ``rmatvec``, ``fill``, ``summed``, ``gram`` and
+    ``pieces`` operate on the ``n * K`` pseudo-rows.
     """
 
     def __init__(self, layout: StackedLayout, factor: NDArray[np.float64]) -> None:
@@ -248,6 +248,14 @@ class StackedRows(DesignMatrix):
         for piece in _pieces(0, self.n, self.p):
             yield self.row_subset(np.arange(piece.start, piece.stop)).toarray()
 
+    def matvec(self, beta: NDArray) -> NDArray[np.float64]:
+        """Return the product of all pseudo-rows with centred coefficients ``beta``."""
+        from superglm.distributional.layout import predictor_values
+
+        raw = self.turn @ beta
+        each = [predictor_values(its, raw[its.coefficient_slice]) for its in self.states]
+        return np.einsum("ikm,ki->im", self.factor, np.array(each)).ravel()
+
     def rmatvec(self, w: NDArray) -> NDArray[np.float64]:
         """Return the transpose product of all pseudo-rows with weight vector ``w``."""
         each, found = w.reshape(-1, len(self.states)), np.zeros(self.p)
@@ -267,6 +275,7 @@ def stacked_mode(
     penalty: NDArray[np.float64],
     factors: PassFactors | None = None,
     tilt: NDArray[np.float64] | None = None,
+    solve: Callable | None = None,
 ) -> Mode:
     """Build a joint ``Mode`` across all predictors at ``beta`` and scaled smoothing ``penalty``.
 
@@ -277,7 +286,9 @@ def stacked_mode(
     (``StackedRows.middles``). Because the distributional likelihood is complete, ``phi`` is ``1``.
     Intercept entries in ``Mode.beta`` are zeroed as for a zero-mean response. ``factors`` reuses
     weight-independent term products across search refits, and ``tilt`` supplies any extra
-    first-order score from the outer LAML criterion on held columns.
+    first-order score from the outer LAML criterion on held columns. ``solve`` is the fit's
+    ``solve_terminal`` callback, mapped to centred columns via the inverse of ``design.turn``
+    when no term is solved out and rounding drops a direction.
     """
     factor, residual = row_factor(score, curvature)
     design = StackedRows(layout, factor)
@@ -289,7 +300,8 @@ def stacked_mode(
     rows = residual.ravel(), np.ones(design.n), slopes
     found = _beside_levels(design, rows, data, bordered)
     if found is None:
-        centre, inverse = (np.zeros(design.p), None), _inverse(data + bordered)
+        centre, back = (np.zeros(design.p), None), 2.0 * np.eye(design.p) - design.turn
+        inverse = _inverse(data + bordered, solve and (lambda: back @ solve(back.T)))
         found = Mode.solved(design, centre, *rows, inverse, data, bordered, 1.0)
     own = None if tilt is None else np.append(0.0, design.turn.T @ tilt)
     return replace(found, tilt=own)

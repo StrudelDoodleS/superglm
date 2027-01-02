@@ -31,6 +31,7 @@ from superglm.distributional.solver.solver import DenseSolverError
 from superglm.distributional.terms import summary_table
 from superglm.model import cluster_ops, cluster_search
 from superglm.types import LambdaPolicy
+from tests._cluster_reference import beside_a_copy
 from tests._lss_cluster_book import LABELS, _book, _curves, _fit, _fitted, _model, _noise, _same
 from tests._stacked_reference import Stacked, StackedFit
 
@@ -868,6 +869,111 @@ def test_a_mean_far_surer_than_its_neighbour_keeps_its_error():
     wanted = np.sqrt(29 / 30 * np.sum((sure - y[other == 0].mean()) ** 2))
     found = model.predict_link(frame.iloc[:1], se_fit=True)[1]["location"].iloc[0]
     assert found == pytest.approx(wanted, rel=0.5)  # Its digits went with the difference.
+
+
+def test_errors_beside_a_near_copy_are_those_of_what_tells_it_apart():
+    """Check errors and a curve's p-value beside a 1e-6 near-copy, as in ``test_cluster_fit``."""
+    seen = []
+    for gap, name in ((1e-6, "near"), (1e-6, "u"), (1e-4, "near")):
+        frame, y = beside_a_copy(gap)
+        law, terms = sg.GaussianLS(), [name, sg.s("x", k=6)]
+        model = sg.SuperLSS(law, location=terms, scale=[], cluster="group").fit_reml(frame, y)
+        seen.append((np.sqrt(model.covariance_[1, 1]), model.term_test("location", "x").p_value))
+    near, known, wider = seen
+    assert 1e-6 * near[0] == pytest.approx(known[0], rel=0.01)
+    assert wider[1] < 1e-4 and near[1] == pytest.approx(wider[1], rel=0.05)
+
+
+@pytest.mark.parametrize("horizon", [None, 3])
+@pytest.mark.parametrize("law", [sg.Hurdle(sg.GammaLS()), sg.GammaMixtureLSS()], ids=str)
+def test_steps_in_the_fits_own_curvature_keep_what_tells_a_near_copy_apart(law, horizon):
+    """Check errors beside a 1e-7 near-copy where a family has no expected curvature.
+
+    Carrying the first-order step through raw ``H + S`` loses the near-copy's difference.
+    """
+    frame, noise = beside_a_copy(1e-7)
+    y = np.exp(0.4 * noise)
+    if isinstance(law, sg.Hurdle):
+        y[::4] = 0.0
+    seen = []
+    for name in ("near", "u"):
+        terms = [sg.term(each, sg.Numeric()) for each in ("x", name)]
+        model = sg.SuperLSS(law, mean=terms, cluster="group", horizon=horizon).fit(frame, y)
+        seen.append(np.sqrt(model.covariance_[2, 2]))
+    assert 1e-7 * seen[0] == pytest.approx(seen[1], rel=0.005)
+
+
+@pytest.mark.parametrize("gap", [5e-5, 1e-7])
+def test_a_curve_drawn_straight_restarts_beside_a_near_copy(gap):
+    """Check the curve and its p-value where REML first puts the smoothing at its lambda cap.
+
+    The noise cancels within each cluster, so the clusters show a curve that REML takes for noise.
+    With the curve at its lambda cap beside a near-copy, raw-column sums round the curve away.
+    """
+    rng = np.random.default_rng(42)
+    x, s = np.tile(np.linspace(-1, 1, 10), 30), np.tile(np.linspace(0, 1, 5), 60)
+    u, pair = rng.normal(size=300), 8.0 * rng.normal(size=(30, 5))
+    noise = np.hstack([pair, -pair]).ravel() + 0.05 * rng.normal(size=300)
+    y = 0.5 * x + 0.3 * u + 0.4 * np.sin(2 * np.pi * s) + noise
+    group = np.arange(300) // 10
+    frame = pd.DataFrame({"x": x, "near": x + gap * u, "u": u, "s": s, "group": group})
+    seen = []
+    for name in ("near", "u"):
+        terms = ["x", name, sg.s("s", k=8)]
+        law = sg.SuperLSS(sg.GaussianLS(), location=terms, scale=[], cluster="group")
+        model = law.fit_reml(frame, y)
+        (smoothing,) = model.smoothing_parameters_.values()
+        seen.append((smoothing, model.term_test("location", "s").p_value))
+    (near, p_value), (known, wanted) = seen
+    assert known < 10 and near == pytest.approx(known, rel=0.01)
+    assert p_value == pytest.approx(wanted, rel=0.01)
+
+
+def test_a_curve_is_tested_beside_a_calibration_its_clusters_share():
+    """Check a curve's p-value beside a copy of its column that each cluster shifts by its own 1e-7.
+
+    The covariance then spans 1e16, past what its rounded entries keep of the curve. The p-value no
+    longer depends on the gap once it is small, so a gap of 1e-4 judges it.
+    """
+    seen, label = [], np.arange(720) // 30
+    for gap in (1e-7, 1e-4):
+        rng = np.random.default_rng(10)
+        x, own = rng.uniform(-1, 1, 720), rng.normal(size=24)[label]
+        y = 0.4 * x + rng.normal(size=24)[label] + rng.normal(size=720) + 0.2 * np.cos(5 * x)
+        frame = pd.DataFrame({"x": x, "near": x + gap * own, "label": label})
+        terms = [sg.term("near", sg.Numeric()), sg.s("x", k=10)]
+        law = sg.SuperLSS(sg.GaussianLS(), location=terms, scale=[], cluster="label")
+        seen.append(law.fit(frame, y, lambdas=1.0).term_test("location", "x").p_value)
+    assert 1e-3 < seen[1] < 0.02 and seen[0] == pytest.approx(seen[1], rel=0.01)
+
+
+def test_a_curve_with_indefinite_information_is_tested_beside_a_near_copy():
+    """Check a zero part's curve whose observed information is negative along one direction.
+
+    What is negative is left out in units of the covariance, which rounding spoils near the copy.
+    """
+    rng, n = np.random.default_rng(133), 360
+    group, (x, z) = np.arange(n) // 12, rng.normal(size=(2, n))
+    y = rng.poisson(np.exp(-0.4 + 0.3 * z + 0.3 * rng.normal(size=30)[group])).astype(float)
+    y[rng.random(n) < 1 / (1 + np.exp(1.4 - 0.95 * x))] = 0.0
+    u, seen = rng.normal(size=n), []
+    frame = pd.DataFrame({"x": x, "z": z, "g": group, "u": u, "near": z + 1e-6 * u})
+    for name in ("near", "u"):
+        model = sg.SuperLSS(sg.ZIP(), mean=["z", name], extra_zero=[sg.s("x", k=9)], cluster="g")
+        seen.append(model.fit(frame, y, lambdas=1.0).term_test("extra_zero", "x").p_value)
+    # By hand: the curve's leading direction in units of its covariance, F on 1 and 19.1496.
+    assert seen == pytest.approx([0.03948, 0.03948], rel=0.01)
+
+
+def test_a_near_copy_keeps_its_error_where_the_fit_drops_another_direction():
+    """Check a fit whose zero part is at its edge: of what it drops, none is the near-copy's."""
+    frame, noise = beside_a_copy(1e-6)
+    y, seen = np.round(np.exp(0.4 * noise)), []
+    y[::4] = 0.0
+    for name in ("near", "u"):
+        model = sg.SuperLSS(sg.ZIP(), mean=[name, "x"], cluster="group").fit(frame, y)
+        seen.append(np.sqrt(model.covariance_[1, 1]))
+    assert 1e-6 * seen[0] == pytest.approx(seen[1], rel=0.01)
 
 
 def test_a_level_seen_on_few_labels_takes_their_degrees_of_freedom():

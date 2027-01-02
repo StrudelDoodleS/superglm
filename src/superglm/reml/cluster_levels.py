@@ -33,9 +33,9 @@ from superglm.group_matrix import CategoricalGroupMatrix, DesignMatrix, RandomEf
 # levels, 0.95 to 1.04 at 50, 0.6 to 1.0 at 100 and a tenth at 500 (3,000 to 40,000 rows, 150 to
 # 2,000 clusters).
 _WIDE = 50
-# Minimum share of standalone information a remaining direction must keep after eliminating levels.
-# Across 79 random models this dropped to rounding (1e-15) for nested factors and stayed >= 2e-3
-# otherwise.
+# Minimum share of standalone information a remaining direction must keep after eliminating levels,
+# and the reciprocal variance-inflation cutoff for near-copies in ``cluster_mode``. Across 79
+# random models this dropped to rounding (1e-15) for nested factors and stayed >= 2e-3 otherwise.
 _REPEATED = 1e-8
 
 

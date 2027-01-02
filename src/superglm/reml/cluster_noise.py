@@ -60,6 +60,7 @@ from superglm.reml.cluster_mode import (
     _batches,
     _pieces,
     _Sums,
+    half_of,
     summed_rows,
 )
 
@@ -74,7 +75,8 @@ _STARTS = 7
 # A column settled by one run has under 2.5 equal runs; below this cutoff, runs start at every
 # label so no single-run direction is missed.
 _FEW_RUNS = 3.0
-# Maximum rows kept in ``Shares.pull``; ``Shares.squares`` still counts single levels exactly.
+# Maximum cluster rows kept in ``Shares.pull`` before binning; past this, unbinned outer products
+# live in ``Shares.squares`` and, beside near-copies, in trailing root rows of ``Shares.pull``.
 _SHARE_ROWS = 512
 # Minimum fraction of a direction's information remaining without a cluster; below this, that
 # cluster alone settles the direction and leaving it out gives no valid error estimate.
@@ -352,15 +354,17 @@ def _runs(sums: Iterator[NDArray[np.float64]], run: int) -> Iterator[NDArray[np.
 
 def shares(
     mode: Mode, clusters: Clusters, *, weight: NDArray[np.float64] | None = None
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
     """Return each cluster's share of any predicted mean as ``(pull, squares)``.
 
     Each row of ``pull`` over ``(centred intercept, all slopes)`` gives how far a design row's
     mean moves if every row of that cluster moves by one; the shares of a mean sum to one, so
     ``1 / sum s^2`` equal clusters do the same work (Kish, *Survey Sampling*, 1965). Under
     ``horizon=``, runs of labels replace clusters and are scaled by ``sqrt(alike) / cover`` so
-    that count holds. Past ``_SHARE_ROWS`` clusters, ``pull`` bins several clusters per row
-    while ``squares`` keeps the exact unbinned ``pull' pull``.
+    that count holds. Up to ``_SHARE_ROWS`` clusters (or runs), ``squares`` is ``None``; past
+    that, ``pull`` bins several clusters per row and ``squares`` keeps the unbinned
+    ``pull' pull``. Beside near-copies that would round away, so rows of a square-root factor are
+    appended to ``pull``, and ``squares`` keeps only what they leave at solved-out levels.
 
     ``weight`` specifies the curvature-weighted shift of each row of ``mode`` under a unit shift in
     the target predictor, defaulting to ``mode.curvature`` for a single predictor. For one
@@ -379,11 +383,18 @@ def shares(
         np.add.at(pull, np.arange(met, met + len(total)) % len(pull), mode.every(change, at, own))
         met += len(total)
     scale = np.sqrt(clusters.alike) / clusters.cover
-    return scale * pull[:met], scale**2 * mode.whole(spread)
+    pull, squares = scale * pull[:met], scale**2 * mode.whole(spread) if met > len(pull) else None
+    if squares is not None and mode.turn is not None:
+        # A root over ``o`` and what ties the levels to it; ``squares`` keeps the levels' own rest.
+        o = mode.others
+        root = np.linalg.pinv(half_of(squares[np.ix_(o, o)])) @ squares[o]
+        pull, squares = np.vstack([pull, root]), squares - root.T @ root
+        squares[o], squares[:, o] = 0.0, 0.0
+    return pull, squares
 
 
 def _cluster_sums(mode: Mode, clusters: Clusters, values: NDArray) -> Iterator[NDArray[np.float64]]:
-    """Yield per-cluster ``values``-weighted sums over ``(intercept, centred slopes, levels)``.
+    """Yield per-cluster ``values``-weighted sums over ``(o, levels)`` in ``mode``'s columns.
 
     Clusters come in label order, a batch at a time.
     """
@@ -391,6 +402,7 @@ def _cluster_sums(mode: Mode, clusters: Clusters, values: NDArray) -> Iterator[N
     middle, levels = high if low is None else high + low, mode.levels
     first = 0
     for total in label_sums(mode.design, clusters, values, middle, 8 * len(mode.lifts)):
+        total = mode.swapped(total)
         if levels.count:
             start = clusters.start[first : first + len(total) + 1]
             rows, first = clusters.order[start[0] : start[-1]], first + len(total)

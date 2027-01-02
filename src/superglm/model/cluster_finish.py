@@ -14,7 +14,7 @@ underlying cluster sums and allowances (``reml.cluster_noise``, ``reml.cluster_i
 from __future__ import annotations
 
 from collections.abc import Hashable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any
 
@@ -37,7 +37,7 @@ from superglm.model.shared_noise import (
 )
 from superglm.reml.cluster_allowance import smoothing_allowance
 from superglm.reml.cluster_inside import MixedTerm, inside_errors
-from superglm.reml.cluster_mode import Mode, Part
+from superglm.reml.cluster_mode import Mode, Part, half_of
 from superglm.reml.cluster_noise import Clusters, LeftOut, Noise, measure, prior_errors, shares
 from superglm.types import GroupSlice
 
@@ -100,8 +100,10 @@ class Predictor:
 class Finished:
     """Published fit at smoothing parameters ``weights``, with measured cluster noise and jackknife.
 
-    Spans every coefficient of ``mode`` across one or more predictors. ``clusters`` labels the rows
-    of ``mode`` and ``used`` indexes positive-weight model rows in label order. ``inside`` flags
+    Spans every coefficient of ``mode`` across one or more predictors. ``core`` is the mode
+    measured (``mode.apart``, with ``bread`` when set), and ``left_out.covariance`` alone stays
+    in its columns. ``clusters`` labels the rows of ``mode`` and ``used`` indexes
+    positive-weight model rows in label order. ``inside`` flags
     columns of single-cluster levels, ``unseen`` flags curves with no data variation, and ``bends``
     flags curves whose penalised part carries data information (``bends_told``). ``noise`` covers
     ``curves`` followed by unpenalised ``plain`` columns (with factor levels beside per-level
@@ -111,6 +113,7 @@ class Finished:
 
     rows: Refits
     mode: Mode
+    core: Mode
     clusters: Clusters
     used: NDArray[np.intp]
     curves: list
@@ -125,14 +128,15 @@ class Finished:
 
     @classmethod
     def measured(
-        cls, rows: Refits, mode: Mode, clusters: Clusters, predictors, lambdas, searched: bool
+        cls, rows: Refits, mode: Mode, clusters: Clusters, predictors, lambdas, searched, core=None
     ) -> Finished:
         """Measure cluster noise and leave-one-cluster-out covariance at ``mode``.
 
         Curves whose penalised part carries no data information are measured across their column
         block (``_unbent``) rather than their penalty directions, avoiding rounding noise.
         ``clusters`` labels the model's observations and is repeated automatically when ``mode``
-        holds multiple pseudo-rows per observation.
+        holds multiple pseudo-rows per observation. Pass ``core`` to reuse a prepared
+        ``mode.apart`` (such as with ``bread`` set); ``None`` uses ``mode.apart``.
         """
         inside, used = rows.inside(clusters), clusters.order
         clusters = clusters.repeated(mode.design.n // len(clusters.codes))
@@ -149,10 +153,13 @@ class Finished:
         for at in plain:
             slopes = beside.get(at, {})
             parts.append(Part(np.array([at, *slopes]), np.array([[1.0, *slopes.values()]])))
-        noise, left_out = measure(mode, clusters, parts, leave_out=True)
+        core = mode.apart if core is None else core
+        noise, left_out = measure(core, clusters, parts, leave_out=True)
         assert left_out is not None
-        flags = bends, inside, rows.unseen(mode), plain
-        return cls(rows, mode, clusters, used, curves, weights, *flags, noise, left_out, searched)
+        if core.turn is not None:
+            left_out = replace(left_out, alone=core.given(left_out.alone / core.scale) * mode.scale)
+        its = used, curves, weights, bends, inside, rows.unseen(mode), plain
+        return cls(rows, mode, core, clusters, *its, noise, left_out, searched)
 
     @property
     def curve_noise(self) -> Noise:
@@ -174,8 +181,8 @@ class Finished:
         )
 
     @cached_property
-    def covariances(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Return joint ``(tests, errors)`` covariances across all predictors' coefficients."""
+    def covariances(self) -> tuple[NDArray, NDArray, NDArray, NDArray | None]:
+        """Return joint ``(tests, errors, scatter, root)`` across all predictors' coefficients."""
         return _covariances(self)
 
 
@@ -215,19 +222,23 @@ def shared_noise_of(
 ) -> SharedNoise:
     """Build the persisted ``SharedNoise`` for predictor ``its`` from the measured ``fit``."""
     mode, noise, at = fit.mode, fit.noise, its.at
-    tests, errors = (each[at][:, at] for each in fit.covariances)
+    *covariances, root = fit.covariances
+    tests, errors, scatter = (each[at][:, at] for each in covariances)
     centre = mode.middle[its.slopes.start - 1 : its.slopes.stop - 1] - its.shift
     # Curves with no data variation have no cluster-identified shape away from their single value.
     alone = np.vstack([fit.left_out.alone, np.eye(len(fit.unseen))[fit.unseen]])[:, at]
     scale = mode.scale[at] / mode.scale[its.intercept]
     alone = SettledAlone.of(alone, scale, centre, fit.inside[at])
-    pull, squares = shares(mode, fit.clusters, weight=its.weight)
-    pull, squares, inside = np.array(pull[:, at]), squares[at][:, at], fit.inside[at]
+    pull, squares = shares(fit.core, fit.clusters, weight=its.weight)
+    pull, inside = np.array(fit.core.given(pull)[:, at]), fit.inside[at]
     pull[:, 0] -= pull[:, 1:] @ centre
-    squares = _uncentred(squares, centre)
     # The model judges the levels within one cluster.
-    pull[:, inside], squares[inside], squares[:, inside] = 0.0, 0.0, 0.0
-    share = Shares(_frozen(pull), _frozen(squares), fit.clusters.alike, its.constant)
+    pull[:, inside] = 0.0
+    if squares is not None:
+        squares = _uncentred(fit.core.spread_out(squares)[at][:, at], centre)
+        squares[inside], squares[:, inside] = 0.0, 0.0
+        _frozen(squares)
+    share = Shares(_frozen(pull), squares, fit.clusters.alike, its.constant)
     average = centre if its.average is None else its.average
     middle = np.append(1.0, average)
     carried = _carried(fit, its, share, middle)
@@ -252,43 +263,53 @@ def shared_noise_of(
         priors={name: float(fit.priors[j]) for name, j in mine.items() if fit.chosen[j]},
         errors=_frozen(_uncentred(errors, -its.shift)),
         tests=_frozen(_uncentred(tests, -its.shift)),
-        scatter=_frozen(_uncentred(fit.left_out.covariance[at][:, at], centre)),
+        scatter=_frozen(_uncentred(scatter, centre)),
         clusters=carried,
         means=MeanFreedom(share, slopes, middle),
         silent=alone.moved,
         alone=alone,
         steps=steps,
+        root=None if root is None else _frozen(root[its.slopes]),
     )
 
 
-def _covariances(fit: Finished) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Return uncentred ``(intercept, slopes)`` covariances: ``(tests, errors)``.
+def _covariances(fit: Finished) -> tuple[NDArray, NDArray, NDArray, NDArray | None]:
+    """Return uncentred covariances ``(tests, errors)`` and centred ``(scatter, root)``.
 
-    Both add each curve's prior variance ``phi c / lambda`` (with ``c`` in ``fit.priors``) to the
-    leave-one-cluster-out covariance, and work out the levels within one cluster separately.
-    ``errors`` also adds the smoothing-estimation allowance of the ``fit.chosen`` components.
+    The first two add each curve's prior variance ``phi c / lambda`` (with ``c`` in ``fit.priors``)
+    to ``scatter``, the leave-one-cluster-out covariance, and work out the levels within one cluster
+    separately. ``errors`` also adds the smoothing-estimation allowance of the ``fit.chosen``
+    components. Beside near-copies ``root @ root.T`` is ``tests`` in centred coordinates, away from
+    solved-out and single-cluster levels; otherwise ``root`` is ``None``.
     """
     mode, curves, chosen, dispersions = fit.mode, fit.curves, fit.chosen, fit.priors * fit.mode.phi
+    core, left = fit.core, fit.left_out.covariance
     # Omit single-cluster levels here: cluster deletion already captures their effect on the other
     # coefficients, and ``inside_errors`` fills in their own block afterwards.
-    prior = prior_errors(mode, [curve.judged for curve in curves], fit.weights * dispersions)
+    prior = prior_errors(core, [curve.judged for curve in curves], fit.weights * dispersions)
+    whole, scatter, root = left + _through(core, prior), core.spread_out(left), None
+    if core.turn is not None:  # Solved-out and single-cluster levels have rows of zeros.
+        own = core.turn @ half_of(whole[np.ix_(core.others, core.others)])
+        root = np.zeros((len(whole), own.shape[1]))
+        root[core.others] = own
+        root[fit.inside] = 0.0
     tests = inside_errors(
         mode,
         fit.rows.design,
         fit.clusters,
-        _uncentred(fit.left_out.covariance + _through(mode, prior), mode.middle),
+        _uncentred(core.spread_out(whole), mode.middle),
         fit.inside,
         _independent(SettledAlone.of(fit.left_out.alone, mode.scale, mode.middle, fit.inside).null),
         _mixed_terms(fit, dispersions),
     )
     if not np.any(chosen):
-        return tests, tests
+        return tests, tests, scatter, root
     told = [chose * curve.told(n) for chose, curve, n in zip(chosen, curves, fit.noise.clusters)]
     parts = [curve.whole for curve in curves]
-    allowance = _through(mode, smoothing_allowance(mode, parts, fit.weights, dispersions, told))
+    allowance = _through(core, smoothing_allowance(core, parts, fit.weights, dispersions, told))
     # A level with no rows has the spread between levels as its error, as an unseen one does.
     allowance[mode.empty], allowance[:, mode.empty] = 0.0, 0.0
-    return tests, tests + _uncentred(allowance, mode.middle)
+    return tests, tests + _uncentred(core.spread_out(allowance), mode.middle), scatter, root
 
 
 def _through(mode: Mode, covariance: NDArray[np.float64]) -> NDArray[np.float64]:

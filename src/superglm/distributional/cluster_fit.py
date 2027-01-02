@@ -54,7 +54,7 @@ from superglm.distributional.solver.solver import (
     _DenseObservedReuseSession,
     _fit_dense_fixed_lambda_score_only,
 )
-from superglm.model.cluster_finish import Finished, shared_noise_of
+from superglm.model.cluster_finish import Finished, _frozen, shared_noise_of
 from superglm.model.cluster_finish import Predictor as LinkRows
 from superglm.model.cluster_ops import (
     level_groups,
@@ -242,18 +242,20 @@ class LssRows:
     def finished(self, near: LssFit, clusters: Clusters, searched: bool) -> Finished:
         """Measure cluster noise and jackknife covariance across all parameters at ``near``."""
         mode = self.mode(near)
-        its = list(self.predictors(_stacked(mode)))
+        its, core = list(self.predictors(_stacked(mode))), mode.apart
         if expected_information_provider(self.family, self._whole) is None:
-            # Set ``Mode.bread`` to ``A^+ (H + S)`` in centred coordinates, where ``H`` is
-            # ``mode``'s positive-semidefinite curvature and ``A`` is the fit's terminal
-            # penalised observed curvature (preserving its rank decision). Cluster leverage is
-            # measured in ``H + S``, while the first-order step is taken in ``A``.
-            data, penalty, _ = mode.dense()
-            # The inverse of ``turn``, which moves the intercepts only.
+            # Set ``core.bread`` to ``A^+ (H + S)`` in ``core``'s coordinates, where ``H`` is
+            # ``core``'s positive-semidefinite curvature and ``A`` is the fit's terminal penalised
+            # observed curvature (preserving its rank decision). Cluster leverage is measured in
+            # ``H + S``, while the first-order step is taken in ``A``.
+            data, penalty, _ = core.dense()
+            # Inverse of ``StackedRows.turn`` (moves intercepts only), then mapped into ``core``.
             back = 2.0 * np.eye(self.layout.n_coefficients) - _stacked(mode).turn
+            if core.turn is not None:
+                back = np.linalg.solve(core.given(np.eye(len(data))).T[1:, 1:], back)
             own = near.solved.solve_terminal(back.T @ (data + penalty)[1:, 1:])
-            mode = replace(mode, bread=scipy.linalg.block_diag(0.0, back @ own))
-        return Finished.measured(self, mode, clusters, its, near.lambdas, searched)
+            core = replace(core, bread=scipy.linalg.block_diag(0.0, back @ own))
+        return Finished.measured(self, mode, clusters, its, near.lambdas, searched, core)
 
     def predictors(self, design: StackedRows) -> Iterator[LinkRows]:
         """Yield one ``cluster_finish.Predictor`` per parameter, aligned to public intercepts."""
@@ -287,8 +289,8 @@ class LssRows:
         sums = moved.score_eta, cluster_curvature(*rows)
         tilt = np.zeros(len(beta))
         tilt[list(near.layout.held)] = -near.layout.tilt_slopes(beta)
-        factors = self._session.pass_factors()
-        return stacked_mode(self.layout, *sums, beta, penalty, factors, tilt)
+        beside = self._session.pass_factors(), tilt, fit.solve_terminal
+        return stacked_mode(self.layout, *sums, beta, penalty, *beside)
 
     def unseen(self, mode: Mode) -> NDArray[np.bool_]:
         """Flag columns of curves without variation, scaled by each parameter's mean curvature."""
@@ -463,7 +465,7 @@ def publish_shared_noise(
     whole = last.finished
     assert whole is not None
     design, steps = _stacked(whole.mode), searched.steps
-    tests, errors = whole.covariances
+    tests, errors, scatter, root = whole.covariances
     turn = _to_public(layout, design)
     parameters = tuple(
         shared_noise_of(whole, its, column, horizon, steps) for its in rows.predictors(design)
@@ -472,9 +474,7 @@ def publish_shared_noise(
         (state.coefficient_slice, state.intercept_index is not None) for state in layout.predictors
     )
     silent = np.concatenate([OwnNoise(*its).silent for its in zip(parameters, *zip(*places))])
-    tests, scatter = (turn @ each[1:, 1:] @ turn.T for each in (tests, whole.left_out.covariance))
-    for each in (tests, scatter):
-        each.setflags(write=False)
+    tests, scatter = (_frozen(turn @ each[1:, 1:] @ turn.T) for each in (tests, scatter))
     return JointNoise(
         column=column,
         horizon=horizon,
@@ -486,6 +486,7 @@ def publish_shared_noise(
         places=places,
         steps=steps,
         settled=settled,
+        root=None if root is None else _frozen(turn @ root[1:]),
     )
 
 
