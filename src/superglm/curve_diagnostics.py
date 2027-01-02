@@ -988,12 +988,12 @@ class _Prices:
         if refit is None or len(own.penalties) != 1 or own.rules is not None:
             return None
         line = len(own.penalties[0]) - len(own._penalty_spread(0, [1.0], own.penalties[0], 1.0))
-        policy = own.policies.get(own.names[0] or "wiggle")
-        if self.start.edf - line >= 1.0 or (policy is not None and policy.mode == "fixed"):
+        if self.start.edf - line >= 1.0:
             return None
         own.smoothing, own.lowest = None, True
         priced = self.one_step("", own.solve)
         # Screen on book.floor alone at one step; apply the standard-error bar only once settled.
+        # A fixed smoothing value prices at its own fit, so it saves nothing and stops here.
         if not priced or priced[0].saving < self.book.floor:
             return None
         found = self.carried(priced[0])
@@ -1308,10 +1308,9 @@ def _table(book: _Book, k: int | None) -> pd.DataFrame:
     rows, curves = [], []
     for part, term, index, reason in smooth:
         curve = None
-        if reason == _LEFT_OUT and book.refit and k is None:
-            curve, _ = _attempt(_Curve, book, part, term, index, geometry)
-        elif not reason:
-            curve, reason = _attempt(_Curve, book, part, term, index, geometry)
+        if not reason or (reason == _LEFT_OUT and book.refit and k is None):
+            curve, why = _attempt(_Curve, book, part, term, index, geometry)
+            reason = reason or why
         rows.append({"parameter": part.name, "term": term, "note": reason})
         curves.append(curve)
     kept = [curve for curve in curves if curve is not None]
@@ -1566,9 +1565,7 @@ def _lss_book(model: Any, cluster: Any) -> _Book:
         drop = search.objective - ended.objective
         if not ended.converged or drop <= _SAME_OBJECTIVE:
             return None
-        typed = json.dumps(
-            {key: float(value) for key, value in lambdas.items()}, ensure_ascii=False
-        )
+        typed = json.dumps(lambdas, ensure_ascii=False, default=float)
         return f"fit_reml(X, y, lambdas={typed})", _STRAIGHT.format(drop)
 
     # A refit places fitted change points again, and ``cluster=`` moves the smoothing after REML.
