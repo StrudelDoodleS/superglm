@@ -981,7 +981,8 @@ class _Prices:
         """Return the settled remedy that bends a curve left straight, or ``None``.
 
         LAML can hold a straight-line minimum beside a lower bent one (Welham & Thompson 2009), so
-        ``self.own`` is priced from its lowest smoothing minimum and keeps the value settled on.
+        ``self.own`` is priced from its lowest smoothing minimum, and the settled smoothing parameter
+        is left on ``self.own.smoothing``.
         Returns ``None`` when the curve is ineligible or misses the thresholds.
         """
         own = self.own
@@ -1159,7 +1160,8 @@ def _levels(prices: _Prices, others: list[_Remedy], told: _Remedy | None) -> _Re
 def _straight(prices: _Prices, others: list[_Remedy]) -> dict[str, Any] | None:
     """Return the row of a curve left straight when a confirming refit bends it, else ``None``.
 
-    Values that differ one by one come first: then a random level per value saves more.
+    Defers to per-value random levels (``_levels``) when they save more than the bent curve, before
+    running ``book.refit``.
     """
     found, own, curve = prices.bent(), prices.own, prices.curve
     if not found or _levels(prices, others, found):
