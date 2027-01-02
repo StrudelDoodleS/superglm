@@ -27,7 +27,8 @@ fit-time shape rules, degrees of freedom follow the active constraint face
 curve are found by studentised residuals so that a single displaced value always
 ranks largest even after pulling the curve towards itself (Insolia et al. 2020,
 arXiv:2007.06114, sec. 2, after Atkinson 1985). All of those run without
-refitting. In a converged ``SuperLSS`` REML fit without fit-time ``cluster=``,
+refitting. In a converged ``SuperLSS`` REML fit without fit-time ``cluster=`` or an
+estimated ``change_point()``,
 a curve with one estimated smoothing penalty and no shape rule that came out
 straight (under one degree of freedom beyond its smoothing penalty's null space)
 is also priced on its own basis at the lowest LAML minimum (Welham & Thompson
@@ -976,16 +977,15 @@ class _Prices:
             last = saving, error
         return replace(remedy, saving=math.nan, error=math.nan)
 
-    def bent(self) -> dict[str, Any] | None:
-        """Return the row of a curve left straight when a confirming refit bends it, else ``None``.
+    def bent(self) -> _Remedy | None:
+        """Return the settled remedy that bends a curve left straight, or ``None``.
 
-        LAML can hold a straight-line minimum beside a lower bent one (Welham & Thompson 2009).
-        Prices ``self.own`` at its lowest smoothing minimum, settles the saving across row passes,
-        and confirms with ``book.refit``. Mutates ``self.own``; returns ``None`` when the curve is
-        ineligible, misses the thresholds, or fails confirmation.
+        LAML can hold a straight-line minimum beside a lower bent one (Welham & Thompson 2009), so
+        ``self.own`` is priced from its lowest smoothing minimum and keeps the value settled on.
+        Returns ``None`` when the curve is ineligible or misses the thresholds.
         """
-        own, refit = self.own, self.book.refit
-        if refit is None or len(own.penalties) != 1 or own.rules is not None:
+        own = self.own
+        if self.book.refit is None or len(own.penalties) != 1 or own.rules is not None:
             return None
         line = len(own.penalties[0]) - len(own._penalty_spread(0, [1.0], own.penalties[0], 1.0))
         if self.start.edf - line >= 1.0:
@@ -997,12 +997,7 @@ class _Prices:
         if not priced or priced[0].saving < self.book.floor:
             return None
         found = self.carried(priced[0])
-        if not self.worth(found):
-            return None
-        assert own.smoothing is not None
-        name = f"{self.curve.part.name}:{self.curve.group.name}#{own.names[0] or 'wiggle'}"
-        told = refit(name, float(f"{own.smoothing[0]:.3g}"))
-        return told and _row(self.book, self.curve, found, text=told[0]) | {"note": told[1]}
+        return found if self.worth(found) else None
 
     def sizes(self, k: int | None, held: Sequence[tuple[int, bool]] = ()) -> list[_Remedy]:
         """Evaluate every candidate basis size, optionally holding ``held`` cells off the curve."""
@@ -1161,10 +1156,24 @@ def _levels(prices: _Prices, others: list[_Remedy], told: _Remedy | None) -> _Re
     return found if found.saving > least and prices.worth(found) else None
 
 
+def _straight(prices: _Prices, others: list[_Remedy]) -> dict[str, Any] | None:
+    """Return the row of a curve left straight when a confirming refit bends it, else ``None``.
+
+    Values that differ one by one come first: then a random level per value saves more.
+    """
+    found, own, curve = prices.bent(), prices.own, prices.curve
+    if not found or _levels(prices, others, found):
+        return None
+    assert prices.book.refit is not None and own.smoothing is not None
+    name = f"{curve.part.name}:{curve.group.name}#{own.names[0] or 'wiggle'}"
+    told = prices.book.refit(name, float(f"{own.smoothing[0]:.3g}"))
+    return told and _row(prices.book, curve, found, text=told[0]) | {"note": told[1]}
+
+
 def _check(book: _Book, curve: _Curve, first: _Totals, k: int | None) -> dict[str, Any]:
     """Return one curve's diagnostic row, with a chosen ``try`` remedy or the best saving found.
 
-    With ``k=None``, a confirmed refit of a curve left straight (:meth:`_Prices.bent`) comes before
+    With ``k=None``, a confirmed refit of a curve left straight (:func:`_straight`) comes before
     larger bases and held-off values, but not before random levels.
     """
     prices = _Prices(book, curve, first)
@@ -1175,6 +1184,8 @@ def _check(book: _Book, curve: _Curve, first: _Totals, k: int | None) -> dict[st
         found = prices.carried(sizes[0])
         return _row(book, curve, found, text=found.text)
     held = prices.held_off()
+    if row := _straight(prices, sizes + held):
+        return row
     # Compressed bins aggregate multiple distinct values, so single values cannot be named.
     typed = sizes + held if curve.whole else sizes
     if not typed:
@@ -1189,8 +1200,6 @@ def _check(book: _Book, curve: _Curve, first: _Totals, k: int | None) -> dict[st
         told = found if prices.worth(found) else None
     # Leave ``try`` empty when values behave like distinct places or customers; emit the random-levels note instead.
     each = _levels(prices, sizes + held, told)
-    if not each and (bent := prices.bent()):
-        return bent
     if each:
         # Settle the displayed saving so it matches the settled levels note.
         found = prices.carried(best)
@@ -1321,7 +1330,8 @@ def _table(book: _Book, k: int | None) -> pd.DataFrame:
         first = next(totals)
         if row["note"]:
             # Left flat, as a closed curve at its straight line is: only a refit can bend it.
-            bent, _ = _attempt(lambda curve=curve, at=first: _Prices(book, curve, at).bent())
+            prices, _ = _attempt(_Prices, book, curve, first)
+            bent, _ = _attempt(_straight, prices, []) if prices else (None, "")
             row.update(bent | {"k": curve.k} if bent else {})
             continue
         row["k"] = curve.k

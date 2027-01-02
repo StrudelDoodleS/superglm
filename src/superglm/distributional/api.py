@@ -2575,12 +2575,13 @@ class SuperLSS:
         Candidate basis sizes and held-off values are evaluated without
         refitting, and ``summary()`` does not run this check.
 
-        On a converged ``fit_reml`` fit without fit-time ``cluster=`` (and with
-        ``k=None``), each curve with one estimated smoothing penalty and no
-        shape rule that came out straight is also checked for a bent curve with
-        a lower REML criterion. Where the estimated saving clears the
-        thresholds, a confirming refit runs without changing this model; if it
-        converges with a lower criterion, ``try`` prints the
+        On a converged ``fit_reml`` fit without fit-time ``cluster=`` or an
+        estimated ``change_point()`` (and with ``k=None``), each curve with one
+        estimated smoothing penalty and no shape rule that came out straight
+        (or flat, for a closed or first-order curve) is also checked for a bent
+        curve with a lower REML criterion. Where the estimated saving clears the
+        thresholds, a confirming refit runs without changing the fitted
+        estimates; if it converges with a lower criterion, ``try`` prints the
         ``fit_reml(X, y, lambdas={...})`` call (repeat your own other arguments)
         and ``note`` gives the criterion drop.
 
