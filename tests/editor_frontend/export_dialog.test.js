@@ -20,12 +20,22 @@ class FakeElement {
     this.listeners.set(name, listeners);
   }
 
+  closest() {
+    return null;
+  }
+
   removeEventListener(name, listener) {
     this.listeners.get(name)?.delete(listener);
   }
 
   listenerCount(name) {
     return this.listeners.get(name)?.size ?? 0;
+  }
+
+  /** A card's radio: choosing it lets the others go. */
+  click() {
+    for (const other of this.group ?? []) other.checked = other === this;
+    return this.emit("change");
   }
 
   async emit(name) {
@@ -199,15 +209,19 @@ test("Excel selection applies its default and posts the kernel export payload", 
   binding.destroy();
 });
 
-test("format changes preserve a custom filename but replace blank and prior defaults", async () => {
+test("format changes keep a typed name's stem, with the format's ending, and replace blank and prior defaults", async () => {
   const fixture = exportFixture();
   const binding = bindExportDialog(fixture.context);
 
-  fixture.filename.value = "analyst-output.bin";
   fixture.joblib.checked = false;
   fixture.xlsx.checked = true;
-  await fixture.xlsx.emit("change");
-  assert.equal(fixture.filename.value, "analyst-output.bin");
+  for (const [typed, kept] of [
+    ["rides.joblib", "rides.xlsx"], ["rides", "rides.xlsx"], ["rides 2027.01.02", "rides 2027.01.02.xlsx"],
+  ]) {
+    fixture.filename.value = typed;
+    await fixture.xlsx.emit("change");
+    assert.equal(fixture.filename.value, kept);
+  }
 
   fixture.filename.value = "";
   fixture.xlsx.checked = false;
@@ -353,35 +367,59 @@ test("the dialog says how many waiting changes the export leaves out", async () 
   binding.destroy();
 });
 
-test("the Final fit model option follows availability and downloads the final export", async () => {
+test("a format the session does not offer is off, and its card says why until it is offered", async () => {
   const fixture = exportFixture();
   const final = new FakeElement("final");
-  fixture.nodes.formatInputs.push(final);
-  let available = false;
-  const binding = bindExportDialog({ ...fixture.context, finalFitAvailable: () => available });
+  const small = { textContent: "Refitted on all rows", dataset: {} };
+  final.closest = () => ({ querySelector: () => small });
+  const group = fixture.nodes.formatInputs;
+  group.push(final);
+  for (const input of group) input.group = group;
+  const binding = bindExportDialog(fixture.context);
 
-  await fixture.action.emit("click");
-  assert.equal(final.disabled, true);
+  binding.offer({ export_final: "Run it first." });
+  assert.deepEqual([final.disabled, small.textContent], [true, "Run it first."]);
 
-  available = true;
-  fixture.dialog.open = false;
-  await fixture.action.emit("click");
-  assert.equal(final.disabled, false);
-  fixture.joblib.checked = false;
-  final.checked = true;
-  await final.emit("change");
+  binding.offer({ export_final: null });
+  assert.deepEqual([final.disabled, small.textContent], [false, "Refitted on all rows"]);
+  final.click();
   assert.equal(fixture.filename.value, "superglm_final_model.joblib");
   await fixture.download.emit("click");
   assert.deepEqual(fixture.blobPaths, [
     "/download_export?format=final&filename=superglm_final_model.joblib",
   ]);
 
-  // Once the model changes, the stale final fit is no longer offered.
-  available = false;
-  fixture.dialog.open = false;
+  // The model changes in another tab while Export is open: what would be saved stays the final fit,
+  // which the server refuses, and never becomes the edited model under the final fit's name.
   await fixture.action.emit("click");
-  assert.deepEqual([final.disabled, final.checked, fixture.joblib.checked], [true, false, true]);
-  assert.equal(fixture.filename.value, "superglm_edited_model.joblib");
+  fixture.filename.value = "approved.joblib";
+  binding.offer({ export_final: "The model changed." });
+  assert.deepEqual([final.disabled, small.textContent], [true, "The model changed."]);
+  await fixture.saveToKernel.emit("click");
+  assert.equal(fixture.posts.at(-1).payload.format, "final");
+
+  // Opened again, Export no longer has it chosen.
+  await fixture.close.emit("click");
+  await fixture.action.emit("click");
+  assert.deepEqual([final.checked, fixture.joblib.checked], [false, true]);
+  binding.destroy();
+});
+
+test("Export opened again while it works keeps its message", async () => {
+  const fixture = exportFixture();
+  const request = deferred();
+  fixture.client.requestBlob = () => request.promise;
+  const binding = bindExportDialog(fixture.context);
+
+  const working = fixture.download.emit("click");
+  await fixture.close.emit("click");
+  await fixture.action.emit("click");
+  assert.equal(fixture.status.textContent, "Preparing python model...");
+
+  request.reject(new Error("No."));
+  await working;
+  await fixture.action.emit("click");
+  assert.equal(fixture.status.textContent, "");
   binding.destroy();
 });
 
@@ -471,4 +509,63 @@ test("Python code (.py) downloads under its own name, and Copy puts its text on 
   delete globalThis.navigator.clipboard;
   binding.destroy();
   assert.equal(copy.listenerCount("click"), 0);
+});
+
+test("the report asks which rows belong together, by the session's columns, and both saves send it", async () => {
+  const fixture = exportFixture();
+  const report = new FakeElement("report");
+  const label = { hidden: true };
+  const columns = { children: [], append(...options) { this.children.push(...options); } };
+  const clusters = Object.assign(new FakeElement("null"), {
+    closest: () => label, querySelector: () => columns,
+  });
+  const group = [fixture.joblib, fixture.xlsx, report];
+  for (const input of group) input.group = group;
+  fixture.directory.value = "";
+  fixture.client.postJSON = async (path, payload) => {
+    fixture.posts.push({ path, payload });
+    return { path: "/tmp", columns: ['ride & "date"'] };
+  };
+  globalThis.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+  const binding = bindExportDialog({
+    ...fixture.context, nodes: { ...fixture.nodes, formatInputs: group, clusters },
+  });
+
+  await fixture.action.emit("click");
+  assert.deepEqual({ ...columns.children[0] }, { text: 'ride & "date"', value: '"ride & \\"date\\""' });
+
+  // Opened again without a directory, the same options stay, and with them the choice.
+  const [first] = columns.children;
+  await fixture.close.emit("click");
+  fixture.directory.value = "";
+  await fixture.action.emit("click");
+  delete globalThis.Option;
+  assert.equal(columns.children.length, 1);
+  assert.equal(columns.children[0], first);
+
+  report.click();
+  assert.equal(fixture.filename.value, "superglm_report.html");
+  assert.equal(label.hidden, false);
+
+  clusters.value = '"ride & date"';
+  await fixture.download.emit("click");
+  assert.deepEqual(fixture.blobPaths, [
+    "/download_export?format=report&filename=superglm_report.html&clusters=%22ride%20%26%20date%22",
+  ]);
+  assert.deepEqual(fixture.saved[0].metadata.accept, { "text/html": [".html"] });
+
+  // The icon in Assess opens Export with the report chosen, also where it was already.
+  await fixture.close.emit("click");
+  fixture.filename.value = "rides.2026.joblib";
+  await fixture.action.emit("click");
+  assert.equal(fixture.filename.value, "rides.2026.html");
+  await fixture.saveToKernel.emit("click");
+  assert.equal(fixture.posts.at(-1).payload.clusters, '"ride & date"');
+
+  // Another format hides the choice and sends nothing of it.
+  fixture.xlsx.click();
+  assert.equal(label.hidden, true);
+  await fixture.download.emit("click");
+  assert.doesNotMatch(fixture.blobPaths.at(-1), /clusters/);
+  binding.destroy();
 });

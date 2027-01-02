@@ -11,10 +11,10 @@ import html
 import warnings
 from typing import TYPE_CHECKING
 
-import matplotlib.pyplot as plt
 import numpy as np
 import numpy.random
 import scipy.spatial
+from matplotlib.figure import Figure
 from numba import njit
 from scipy import stats
 
@@ -37,9 +37,9 @@ from superglm.plotting.common import (
     _TEXT_COLOR,
     _style_matplotlib_axis,
 )
+from superglm.plotting.editor_style import new_figure
 
 if TYPE_CHECKING:
-    from matplotlib.figure import Figure
     from numpy.typing import NDArray
 
     from superglm.model import SuperGLM
@@ -320,7 +320,8 @@ def plot_diagnostics(
     rows, m = found.rows, found.metrics
     eta, qresid, n = rows.eta, rows.quantile, rows.n_rows
 
-    fig, axes = plt.subplots(2, 2, figsize=figsize)
+    fig = new_figure(figsize=figsize)
+    axes = fig.subplots(2, 2)
     fig.set_facecolor("white")
     fig.suptitle(
         f"Diagnostics: {rows.family}({rows.link})",

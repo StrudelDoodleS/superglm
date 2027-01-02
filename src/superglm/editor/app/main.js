@@ -397,6 +397,7 @@ const exportDownload = document.getElementById("exportDownload");
 const exportStatus = document.getElementById("exportStatus");
 const exportFormatInputs = [...document.querySelectorAll('input[name="exportFormat"]')];
 const exportPendingNote = document.getElementById("exportPendingNote");
+const reportAction = document.getElementById("reportAction");
 const collapseLevels = document.getElementById("collapseLevels");
 const ungroupLevels = document.getElementById("ungroupLevels");
 const setReference = document.getElementById("setReference");
@@ -1100,7 +1101,7 @@ if (notebookHost && exportOpenDirectory instanceof HTMLElement) exportOpenDirect
 // One editor can show in several notebook outputs. When another output
 // changes the session, this one re-reads it, once for a burst of changes.
 if (notebookHost) globalThis.superglmEditorHost.onRemoteChange = rereadSession;
-bindExportDialog({
+const exportFormats = bindExportDialog({
   client: editorClient,
   nodes: {
     action: exportAction,
@@ -1116,14 +1117,15 @@ bindExportDialog({
       : null,
     status: exportStatus,
     pendingNote: exportPendingNote instanceof HTMLElement ? exportPendingNote : null,
-    copy: exportCopy instanceof HTMLButtonElement ? exportCopy : null
+    copy: exportCopy instanceof HTMLButtonElement ? exportCopy : null,
+    clusters: document.getElementById("exportClusters")
   },
   saveBlobToFile,
-  pendingCount: () => selectPendingSteps(store.getState()).length,
-  finalFitAvailable: () => {
-    const finalFit = store.getState().remote.snapshot?.final_fit;
-    return Boolean(finalFit?.available && !finalFit.stale);
-  }
+  pendingCount: () => selectPendingSteps(store.getState()).length
+});
+reportAction?.addEventListener("click", () => {
+  exportFormatInputs.find((input) => input.value === "report")?.click();
+  exportAction.click();
 });
 
 /**
@@ -1136,18 +1138,11 @@ function toolOff(tool) {
 }
 
 // A session tool the model does not offer: its export format and its controls
-// are disabled, hovering them says why in the server's words, and its evidence
-// panel shows that sentence instead of asking for it.
+// are disabled, its format card and control hover text say why in the server's
+// words, and its evidence panel shows that sentence instead of asking for it.
 function renderSessionAvailability(unavailable) {
-  for (const input of exportFormatInputs) {
-    const reason = unavailable[`export_${input.value}`];
-    if (reason === undefined) continue;
-    input.disabled = Boolean(reason);
-    const card = input.closest("label");
-    if (!card) continue;
-    if (reason) card.title = reason;
-    else card.removeAttribute("title");
-  }
+  exportFormats.offer(unavailable);
+  offerControl(reportAction, unavailable.export_report);
   offerControl(refitOffset, unavailable.refit_offset);
   summaryLevelDisplayInputs.forEach((input) => offerControl(input, unavailable.summary));
   offerControl(termViewToggle.querySelector('[data-term-view="table"]'), unavailable.rating_table);
@@ -3617,7 +3612,9 @@ function renderSummaryKind(splice) {
 store.subscribe((state) => state.remote.snapshot?.splice !== undefined, renderSummaryKind);
 renderSummaryKind(store.getState().remote.snapshot?.splice !== undefined);
 store.subscribe(
-  (state) => JSON.stringify(state.remote.snapshot?.unavailable ?? {}),
+  (state) => JSON.stringify({
+    ...state.remote.snapshot?.exports_off, ...state.remote.snapshot?.unavailable
+  }),
   (unavailable) => renderSessionAvailability(JSON.parse(unavailable))
 );
 store.subscribe(selectHistoryRenderState, renderHistoryState, sameHistoryRenderState);

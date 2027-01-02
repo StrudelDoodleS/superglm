@@ -295,8 +295,7 @@ export function jobResultsKey(snapshot) {
   if (!snapshot) return "";
   return [
     (snapshot.jobs_running ?? []).map((job) => job.job_id).join(),
-    snapshot.final_fit?.available ?? "",
-    snapshot.final_fit?.stale ?? "",
+    snapshot.exports_off?.export_final ?? "",
     snapshot.results_generation ?? "",
   ].join("|");
 }

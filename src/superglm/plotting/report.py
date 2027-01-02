@@ -11,7 +11,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from typing import Any
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
@@ -20,6 +19,7 @@ from superglm.inference.explanation import Explanation
 from superglm.inference.report import OVER, PERCENT, Report, _Asked
 from superglm.inference.report_about import many
 from superglm.plotting.distributional import plot_comparison
+from superglm.plotting.editor_style import off_screen
 from superglm.plotting.explanation import _number
 
 #: Maximum groups shown per check in the HTML table (furthest off kept, in original order).
@@ -48,6 +48,7 @@ width:9px;height:9px;border-radius:5px;margin-right:9px;border:1.5px solid #8c8a
 .sgr details::details-content{content-visibility:visible;height:auto}}"""
 
 
+@off_screen()
 def pictures(
     asked: _Asked, some: np.ndarray, compared: Any, rows: Mapping[int, int]
 ) -> list[tuple[str, str, str, Any]]:
@@ -94,7 +95,6 @@ def _shown(found: Any, title: str) -> str:
     if isinstance(found, Figure):
         out = io.BytesIO()
         found.savefig(out, format="png", dpi=110, bbox_inches="tight")
-        plt.close(found)
         data = base64.b64encode(out.getvalue()).decode()
         return f'<img alt="{html.escape(title)}" src="data:image/png;base64,{data}">'
     table = found._repr_html_() if hasattr(found, "_repr_html_") else None

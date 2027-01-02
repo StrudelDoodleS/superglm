@@ -132,6 +132,12 @@
 .export-format-card:hover {
   background: var(--surface-subtle);
 }
+.export-format-card:has(input:disabled) {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  cursor: default;
+}
 .export-format-card:focus-within {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -178,7 +184,7 @@
   font-size: var(--font-size-xs);
   line-height: 1.2;
 }
-.export-fields input {
+.export-fields :is(input, select) {
   width: 100%;
   height: var(--control-height);
   margin-top: 2px;
@@ -221,7 +227,11 @@
   min-width: 0;
 }
 
-/* The five format cards stay three and two at every width: one card alone on
+.export-clusters {
+  grid-column: 1 / -1;
+}
+
+/* The six format cards stay three and three at every width: one card alone on
    a row would read as apart from the others. */
 @media (max-width: 620px) {
   .export-fields,

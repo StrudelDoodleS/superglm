@@ -260,9 +260,9 @@ def test_the_export_format_cards_never_leave_one_alone_on_a_row(cv_widget, chrom
     try:
         page.locator("#exportAction").click()
         page.locator("#exportDialog .export-format-card").first.wait_for()
-        assert _card_rows(page) == [3, 2]
+        assert _card_rows(page) == [3, 3]
         page.set_viewport_size({"width": 560, "height": 900})
-        assert _card_rows(page) == [3, 2]
+        assert _card_rows(page) == [3, 3]
         # The actions stack once the dialog is narrow.
         lefts = {
             round(button.bounding_box()["x"])

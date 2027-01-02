@@ -176,6 +176,7 @@ def create_editor_app(widget: Any) -> FastAPI:
                 str(payload.get("format", "joblib")),
                 directory=str(payload.get("directory", ".")),
                 filename=None if "filename" not in payload else str(payload["filename"]),
+                clusters=str(payload.get("clusters", "null")),
             )
         )
 
@@ -219,9 +220,11 @@ def create_editor_app(widget: Any) -> FastAPI:
         return _guarded_json(lambda: widget._risk_row(payload.get("index")))
 
     @app.get("/download_export")
-    def download_export(format: str = "joblib", filename: str | None = None) -> Response:
+    def download_export(
+        format: str = "joblib", filename: str | None = None, clusters: str = "null"
+    ) -> Response:
         return _guarded_export_download(
-            lambda: widget._export_bytes(format, filename),
+            lambda: widget._export_bytes(format, filename, clusters),
             log_message="Unhandled SuperGLM editor export download error.",
         )
 

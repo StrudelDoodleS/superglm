@@ -31,6 +31,10 @@ SPLICE_UNAVAILABLE: Mapping[str, str] = MappingProxyType(
         "export_python": "A splice is not written as Python yet. " + _JOBLIB,
         "export_xlsx": _JOBLIB,
         "export_final": _FINAL_FIT,
+        "export_report": (
+            "A splice has no report of its own. In Python, call report() on splice.body_, "
+            "splice.tail_ or (in the split method) splice.exceedance_."
+        ),
         "save_session": "Session files hold SuperGLM models. Export the edited splice as joblib.",
         "rating_table": "A table of factors is not offered for a splice.",
         "special": STRUCTURAL,

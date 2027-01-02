@@ -12,6 +12,7 @@ import hashlib
 import html
 import io
 import itertools
+import json
 import logging
 import math
 import os
@@ -27,6 +28,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from superglm._frame import as_eager_frame
 from superglm.editor import metrics as metrics_module
 from superglm.editor import persistence, rating_preview, staging
 from superglm.editor.apply import materialize_edit_request, model_for_split_scoring
@@ -140,6 +142,7 @@ _EXPORT_MEDIA_TYPES = {
     "final": "application/octet-stream",
     "structure": "application/json",
     "python": "text/x-python",
+    "report": "text/html",
 }
 _EXPORT_DEFAULT_FILENAMES = {
     "joblib": "superglm_edited_model.joblib",
@@ -147,6 +150,7 @@ _EXPORT_DEFAULT_FILENAMES = {
     "final": "superglm_final_model.joblib",
     "structure": "superglm_structure.json",
     "python": "superglm_model.py",
+    "report": "superglm_report.html",
 }
 _EXCEL_NEEDS_TRAINING_DATA = (
     "Excel export requires train_data or retained fit data; "
@@ -178,6 +182,8 @@ def _normalise_export_format(format: str) -> str:
         return "structure"
     if normalized in {"python", "py"}:
         return "python"
+    if normalized in {"report", "html"}:
+        return "report"
     raise EditorValueError(f"Unsupported export format: {format!r}")
 
 
@@ -453,11 +459,11 @@ class EditorWidget:
                 "notice": self.session._take_notice(),
                 # A job still running when the page loads, for its progress to pick up.
                 "jobs_running": self._running_jobs(),
-                # Export offers the Final fit model while it is current.
-                "final_fit": {
-                    "available": self._final_fit is not None,
-                    "stale": self._final_fit is not None
-                    and not self._final_fit.source.describes(self.session),
+                # Why Export does not offer the Final fit model or the model report;
+                # None where offered.
+                "exports_off": {
+                    "export_final": self._final_fit_off(),
+                    "export_report": persistence.report_off(self.session),
                 },
                 "results_generation": self._results_generation,
             }
@@ -869,7 +875,6 @@ class EditorWidget:
         target = self.session.model if model is None else model
         if dataset is None or dataset.offset is None or is_lss(target) or is_splice(target):
             return
-        from superglm._frame import as_eager_frame
         from superglm.model.input_validation import check_offset_index
 
         check_offset_index(dataset.offset, as_eager_frame(dataset.X))
@@ -1438,8 +1443,14 @@ class EditorWidget:
             )
         return body
 
-    def _export_bytes(self, format: str, filename: str | None = None) -> ExportResult:
-        """Build one validated export from one captured model revision."""
+    def _export_bytes(
+        self, format: str, filename: str | None = None, clusters: str = "null"
+    ) -> ExportResult:
+        """Build one validated export from one captured model revision.
+
+        ``clusters`` is JSON-encoded (``"null"``, ``"false"`` or a column name) and used only
+        for the model report.
+        """
         canonical_format = _normalise_export_format(format)
         if canonical_format != "joblib":
             _refuse_for_splice(self.session.model, f"export_{canonical_format}")
@@ -1482,6 +1493,12 @@ class EditorWidget:
                 dataset=default_metrics_dataset(self.session),
             )
             validation_scope = validation.scope
+        elif canonical_format == "report":
+            model, _source = self._current_model_for_evidence()
+            if model is None:
+                raise EditorSupersededError("Export request was superseded.")
+            text = persistence.report_html(self.session, model, json.loads(clusters))
+            data = text.encode("utf-8")
         else:
             tables, _source = self._rating_table_payload()
             if tables is None:
@@ -1707,16 +1724,20 @@ class EditorWidget:
             return RatingPreview(revision, None, rating_preview.SUPERSEDED)
         return RatingPreview(revision, payload, None)
 
+    def _final_fit_off(self) -> str | None:
+        """Return why Export does not offer the Final fit model, or ``None`` if current."""
+        if self._final_fit is None:
+            return FINAL_NOT_RUN
+        return None if self._final_fit.source.describes(self.session) else FINAL_STALE
+
     def _final_fit_for_export(self) -> tuple[Any, InForce]:
         """The Final fit model and what it was fitted for; refused before a run or once the model
         in force is another one. The export checks its revision again before it writes, so a
         change made while it serialises supersedes it."""
         with self._lock:
             final = self._final_fit
-            if final is None:
-                raise EditorValueError(FINAL_NOT_RUN)
-            if not final.source.describes(self.session):
-                raise EditorValueError(FINAL_STALE)
+            if (reason := self._final_fit_off()) or final is None:
+                raise EditorValueError(str(reason))
             return final.model, final.source
 
     def _export_file(
@@ -1726,6 +1747,7 @@ class EditorWidget:
         directory: str = ".",
         filename: str | None = None,
         path: str | None = None,
+        clusters: str = "null",
     ) -> dict[str, Any]:
         """Atomically write a completed export while its revision is current."""
         canonical_format = _normalise_export_format(format)
@@ -1737,7 +1759,7 @@ class EditorWidget:
             safe_name = _safe_export_filename(canonical_format, filename)
             target = Path(directory).expanduser() / safe_name
 
-        result = self._export_bytes(canonical_format, target.name)
+        result = self._export_bytes(canonical_format, target.name, clusters)
         with self._lock:
             if result.model_revision != self.session.model_revision:
                 raise EditorSupersededError(
@@ -1790,11 +1812,15 @@ class EditorWidget:
                 continue
         entries.sort(key=lambda item: (item["kind"] != "directory", item["name"].casefold()))
         parent = resolved.parent
+        rows = default_metrics_dataset(self.session)
+        names = () if rows is None else as_eager_frame(rows.X).columns
         return {
             "cwd": str(Path.cwd().resolve()),
             "path": str(resolved),
             "parent": None if parent == resolved else str(parent),
             "entries": entries,
+            # Column names offered for the model report's "Rows that belong together" choice.
+            "columns": [name for name in names if isinstance(name, str)],
         }
 
     def _refit_offset(
