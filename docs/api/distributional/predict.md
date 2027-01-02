@@ -59,8 +59,9 @@ For row-level uncertainty and attribution across every parameter (see
   covariate while holding all others at a reference row.
 - {py:meth}`~superglm.SuperLSS.explain` lists and draws what moves each row's
   predicted parameters from a reference row's, one input at a time, and
-  {py:meth}`~superglm.SuperLSS.typical_row` returns a typical reference row from
-  your data (see [Explain one prediction](../../how-to/explain-one-prediction.md)).
+  {py:meth}`~superglm.SuperLSS.reference_row` builds a starting row from your
+  data, taking each column's median or commonest fitted level (see
+  [Explain one prediction](../../how-to/explain-one-prediction.md)).
 - Where the training data leave a row or part undetermined, its standard errors
   and interval endpoints are `NaN` (fitted predictions and contributions stay)
   with one warning naming the cause, terms, levels, and rows.
@@ -121,7 +122,7 @@ probability or an expected shortfall to give per-row intervals, and
    ~superglm.SuperLSS.predict_link
    ~superglm.SuperLSS.term_contributions
    ~superglm.SuperLSS.explain
-   ~superglm.SuperLSS.typical_row
+   ~superglm.SuperLSS.reference_row
    ~superglm.SuperLSS.mean_interval
    ~superglm.SuperLSS.mean_curve
    ~superglm.SuperLSS.predict_cdf

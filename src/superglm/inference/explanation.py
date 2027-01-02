@@ -1,6 +1,6 @@
 """Per-input prediction explanations against a reference row, on the link scale.
 
-``glm_explanation`` and ``lss_explanation`` build an ``Explanation``; ``typical_row`` builds a
+``glm_explanation`` and ``lss_explanation`` build an ``Explanation``; ``reference_row`` builds a
 reference row from data. Each input moves alone and each pair gets its excess over both single
 moves, so moves sum to the link difference regardless of base levels.
 
@@ -327,7 +327,7 @@ def _as_number(read: Sequence[Any], frame: EagerFrame, name: Hashable) -> bool:
     return dates or _held_as_number(fitted, frame, name)
 
 
-def typical_row(read: Sequence[Any], X: Any, offsets: Sequence[str] = ()) -> pd.DataFrame:
+def reference_row(read: Sequence[Any], X: Any, offsets: Sequence[str] = ()) -> pd.DataFrame:
     """Return a one-row reference: median of numbers, dates and offsets; commonest fitted level."""
     frame = as_eager_frame(X)
     names = [c for c in dict.fromkeys((*_required_columns(read), *offsets)) if c != OFFSET]

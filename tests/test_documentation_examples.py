@@ -1104,14 +1104,14 @@ def test_the_extra_zeros_guide_runs_as_written() -> None:
 
 
 def test_the_explain_guide_runs_as_written() -> None:
-    """The guide's blocks run in order, and its steps lead from the typical row to ``predict``."""
+    """The guide's blocks run in order, and its steps lead from the reference row to ``predict``."""
     page = _ROOT / "docs/how-to/explain-one-prediction.md"
     shown: dict[str, object] = {}
     for index, block in enumerate(_python_blocks(page), 1):
         exec(compile(block, f"{page}#python-{index}", "exec"), shown)
-    model, saturday, typical = (shown[name] for name in ("model", "saturday", "typical"))
+    model, saturday, reference = (shown[name] for name in ("model", "saturday", "reference"))
     steps = shown["found"].table()
-    assert steps.before.iloc[0] == pytest.approx(model.predict(typical)[0])
+    assert steps.before.iloc[0] == pytest.approx(model.predict(reference)[0])
     assert steps.after.iloc[-1] == pytest.approx(model.predict(saturday)[0])
     assert f"{steps.before.iloc[0]:.0f} rides" in page.read_text(encoding="utf-8")
 

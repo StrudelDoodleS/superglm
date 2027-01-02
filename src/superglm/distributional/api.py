@@ -1723,17 +1723,19 @@ class SuperLSS:
         self._warn_if_hand_edited(alone=True)
         return frames[0], frames[1]
 
-    def typical_row(self, X: FrameLike) -> pd.DataFrame:
-        """Return a one-row reference from ``X`` for use with ``explain()``.
+    def reference_row(self, X: FrameLike) -> pd.DataFrame:
+        """Return a one-row reference from ``X`` for ``explain()``.
 
-        Matches :meth:`SuperGLM.typical_row`, plus the median of each declared offset column.
+        Matches :meth:`SuperGLM.reference_row`, plus the median of each declared offset column.
+        Each column is chosen on its own, so the row need not occur in ``X``. It is a starting row,
+        not a category's base level (the level a fit measures the others against).
         """
         from superglm.distributional.offsets import offset_columns
-        from superglm.inference.explanation import typical_row
+        from superglm.inference.explanation import reference_row
 
         model = self._require_fitted()
         offsets = offset_columns(model.fit_state.predictor_templates)
-        return typical_row(model.compiled_predictors, X, offsets)
+        return reference_row(model.compiled_predictors, X, offsets)
 
     def explain(
         self,

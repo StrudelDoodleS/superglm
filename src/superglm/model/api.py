@@ -3496,16 +3496,18 @@ class SuperGLM:
                 covariance=covariance,
             )
 
-    def typical_row(self, X: FrameLike) -> pd.DataFrame:
-        """Return a one-row reference from ``X`` for use with ``explain()``.
+    def reference_row(self, X: FrameLike) -> pd.DataFrame:
+        """Return a one-row reference from ``X`` for ``explain()``.
 
         Numeric and date columns take their median (blanks ignored); columns read by their levels
-        take their commonest fitted level in ``X``, ties broken by fitted level order.
+        take their commonest fitted level in ``X``, ties broken by fitted level order. Each column
+        is chosen on its own, so the row need not occur in ``X``. It is a starting row, not a
+        category's base level (the level a fit measures the others against).
         """
-        from superglm.inference.explanation import typical_row
+        from superglm.inference.explanation import reference_row
         from superglm.inference.prediction_errors import _glm_predictor
 
-        return typical_row([_glm_predictor(self).predictor], X)
+        return reference_row([_glm_predictor(self).predictor], X)
 
     def explain(
         self,
@@ -3521,7 +3523,7 @@ class SuperGLM:
         Moves each input alone from ``reference`` to ``X`` and gives each pair its extra beyond
         both single moves; moves sum on the link scale to
         ``predict_link(X) - predict_link(reference)`` regardless of base levels, unlike
-        :meth:`term_contributions`. ``reference`` is one row (e.g. :meth:`typical_row`) or one per
+        :meth:`term_contributions`. ``reference`` is one row (e.g. :meth:`reference_row`) or one per
         row of ``X``; other arguments match :meth:`predict_link`, with ``reference_offset=None``
         reusing ``X``'s offset (no offset step).
         """

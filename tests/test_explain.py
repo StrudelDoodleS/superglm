@@ -1,4 +1,4 @@
-"""``explain()`` and ``typical_row()`` on both model classes: the steps give ``predict`` back."""
+"""``explain()`` and ``reference_row()`` on both model classes: the steps give ``predict`` back."""
 
 import functools
 import io
@@ -106,7 +106,7 @@ def framed(values, model):
 def assert_adds_up(model, rows, own=None, its=None, reference=None):
     """Each parameter's steps add up to the link-scale difference, and land on the prediction."""
     own, its = own or {}, its or {}
-    reference = model.typical_row(rows) if reference is None else reference
+    reference = model.reference_row(rows) if reference is None else reference
     found = model.explain(rows, reference=reference, **own, **its)
     link = framed(model.predict_link(rows, **own), model)
     change = framed(model.predict_link(rows, reference=reference, **own, **its), model)
@@ -189,18 +189,18 @@ def test_an_offset_moves_only_from_a_reference_offset():
     model = glm(offset=True, smooth_offset=True)
     own, its = {"offset": OFF}, {"reference_offset": 0.1}
     step = assert_adds_up(model, X, own, its).parameters[0].moves[offset]
-    parts = model.term_contributions(X, OFF, reference=model.typical_row(X), **its)
+    parts = model.term_contributions(X, OFF, reference=model.reference_row(X), **its)
     np.testing.assert_allclose(step, parts["(offset)"] + parts["Offset"], atol=1e-12)
 
 
 def test_offset_columns_and_arrays_of_a_superlss():
     model, offset = lss(offset=("off", "off2")), ("(offset)",)
-    typical = model.typical_row(X)
+    reference = model.reference_row(X)
     found = assert_adds_up(model, X)
-    moved = X.off + X.off2 - typical.off[0] - typical.off2[0]
+    moved = X.off + X.off2 - reference.off[0] - reference.off2[0]
     np.testing.assert_allclose(found.parameters[0].moves[offset], moved, atol=1e-15)
     assert offset not in found.parameters[1].moves
-    without = assert_adds_up(model, X, reference=typical.drop(columns=["off", "off2"]))
+    without = assert_adds_up(model, X, reference=reference.drop(columns=["off", "off2"]))
     assert offset not in without.parameters[0].moves
     array = {"offsets": {"mean": OFF}}
     found = assert_adds_up(lss(offset="array"), X, array, {"reference_offsets": {"mean": 0.1}})
@@ -247,10 +247,10 @@ def test_the_base_level_and_the_order_of_levels_move_no_step():
 @pytest.mark.parametrize("make", [glm, lss])
 def test_one_row_gets_the_steps_it_gets_among_many(make):
     model = make("two pairs share a factor")
-    typical = model.typical_row(X)
-    many = model.explain(X, reference=typical)
+    reference = model.reference_row(X)
+    many = model.explain(X, reference=reference)
     for row in (0, 7):
-        one = model.explain(X.iloc[[row]], reference=typical)
+        one = model.explain(X.iloc[[row]], reference=reference)
         for part in one.parameters:
             pd.testing.assert_frame_equal(
                 one.table(0, part.name), many.table(row, part.name), check_exact=False, atol=1e-13
@@ -270,7 +270,7 @@ def test_steps_are_listed_largest_first_with_a_pair_after_its_later_input():
         np.testing.assert_allclose(steps.before[1:], steps.after[:-1], rtol=1e-12)
 
 
-def test_the_typical_row():
+def test_the_reference_row():
     days = pd.date_range("2026-01-01", periods=7).repeat([1, 3, 1, 1, 1, 1, 1])
     rows = pd.DataFrame(
         {
@@ -281,24 +281,24 @@ def test_the_typical_row():
     )
     terms = [sg.s("a", k=6, missing="average"), sg.cat("code"), sg.cat("g")]
     fitted = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0).fit_reml(X, COUNT)
-    row = fitted.typical_row(rows)
+    row = fitted.reference_row(rows)
     assert row.to_dict("list") == {"a": [3.75], "code": [2], "g": ["w"]}
     dated = X.assign(day=pd.Timestamp("2026-01-01") + pd.to_timedelta(np.arange(N) % 50, unit="D"))
     dated = sg.SuperGLM(family="poisson", terms=[sg.s("day", k=5)], selection_penalty=0.0).fit_reml(
         dated, COUNT
     )
-    assert dated.typical_row(pd.DataFrame({"day": days})).day[0] == days[4]
+    assert dated.reference_row(pd.DataFrame({"day": days})).day[0] == days[4]
     with pytest.raises(ValueError, match="missing required columns"):
-        fitted.typical_row(rows.drop(columns="g"))
+        fitted.reference_row(rows.drop(columns="g"))
 
 
-def test_the_typical_row_of_a_duration():
+def test_the_reference_row_of_a_duration():
     rows = pd.DataFrame({"wait": pd.to_timedelta(np.arange(N) % 51, unit="D")})
     model = sg.SuperGLM(family="poisson", terms=[sg.s("wait", k=5)], selection_penalty=0.0)
-    typical = model.fit_reml(rows, COUNT).typical_row(rows)
+    reference = model.fit_reml(rows, COUNT).reference_row(rows)
     lower = rows.wait.sort_values(ignore_index=True)[(N - 1) // 2]
-    assert typical.wait[0] == lower  # Never between the two middle ones, which can overflow.
-    assert_adds_up(model, rows, reference=typical)
+    assert reference.wait[0] == lower  # Never between the two middle ones, which can overflow.
+    assert_adds_up(model, rows, reference=reference)
 
 
 def test_an_undetermined_step_is_drawn_even_when_it_moves_nothing():
@@ -672,7 +672,7 @@ def test_a_step_settled_by_one_cluster_is_not_called_undetermined():
     rows["g"] = rows.g.where(rows.block != 0, "solo")
     model = sg.SuperLSS(sg.GammaLS(), mean=[a, g], scale=[], cluster="block").fit_reml(rows, AMOUNT)
     found, said = warned(
-        model.explain, rows[rows.g == "solo"][:2], reference=model.typical_row(rows)
+        model.explain, rows[rows.g == "solo"][:2], reference=model.reference_row(rows)
     )
     assert found.table().settled.all() and not any("not determined" in text for text in said)
 
@@ -709,10 +709,10 @@ def test_numbers_stored_as_text_are_read_as_the_model_reads_them(cls, kind):
     stored = rows.astype(str if kind == "text" else object)
     if kind == "mixed":
         stored.iloc[::2] = stored.iloc[::2].astype(str)
-    typical = model.typical_row(stored)
-    assert typical.iloc[0].to_dict() == pytest.approx(rows.median().to_dict())
-    plain = model.explain(rows, reference=typical).plot()
-    figure = model.explain(stored, reference=typical).plot()
+    reference = model.reference_row(stored)
+    assert reference.iloc[0].to_dict() == pytest.approx(rows.median().to_dict())
+    plain = model.explain(rows, reference=reference).plot()
+    figure = model.explain(stored, reference=reference).plot()
     colours = [[bar.get_facecolor() for bar in f.axes[0].patches] for f in (plain, figure)]
     assert colours[0] == colours[1]
     assert texts(plain) == texts(figure)
@@ -762,12 +762,12 @@ def test_amounts_end_where_the_model_does_when_only_the_chance_of_zero_moves():
 
 
 @pytest.mark.parametrize("stored", ["numbers", "text"])
-def test_the_typical_offset_is_its_median(stored):
+def test_the_reference_offset_is_its_median(stored):
     values = np.r_[np.full(40, 0.01), np.linspace(0.02, 1.0, 110)]
     rows = X[:150].assign(off=values)
     model = sg.SuperLSS(sg.PoissonLS(), mean=["b", sg.offset("off")]).fit(rows, COUNT[:150])
     asked = rows if stored == "numbers" else rows.assign(off=rows.off.astype(str).astype(object))
-    assert float(model.typical_row(asked).off.iloc[0]) == pytest.approx(np.median(values))
+    assert float(model.reference_row(asked).off.iloc[0]) == pytest.approx(np.median(values))
 
 
 def test_an_offset_given_by_hand_keeps_its_own_step():

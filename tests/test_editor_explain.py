@@ -99,12 +99,12 @@ def test_the_page_s_steps_are_explain_s_own_table(name, by_hand):
         session.shift(key, 0.3)
         edited = session.to_model()
     reply = json.loads(json.dumps(_reply(session, ROWS, edited), allow_nan=False))
-    typical = model.typical_row(X)
-    rows = [typical.assign(**row) for row in ROWS]
+    reference = model.reference_row(X)
+    rows = [reference.assign(**row) for row in ROWS]
     assert reply["risks"][0]["walks"]["first"] is None
     for i, risk in enumerate(reply["risks"]):
         for which, one in (("fitted", model), ("edited", edited)):
-            _assert_is_the_table(risk["walks"]["reference"], which, one, rows[i], typical)
+            _assert_is_the_table(risk["walks"]["reference"], which, one, rows[i], reference)
             if i:
                 _assert_is_the_table(risk["walks"]["first"], which, one, rows[i], rows[0])
     steps = [step["label"] for step in reply["risks"][1]["walks"]["first"]["steps"]]
@@ -133,9 +133,9 @@ def test_from_the_first_row_is_not_the_difference_of_two_walks():
 @pytest.mark.parametrize("name", ["glm", "logit"])
 def test_a_superglm_row_has_its_mean_and_the_range_of_the_mean(name):
     model, reply = _fitted(name), _reply(_open(name), ROWS)
-    typical = model.typical_row(X)
+    reference = model.reference_row(X)
     for row, risk in zip(ROWS, reply["risks"], strict=True):
-        mean, low, high = model.mean_interval(typical.assign(**row)).iloc[0]
+        mean, low, high = model.mean_interval(reference.assign(**row)).iloc[0]
         assert risk["walks"]["reference"]["edited"][0]["amounts"][-1] == pytest.approx(mean)
         assert risk["range"]["edited"] == pytest.approx([low, high])
         axis = risk["walks"]["reference"]["axis"]
@@ -149,7 +149,7 @@ def test_a_superglm_row_has_its_mean_and_the_range_of_the_mean(name):
         assert axis["low"] < min(places) and max(places) < axis["high"]
     assert (
         reply["parameters"][0]["rule"]
-        == model.explain(typical, reference=typical).parameters[0]._rule[0]
+        == model.explain(reference, reference=reference).parameters[0]._rule[0]
     )
 
 
@@ -171,7 +171,7 @@ def test_an_offset_read_by_a_smooth_is_at_zero():
     session = edit(model, train_data=(X, RIDES, None, OFF))
     reply = _reply(session, [{"hour": 17.0}])
     assert [feature["column"] for feature in reply["features"]] == ["hour", "day"]
-    row = model.typical_row(X).assign(hour=17.0)
+    row = model.reference_row(X).assign(hour=17.0)
     mean = reply["risks"][0]["walks"]["reference"]["edited"][0]["amounts"][-1]
     assert mean == pytest.approx(model.predict(row, offset=np.zeros(1))[0])
 
@@ -217,7 +217,7 @@ def test_whole_numbers_any_term_reads_as_levels_are_a_list(storage):
         levels = [str(storage(level)) for level in (1, 2, 3)]
         assert (feature["kind"], feature["levels"]) == ("levels", levels)
         assert feature["reference"] == levels[1] == risk_row(session, 1)["values"]["zone"]
-        row = model.typical_row(wide).assign(zone=storage(3))
+        row = model.reference_row(wide).assign(zone=storage(3))
         mean = reply["risks"][1]["walks"]["reference"]["edited"][0]["amounts"][-1]
         assert mean == pytest.approx(model.predict(row)[0])
 
@@ -261,9 +261,9 @@ def test_a_pair_only_the_opened_model_moves_stays_beside_its_inputs():
     terms = [sg.s("hour", k=6), sg.cat("day"), sg.term("wind", sg.Numeric())]
     plain = sg.SuperGLM(family="poisson", terms=terms, selection_penalty=0.0)
     plain.fit(X, RIDES + 5.0 * (X.day == "day off"))
-    model, typical = _fitted("glm"), _fitted("glm").typical_row(X)
-    row = typical.assign(hour=17.0, day="day off", wind=typical["wind"] + 1.0)
-    found = tuple(one.explain(row, reference=typical) for one in (model, plain))
+    model, reference = _fitted("glm"), _fitted("glm").reference_row(X)
+    row = reference.assign(hour=17.0, day="day off", wind=reference["wind"] + 1.0)
+    found = tuple(one.explain(row, reference=reference) for one in (model, plain))
     steps = [step["label"] for step in walks(found, [{}])[0]["reference"]["steps"]]
     assert steps[-1] == "wind"  # The input the pair does not read.
     assert set(steps[:2]) == {"hour", "day"} and steps[2] == "hour × day"

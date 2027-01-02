@@ -2,9 +2,9 @@
 
 `explain()` shows why one row gets a higher or lower prediction than another. You pass a starting row — the reference — and `explain()` lists what moves the prediction from there to your row, one input at a time. It works on every `SuperGLM` and `SuperLSS` model.
 
-![Steps from the typical hour to Saturday at 14:00](../images/explain/one_row.png)
+![Steps from the reference hour to Saturday at 14:00](../images/explain/one_row.png)
 
-*Simulated hourly bike rides. Read down from the typical hour (76 rides): each bar multiplies the running total to reach Saturday at 14:00.*
+*Simulated hourly bike rides. Read down from the reference hour (76 rides): each bar multiplies the running total to reach Saturday at 14:00.*
 
 ## Run it
 
@@ -39,15 +39,15 @@ model = sg.SuperGLM(
 saturday = pd.DataFrame(
     {"hour": [14.0], "day": ["day off"], "temperature": [27.0], "weather": ["clear"]}
 )
-typical = model.typical_row(X)
-found = model.explain(saturday, reference=typical)
+reference = model.reference_row(X)
+found = model.explain(saturday, reference=reference)
 found.table().round(3)
 ```
 
-`typical_row(X)` builds the usual reference row from `X`: the middle value (median) of each numeric or date column and the commonest fitted level of each column read by its levels, ignoring blanks. `explain()` has no default reference, because a step means nothing until you know where it starts. To compare two rows directly, pass the starting row as `reference=`.
+`reference_row(X)` builds a reference row from `X`: the middle value (median) of each numeric or date column and the commonest fitted level of each column read by its levels, ignoring blanks. Each column is chosen on its own, so the row need not look like any real row. It is a starting row, not a category's base level (the level a fit measures the others against). `explain()` has no default reference, because a step means nothing until you know where it starts. To compare two rows directly, pass the starting row as `reference=`.
 
 ```python
-found.plot(unit="rides", start="Typical hour", end="Saturday 14:00")
+found.plot(unit="rides", start="Reference hour", end="Saturday 14:00")
 ```
 
 ## Read the steps
@@ -75,7 +75,7 @@ The steps describe what the model does with an input. They do not say what would
 ## Explain many rows
 
 ```python
-model.explain(X, reference=typical).plot(start="the typical hour")
+model.explain(X, reference=reference).plot(start="the reference hour")
 ```
 
 ![One strip of rows for each input](../images/explain/many_rows.png)
@@ -92,7 +92,7 @@ spread = sg.SuperLSS(
     mean=[hour, day, sg.interaction(hour, day), sg.s("temperature"), sg.cat("weather")],
     theta=[sg.cat("day")],
 ).fit_reml(X, rides)
-both = spread.explain(saturday, reference=spread.typical_row(X))
+both = spread.explain(saturday, reference=spread.reference_row(X))
 both.table(parameter="theta").round(3)
 ```
 
@@ -100,7 +100,7 @@ Where the overall average combines several parameters, no panel ends on it, so t
 
 ## Offsets
 
-An offset is a known per-row adjustment added on the link scale, held fixed rather than fitted. Without a reference offset the reference takes the row's own, so the offset has no step, as in `term_contributions()`. Pass `reference_offset=` (`reference_offsets=` on a `SuperLSS`) to include its own `Offset` step. On a `SuperLSS`, a declared offset column in `reference` (which `typical_row()` includes) also supplies a reference offset; when that parameter has one offset column and a term uses it too, both share that column's step.
+An offset is a known per-row adjustment added on the link scale, held fixed rather than fitted. Without a reference offset the reference takes the row's own, so the offset has no step, as in `term_contributions()`. Pass `reference_offset=` (`reference_offsets=` on a `SuperLSS`) to include its own `Offset` step. On a `SuperLSS`, a declared offset column in `reference` (which `reference_row()` includes) also supplies a reference offset; when that parameter has one offset column and a term uses it too, both share that column's step.
 
 ### Fitting a rate
 
@@ -119,10 +119,10 @@ rates = sg.SuperGLM(family="poisson", terms=rate_terms).fit_reml(
     X, total_rides / open_hours, sample_weight=open_hours
 )
 
-counts.explain(saturday, offset=np.log([4.0]), reference=typical).table()  # 4 h, no Offset
-rates.explain(saturday, reference=typical).table()  # same steps, per open hour
+counts.explain(saturday, offset=np.log([4.0]), reference=reference).table()  # 4 h, no Offset
+rates.explain(saturday, reference=reference).table()  # same steps, per open hour
 counts.explain(
-    saturday, offset=np.log([4.0]), reference=typical, reference_offset=np.log(2.0)
+    saturday, offset=np.log([4.0]), reference=reference, reference_offset=np.log(2.0)
 ).table()  # adds Offset (×2.00, held)
 ```
 
