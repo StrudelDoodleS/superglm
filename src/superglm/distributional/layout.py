@@ -434,9 +434,14 @@ def labelled(family: Any) -> bool:
     return getattr(family, "response_support", None) is None
 
 
-def is_spread(parameter: Any) -> bool:
-    """Return whether ``parameter`` is a scale, dispersion or precision that lacks a finite estimate without scatter."""
-    return parameter.role in (*SCALE_POWERS, "precision") or parameter.name == "scale"
+def is_spread(parameter: Any, family: Any = None) -> bool:
+    """Return whether ``parameter`` is a scale, dispersion or precision that lacks a finite estimate without scatter.
+
+    When ``family`` is given, also checks ``family.spread`` (unwrapping ``family.base``) for a
+    shape parameter that acts as spread, such as ``LogLogisticLSS.shape``.
+    """
+    named = getattr(getattr(family, "base", family), "spread", "scale")
+    return parameter.role in (*SCALE_POWERS, "precision") or parameter.name in ("scale", named)
 
 
 def unpenalised(layout: StackedLayout) -> NDArray[np.bool_]:

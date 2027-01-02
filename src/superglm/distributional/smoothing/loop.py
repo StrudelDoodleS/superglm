@@ -95,6 +95,7 @@ from superglm.distributional.smoothing.initialization import (
     _estimated,
     has_second_start,
     prepare_distributional_initialization,
+    smoother_start,
 )
 from superglm.distributional.smoothing.newton import (
     BracketAttempt,
@@ -496,10 +497,15 @@ def fit_distributional_efs(
     Neither start is safe alone because the LAML objective can have multiple minima:
     the fallback start is almost unsmoothed on many rows and can stop on a spike where
     rows are few, while the smoother start can stop on a flattened curve as the
-    objective levels off at large smoothing parameters. The first answer is kept
-    unless the second converges and either lowers the objective by more than
-    ``_SAME_OBJECTIVE`` or the first did not converge. The other search's work is
-    recorded on the result in ``set_aside``.
+    objective levels off at large smoothing parameters.
+
+    Otherwise, when ``smoother_start`` returns smoother starting penalties for spread
+    parameters after unsettled coefficient fits, a second search runs from those starts
+    so a spread curve does not follow an isolated tail row where the likelihood is
+    unbounded. Whenever two searches run, a converged fit is kept over an unconverged
+    one; when both converge or neither does, the second is kept only if it lowers the
+    objective by more than ``_SAME_OBJECTIVE``. The discarded search's work is recorded
+    in ``set_aside``.
     """
     inner_config = DenseSolverConfig() if solver_config is None else solver_config
     outer_config = DistributionalEFSConfig() if efs_config is None else efs_config
@@ -510,7 +516,9 @@ def fit_distributional_efs(
 
     only_scales = layout.held == layout.held_scales != () and not _estimated(layout)
 
-    def searched(bounded_as_complete: bool) -> DistributionalEFSResult:
+    def searched(
+        lambdas: Mapping[str, float] | None, bounded_as_complete: bool = False
+    ) -> DistributionalEFSResult:
         search = _SmoothingSearch(
             family,
             layout,
@@ -527,13 +535,15 @@ def fit_distributional_efs(
             search.fit_start(lambdas, initial, bounded_as_complete)
         return search.run()
 
-    first = searched(False)
-    if not has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+    first = searched(lambdas)
+    if has_second_start(family, layout, likelihood_plan, lambdas, outer_config):
+        second = searched(lambdas, bounded_as_complete=True)
+    elif starts := smoother_start(family, layout, first, lambdas):
+        second = searched(starts)
+    else:
         return first
-    second = searched(True)
-    if second.converged and not (
-        first.converged and second.objective >= first.objective - _SAME_OBJECTIVE
-    ):
+    lower = second.objective < first.objective - _SAME_OBJECTIVE
+    if second.converged > first.converged or (lower and second.converged == first.converged):
         first, second = second, first
     return replace(first, set_aside=SearchWork.of(second))
 

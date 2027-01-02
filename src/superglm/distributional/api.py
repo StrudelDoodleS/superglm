@@ -1079,11 +1079,16 @@ class SuperLSS:
             when numerical rank is unresolved), clipped to the smoothing
             bounds. On truncated or censored rows with no ``lambdas``
             supplied, families with a data-scaled start search from ``0.1``
-            and again from starts scaled as if rows were complete. The first
-            fit is kept unless the second converges and either lowers the REML
-            objective by more than ``0.01`` or the first did not converge. A
-            float sets a common start for one search; ``lambdas`` and fixed
-            penalty policies take precedence.
+            and again from starts scaled as if rows were complete. Without
+            ``initial_lambda`` or ``lambdas``, any other search whose
+            coefficient fits do not settle is run once more with penalised
+            terms on spread parameters (scale, dispersion, precision, or
+            ``LogLogisticLSS`` shape) starting 1,000 times smoother (up to
+            ``max_lambda``). When two searches run, a converged fit is kept
+            over an unconverged one; when both converge or neither does, the
+            second is kept only if it lowers the REML objective by more than
+            ``0.01``. A float sets a common start for one search; ``lambdas``
+            and fixed penalty policies take precedence.
         max_inner_iter : int, default=100
             Maximum coefficient iterations per smoothing step.
         inner_tol : float, default=1e-7

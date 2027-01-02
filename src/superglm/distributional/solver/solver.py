@@ -34,7 +34,7 @@ from superglm.distributional.kernels._common import (
     UnrepresentableLawError,
     _NumericalEvaluationError,
 )
-from superglm.distributional.layout import StackedLayout
+from superglm.distributional.layout import StackedLayout, is_spread
 from superglm.distributional.predictor import PredictorExecutionPlan
 from superglm.distributional.response import unvalidated_response
 from superglm.distributional.results.endpoint_evidence import (
@@ -122,6 +122,7 @@ from superglm.solvers._structured.arrow import (
 from superglm.solvers.rank import (
     RankDecomposition,
     _eigensolver_relative_bar,
+    _IndefiniteGramError,
     decompose_gram,
     require_semidefinite_gram,
     try_decompose_verified_spd_gram,
@@ -144,6 +145,9 @@ _UNSEEN = 2.0**-20
 _WIDEST_START = 300
 # Maximum data-curvature entry accepted; squaring larger entries risks float64 overflow (~1.8e308).
 _LARGEST_CURVATURE = 1e150
+# Maximum scaled first-predictor data curvature accepted per observation; beyond ``1 / eps``, a
+# single extreme row eliminates all float64 digits of the remaining rows in their sum.
+_DROWNING = 1.0 / np.finfo(np.float64).eps
 
 
 def _readonly(values: NDArray) -> NDArray[np.float64]:
@@ -1165,6 +1169,25 @@ def _seen(
     )
 
 
+def _drowned(context: _SolverContext, curvature: Matrix) -> bool:
+    """Return whether any first-predictor diagonal curvature reaches ``_DROWNING`` per observation.
+
+    Measured in units of each column's largest value (``|centre| + spread``). Returns ``False``
+    for families without a spread parameter (such as count laws whose initial state can exceed
+    ``_DROWNING`` and recover) and where the first link carries response units (a parameter
+    unbounded above without ``LogLink``).
+    """
+    state, family = context.layout.predictors[0], context.family
+    first, *others = family.parameters
+    free_of_units = first.support.upper is not None or isinstance(state.link, LogLink)
+    if not free_of_units or not any(is_spread(parameter, family) for parameter in others):
+        return False
+    own, units = state.coefficient_slice, context.score_units
+    reach = np.abs(units.centre[own]) + units.spread[own]
+    largest = _DROWNING * units.observations * reach * reach
+    return not np.all(np.abs(curvature.diagonal()[own]) < largest)
+
+
 def _holding(
     context: _SolverContext, geometry: DenseJointGeometry, coefficients: NDArray
 ) -> DenseJointGeometry:
@@ -1968,8 +1991,10 @@ def _run_iterations(
                 config.coefficient_curvature,
                 phase_recorder,
             )
-        if not np.max(row_maxima(accepted_geometry.data_curvature)) < _LARGEST_CURVATURE:
-            # Keep the last state below the curvature cap so a collapsing scale cannot overflow.
+        if not np.max(row_maxima(accepted_geometry.data_curvature)) < _LARGEST_CURVATURE or (
+            _drowned(context, accepted_geometry.data_curvature)
+        ):
+            # Stop at the prior state before a collapsing spread dominates the sum or overflows.
             return finish(False, "line_search_failed", score_relative)
         objective_relative_change = abs(
             accepted.penalized_optimizing_log_likelihood - state.penalized_optimizing_log_likelihood
@@ -2172,7 +2197,7 @@ def _certified_terminal_curvature(
     formation bound of the cut. Newton steps keep the formed decision. A row
     pass that cannot evaluate the state it accepted, or runs out of memory,
     keeps the formed decision, marked uncertified: the fit is disclosed, never
-    refused.
+    refused. A semidefinite matrix left indefinite by rounding does the same.
     """
     formation = geometry.formed()
     if formation is None:
@@ -2210,6 +2235,7 @@ def _certified_terminal_curvature(
         )
     except (
         _NumericalEvaluationError,
+        _IndefiniteGramError,
         FloatingPointError,
         OverflowError,
         MemoryError,

@@ -148,7 +148,13 @@ def _analyze_curvature(
     *,
     label: str,
     policy: RankPolicy,
+    by_construction: bool = False,
 ) -> _CurvatureAnalysis:
+    """Decompose ``matrix`` and flag negative directions not explained by rounding.
+
+    When ``by_construction`` is true, ``matrix`` is a sum of positive semidefinite row
+    contributions, so any negative eigenvalue is attributed to rounding and dropped.
+    """
     if isinstance(matrix, Arrow) and (rank := decompose_arrow(matrix)) is not None:
         return _CurvatureAnalysis(
             matrix=matrix,
@@ -178,12 +184,13 @@ def _analyze_curvature(
         if decomposition is None:  # pragma: no cover - omit_uncertifiable is off
             raise RuntimeError("gram decomposition omitted its subspace without being asked to")
     except _IndefiniteGramError:
-        materially_indefinite = True
+        materially_indefinite = not by_construction
         try:
             decomposition = decompose_gram(
                 symmetric,
                 policy=policy,
-                allow_indefinite=True,
+                allow_indefinite=materially_indefinite,
+                formation_error=np.diag(symmetric),
             )
         except (ValueError, np.linalg.LinAlgError) as fallback_exc:
             raise CurvaturePolicyError(
@@ -327,9 +334,8 @@ def resolve_curvature(
             semidefinite_fallback(),
             label="Nearest semidefinite",
             policy=policy,
+            by_construction=True,
         )
-        if accepted.materially_indefinite:
-            raise CurvaturePolicyError("nearest semidefinite curvature is materially indefinite")
         actual_source = "nearest_semidefinite"
 
     fallback_count = current_state.fallback_count + 1

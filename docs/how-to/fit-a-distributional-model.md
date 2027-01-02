@@ -2402,7 +2402,12 @@ reports `stationary` if the finish reaches a stationary point, and
 `practical_plateau` if the finish stalls. If the finish takes a climbing penalty
 to its cap with the gradient still pointing outward, the fit reports
 `lambda_cap_unresolved`, unless an exact face settles it. In the two excepted
-cases the fit keeps the stop described above. Fits can remain
+cases the fit keeps the stop described above. When neither `initial_lambda` nor
+`lambdas` is supplied and a search ends with unsettled coefficient fits,
+`fit_reml()` retries once with penalised terms on spread parameters starting
+1,000 times smoother (keeping a converged fit over an unconverged one, or the
+second fit when both converge or neither does and it lowers the objective by
+more than 0.01). Fits can remain
 start-dependent: refit from different `initial_lambda` values and compare
 `reml_diagnostics()["objective"]`, keeping the lower score (provided neither
 fit warns about undetermined terms or has a shape parameter sitting at its

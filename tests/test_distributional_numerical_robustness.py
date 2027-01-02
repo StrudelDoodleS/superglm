@@ -23,7 +23,6 @@ from superglm import ConvergenceWarning, GammaLS, GaussianLS, Predictor, Spline,
 from superglm.distributional.family import COMPLETE_OBSERVATION
 from superglm.distributional.smoothing.derivatives import laml_derivatives
 from superglm.distributional.smoothing.objective import joint_laplace_objective
-from superglm.distributional.solver import solver
 from superglm.distributional.solver.solver import fit_dense_fixed_lambda
 from tests._laml_oracle import held_tilt
 from tests.bound_predictor_fixtures import model_from_templates
@@ -838,21 +837,19 @@ def test_shared_varying_scale_laml_derivatives_match_refitted_objective():
         )
 
 
-@pytest.mark.pins_behaviour
-def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands(monkeypatch) -> None:
-    """Pin that the solver stops a collapsing scale at the curvature cap with finite parameters.
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_scale_that_runs_to_zero_ends_the_fit_where_it_stands(seed: int) -> None:
+    """Pin that a runaway scale on one outlier row stops before dominating the curvature sum.
 
-    A single-row level drives its scale towards zero. Without the cap, squared curvature
-    overflows float64 and raises an error instead of warning and returning a model. Lowering
-    the cap to 1e12 lets every machine reach it before rounding stops the fit for another reason.
+    Without the curvature stop, the solver runs 76 to 80 steps and rounding leaves the remaining
+    rows with a processor-dependent scale.
     """
-    monkeypatch.setattr(solver, "_LARGEST_CURVATURE", 1e12)
-    rng = np.random.default_rng(1)
-    X = pd.DataFrame({"x": rng.random(120), "g": np.where(np.arange(120) == 0, "one", "rest")})
-    y = rng.gamma(2.0, 1.0, 120)
-    terms = [sg.s("x", k=20), sg.cat("g")]
-    model = sg.SuperLSS(sg.GammaLS(), mean=terms, scale=terms)
+    rng = np.random.default_rng(seed)
+    x = rng.random(200)
+    y = np.exp(x) * rng.gamma(4.0, 0.25, 200)
+    X = pd.DataFrame({"x": np.where(np.arange(200) == 0, 1000.0, x)})
     with pytest.warns(ConvergenceWarning, match="did not converge"):
-        model.fit(X, y, lambdas=0.1, max_inner_iter=1000)
-    predicted = model.predict_parameters(X)
-    assert 1e-7 < predicted["scale"].iloc[0] < 1e-4 and np.isfinite(predicted).all(axis=None)
+        model = sg.SuperLSS(sg.GammaLS(), mean=["x"], scale=["x"]).fit(X, y)
+    assert model.result_.n_inner_iter < 40
+    scale = model.predict_parameters(X)["scale"]
+    assert 1e-10 < scale.iloc[0] < 1e-6 and scale.iloc[1:].between(0.45, 0.65).all()
