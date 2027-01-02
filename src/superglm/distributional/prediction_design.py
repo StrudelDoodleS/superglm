@@ -217,10 +217,20 @@ class DesignRows:
     def plus(self, columns: NDArray[np.intp], values: NDArray) -> DesignRows:
         """Return a copy with ``values`` added into dense ``columns`` (disjoint from coded levels)."""
         held = np.union1d(self.columns, columns)
-        dense = np.zeros((len(self.dense), len(held)))
-        dense[:, np.searchsorted(held, self.columns)] = self.dense
+        if len(held) == len(self.columns):
+            dense = np.array(self.dense)
+        else:
+            dense = np.zeros((len(self.dense), len(held)))
+            dense[:, np.searchsorted(held, self.columns)] = self.dense
         dense[:, np.searchsorted(held, columns)] += values
         return replace(self, dense=dense, columns=held)
+
+    def onto(self, columns: NDArray[np.intp], loadings: NDArray) -> DesignRows:
+        """Return a copy whose ``columns`` hold ``self @ loadings`` in place of their own entries."""
+        coded = tuple(np.where(np.isin(level, columns), -1, level) for level in self.levels)
+        rows = replace(self, levels=coded).plus(columns, 0.0)
+        rows.dense[:, np.searchsorted(rows.columns, columns)] = self @ loadings
+        return rows
 
     def part(self, *blocks: slice) -> DesignRows:
         """The columns of ``blocks``, side by side."""

@@ -69,6 +69,7 @@ def inside_errors(
     inside: NDArray[np.bool_],
     alone: NDArray[np.float64],
     terms: Sequence[MixedTerm],
+    swap: tuple[NDArray[np.intp], NDArray[np.float64]] | None = None,
 ) -> NDArray[np.float64]:
     """Return ``covariance`` with single-cluster levels' variances filled in from ``terms``.
 
@@ -81,6 +82,8 @@ def inside_errors(
     coefficients settled by one cluster (such as fixed site effects). Because ``covariance`` holds
     no error along ``alone``, those directions are solved as unknown alongside the single-cluster
     levels so a level beside a fixed effect for its own cluster carries that uncertainty too.
+    ``swap`` holds ``(columns, loadings)`` as in ``SharedNoise.apart``, over all of ``mode``, where
+    ``covariance`` is in those columns.
     """
     if not np.any(inside):
         return covariance
@@ -106,6 +109,8 @@ def inside_errors(
         beyond += term.told * mode.phi * taken(noise)
     given = (mode.phi * solve + solve @ beyond @ solve)[: len(own), : len(own)]
     found, moves = np.empty_like(covariance), moves[: len(own)]
+    if swap is not None:
+        moves[:, np.searchsorted(rest, swap[0])] = moves @ swap[1][rest]
     about = covariance[np.ix_(rest, rest)]
     across = moves @ about
     found[np.ix_(rest, rest)] = about

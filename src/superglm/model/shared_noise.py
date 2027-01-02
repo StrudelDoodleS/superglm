@@ -178,16 +178,21 @@ class MeanFreedom:
         """Return the equal clusters behind the mean at each design row, ``slopes`` aside."""
         return self.shares.clusters(self._averaged(rows)[0])
 
-    def of(self, rows: DesignRows, errors: NDArray[np.float64]) -> NDArray[np.float64]:
+    def of(self, rows: DesignRows, errors: NDArray, apart: tuple | None = None) -> NDArray:
         """Return the degrees of freedom of the mean at each design row, given its covariance.
 
         Away from its average each slope adds its variance with its own degrees of freedom by
         Satterthwaite's approximation (*Biometrics Bulletin* 2, 1946), up to what the levels allow.
         Where a slope's columns differ in degrees of freedom (such as ``Piecewise`` knots), each
         column's reciprocal degrees of freedom is weighted by its absolute share of that variance.
+        ``apart`` is as in ``SharedNoise``.
         """
         averaged, moved = self._averaged(rows)
         level = freedom_of(self.shares.clusters(averaged))
+        if apart is not None:  # Each near-copy's own variance would drown the other slopes'.
+            errors, *swap = apart
+            away = rows.plus(averaged.columns, 0.0).minus(averaged).onto(*swap)
+            averaged, moved = averaged.onto(*swap), [np.array(away.part(s.at)) for s in self.slopes]
         found = np.maximum(averaged.quadratic_forms(errors), 0.0)
         below = found**2 / level
         for slope, away in zip(self.slopes, moved, strict=True):
@@ -242,6 +247,10 @@ class SharedNoise:
     ``silent`` flags coefficients moving along them whose standard errors are withheld. Beside
     near-copies, ``root @ root.T`` is ``tests[1:, 1:]`` with the small variances that ``tests``
     rounds away, its rows zero at solved-out and single-cluster levels; otherwise ``None``.
+    ``apart`` holds ``(covariance, columns, loadings)`` there: with ``rows @ loadings`` in place of
+    their ``columns``, design rows have their variance under ``covariance``, where neither the
+    near-copies' large variances in ``errors`` nor the distance from zero must cancel. It is
+    ``None`` where a near-copy is the intercept, another predictor's or a single-cluster level.
     """
 
     column: Hashable
@@ -260,6 +269,7 @@ class SharedNoise:
     alone: SettledAlone
     steps: int = 0
     root: NDArray[np.float64] | None = None
+    apart: tuple[NDArray[np.float64], NDArray[np.intp], NDArray[np.float64]] | None = None
 
     def noise_of(self, group: str) -> tuple[float, float, float] | None:
         """Return ``(min_factor, max_factor, min_equal_clusters)`` across ``group``'s components.
@@ -289,11 +299,11 @@ class SharedNoise:
 
     def mean_freedom(self, slopes: NDArray[np.float64]) -> float:
         """Return the degrees of freedom of the mean at one design row, given its ``slopes``."""
-        return float(self.means.of(design_row(np.concatenate([[1.0], slopes])), self.errors)[0])
+        return float(self.means.of(design_row(np.append(1.0, slopes)), self.errors, self.apart)[0])
 
     def reach(self, rows: DesignRows, alpha: float) -> NDArray[np.float64]:
         """Return two-sided Student's t quantiles at level ``1 - alpha`` for each row's mean."""
-        return scipy.special.stdtrit(self.means.of(rows, self.errors), 1.0 - 0.5 * alpha)
+        return scipy.special.stdtrit(self.means.of(rows, self.errors, self.apart), 1 - 0.5 * alpha)
 
     def unjudged(self, rows: DesignRows) -> NDArray[np.bool_]:
         """Return whether each design row or contrast moves along a single-cluster direction.

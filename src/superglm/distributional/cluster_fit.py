@@ -465,7 +465,7 @@ def publish_shared_noise(
     whole = last.finished
     assert whole is not None
     design, steps = _stacked(whole.mode), searched.steps
-    tests, errors, scatter, root = whole.covariances
+    tests, errors, scatter, root, _ = whole.covariances
     turn = _to_public(layout, design)
     parameters = tuple(
         shared_noise_of(whole, its, column, horizon, steps) for its in rows.predictors(design)

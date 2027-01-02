@@ -73,13 +73,17 @@ def contrast_variances(covariance: Any) -> Callable[[DesignRows], NDArray[np.flo
     return row_forms(covariance)
 
 
-def contrast_errors(covariance: Any) -> Callable[[DesignRows], NDArray[np.float64]]:
+def contrast_errors(covariance: Any, *swap) -> Callable[[DesignRows], NDArray[np.float64]]:
     """Return a callable evaluating ``sqrt(t' V t)`` per row of ``DesignRows``.
 
     Zero rows return ``0.0`` without entering any matrix product. For dense or arrow
     covariances, variances outside the normal float64 range are recomputed via
-    ``scaled_roots`` to prevent underflow or overflow.
+    ``scaled_roots`` to prevent underflow or overflow. ``swap`` holds the ``(columns, loadings)``
+    of ``SharedNoise.apart`` for its covariance.
     """
+    if swap:
+        swapped = contrast_errors(covariance)
+        return lambda rows: swapped(rows.onto(*swap))
     exponent = 0
     if isinstance(covariance, BinaryScaledCovariance):
         covariance, exponent = covariance.base, covariance.exponent
@@ -128,6 +132,8 @@ class LinkPredictor:
     state: Any
     coefficients: NDArray[np.float64]
     covariance: Any = None
+    #: ``SharedNoise.apart``, to read errors from beside near-copies instead of ``covariance``.
+    apart: tuple[NDArray, NDArray, NDArray] | None = None
     changed: NDArray[np.bool_] | None = None
     directions: tuple[Directions, ...] = ()
     priors: Mapping[Any, LevelPrior] = field(default_factory=dict)
@@ -231,7 +237,7 @@ class LinkPredictor:
         """Return a standard-error callable that blanks contrasts supported solely on post-fit edited terms."""
         if self.covariance is None:
             return lambda rows: np.full(rows.shape[0], np.nan)
-        roots, changed = contrast_errors(self.covariance), self.changed
+        roots, changed = contrast_errors(*(self.apart or (self.covariance,))), self.changed
         if changed is None or not changed.any():
             return roots
         others = np.ones(len(changed), dtype=np.bool_)
@@ -842,6 +848,7 @@ def _glm_rows(
         columns = np.any(its, axis=0) if its else None
         predictor = replace(predictor, covariance=fitted, changed=columns)
         shared = getattr(model, "_shared_noise", None) if covariance is None else None
+        predictor = replace(predictor, apart=getattr(shared, "apart", None))
         if shared is not None and np.any(shared.silent):
             moved = predictor.moved(shared.silent[:, None].astype(float))
             predictor = replace(predictor, unjudged=(Unjudged(moved, shared.unjudged),))
