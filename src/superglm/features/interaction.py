@@ -1302,14 +1302,12 @@ class SplineCategorical:
         scans[base] = scan_base(base) if groups else None
         scans = {level: scanned for level, scanned in scans.items() if scanned is not None}
         # NEON: A blank that reads the curve by its share tells of it too, where its own rows do not.
-        shares = self._blank_shares.get(self.cat_name, np.zeros(len(self._non_base)))
-        for level, share in zip([*self._non_base, base], [*shares, 1.0 - shares.sum()]):
-            if (
-                share > SHARED_RANK_POLICY.factor_rcond
-                and level in scans
-                and scans[level][4] is not None
-            ):
-                scans[level] = (scan_base if level == base else scan)(level, LEVEL)
+        if (shares := self._blank_shares.get(self.cat_name)) is not None:
+            share_of = dict(zip([*self._non_base, base], [*shares, 1.0 - shares.sum()]))
+            left_open = [level for level, scanned in scans.items() if scanned[4] is not None]
+            for level in left_open:
+                if share_of[level] > SHARED_RANK_POLICY.factor_rcond:
+                    scans[level] = (scan_base if level == base else scan)(level, LEVEL)
         floor, ceiling = (side is not None for side in (cap.bounds if cap else (None, None)))
         # A reaching cap's floor ties each non-base curve to the base from below, and its
         # ceiling ties the base to every level. A boundary-only level therefore separates only
@@ -2383,7 +2381,7 @@ def _grid_codes(idx1: NDArray, idx2: NDArray, n2: int) -> NDArray:
 def blank_weights(shares: Sequence[NDArray], mass: NDArray) -> tuple[NDArray, NDArray]:
     """NEON: Return the cell weights of every blank pair of two factors, and which pairs are open.
 
-    NEON: ``shares`` holds each factor's share of its levels for a blank, and ``mass`` the rows of
+    NEON: ``shares`` holds each factor's share of its levels for a blank, and ``mass`` the weight of
     each cell with an estimate, 0 for any other; base levels come first. The pairs are a blank of
     the first factor beside each level and the blank of the second, then each level of the first
     beside a blank. A blank reads the cells by its shares, with an estimate-free cell at the value
@@ -2585,10 +2583,9 @@ class CategoricalInteraction:
             kept = slice(None) if self._grid_to_col is None else self._grid_to_col >= 0
             self._blank_rows = sp.csr_matrix(weights[:, 1:, 1:].reshape(len(weights), -1)[:, kept])
             if is_open.any():
-                self._open_blanks_at_fit = np.pad(np.zeros(shape, dtype=np.bool_), (0, 1))
-                self._open_blanks_at_fit[-1], self._open_blanks_at_fit[:-1, -1] = np.split(
-                    is_open, [nb2 + 2]
-                )
+                first, second = np.split(is_open, [nb2 + 2])
+                known = np.zeros(shape, dtype=np.bool_)
+                self._open_blanks_at_fit = np.block([[known, second[:, None]], [first]])
                 warn_feature(
                     "NEON: the pairs of levels with claims fall into groups with no level in "
                     "common, and nothing says how the groups compare. A blank's price there "

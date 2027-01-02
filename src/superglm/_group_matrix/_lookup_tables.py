@@ -150,9 +150,7 @@ class _LevelRun:
     tables: list[NDArray] = field(default_factory=list)
     columns: list[NDArray] = field(default_factory=list)
     next: int = 0  # first stacked-table row of the next level
-    # NEON: The rows that levels share, and each level's table for them.
-    shared: SharedRows | None = None
-    tails: list[NDArray] = field(default_factory=list)
+    tails: list[SharedRows | None] = field(default_factory=list)  # NEON: what each level shares
 
 
 @dataclass(frozen=True)
@@ -409,18 +407,18 @@ def _build_plan(dm) -> LookupPlan | None:
         if run is None:
             return
         tables, codes = run.tables, run.codes
-        if run.shared is not None:
-            # NEON: Below the levels, one row of all of them for each code of the shared rows.
-            codes[run.shared.rows] = run.next + run.shared.codes
-        m = max(map(len, run.tails))
-        stacked = np.zeros(
-            (sum(t.shape[0] for t in tables) + m + 1, sum(t.shape[1] for t in tables)),
-            dtype=np.float64,
-        )
+        # NEON: Below the levels, for each set of shared rows, one row of all its levels a code.
+        stop, starts = run.next, {}
+        for tail in {id(tail.codes): tail for tail in run.tails if tail}.values():
+            codes[tail.rows], starts[id(tail.codes)] = stop + tail.codes, stop
+            stop += len(tail.basis)
+        stacked = np.zeros((stop + 1, sum(t.shape[1] for t in tables)), dtype=np.float64)
         r = c = 0
         for table, tail in zip(tables, run.tails, strict=True):
             stacked[r : r + table.shape[0], c : c + table.shape[1]] = table
-            stacked[run.next : run.next + len(tail), c : c + table.shape[1]] = tail
+            if tail:
+                start = starts[id(tail.codes)]
+                stacked[start : start + len(tail.basis), c : c + table.shape[1]] = table[tail.at]
             r += table.shape[0]
             c += table.shape[1]
         codes[codes < 0] = stacked.shape[0] - 1
@@ -466,18 +464,16 @@ def _build_plan(dm) -> LookupPlan | None:
             level_rows = np.asarray(level[0], dtype=np.intp)
             tail = level_tail(gm)
             taken = 0 if run is None else np.count_nonzero(run.codes[level_rows] >= 0)
-            # NEON: A run has one set of rows that its levels share, and reads it by one coding.
-            shared = tail and run is not None and run.shared
-            alike = shared and shared.codes is tail.codes
-            if taken > (len(tail.rows) if alike else 0) or (shared and not alike):
+            held = [each.codes for each in run.tails if each] if run is not None and tail else []
+            alike = any(codes is tail.codes for codes in held)
+            if taken > (len(tail.rows) if alike else 0):
                 close_run()  # rows shared with the open run: a new term
             open_run = run if run is not None else _LevelRun(np.full(n, -1, np.int32))
             run = open_run
             open_run.codes[level_rows] = open_run.next + np.asarray(level[1], dtype=np.int32)
             open_run.next += raw.shape[0]
             open_run.tables.append(raw)
-            open_run.shared = tail or open_run.shared
-            open_run.tails.append(raw[tail.at] if tail else raw[:0])
+            open_run.tails.append(tail)
             open_run.columns.append(columns)
             continue
         close_run()

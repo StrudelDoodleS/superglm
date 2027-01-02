@@ -119,27 +119,22 @@ def certify_level_partitions(groups, n: int, *, shared_only: bool = False) -> No
 def _shared_tails(members, twice) -> dict[int, SharedRows] | None:
     """NEON: Return each group's ``SharedRows`` by id, ``None`` unless the shared rows are one set."""
     shared, tails, known, bases = np.flatnonzero(twice), {}, [], []
-    for same_level, rows in members if len(shared) else ():
-        at = np.flatnonzero(twice[rows])
-        if not len(at):
+    places = [(group, twice[rows]) for same_level, rows in members for group in same_level]
+    for group, at in places if len(shared) else ():
+        if not at.any():
             continue
-        if len(at) < len(shared) or not all(hasattr(group, "B_unique") for group in same_level):
+        if np.count_nonzero(at) < len(shared) or not hasattr(group, "B_unique"):
             return None
-        for group in same_level:
-            codes = group.bin_idx_level[at]
-            first = int(codes.min())
-            if codes.max() + 1 != group.n_bins or np.any(
-                np.delete(group.bin_idx_level, at) >= first
-            ):
-                return None
-            codes = codes - first
-            codes = next((each for each in known if np.array_equal(each, codes)), codes)
-            basis, scale = _proportional(group.B_unique[first:], bases)
-            tails[id(group)] = SharedRows(
-                shared, slice(first, int(group.n_bins)), codes, basis, scale
-            )
-            known.append(codes)
-            bases.append(basis)
+        codes, own = group.bin_idx_level[at], group.bin_idx_level[~at]
+        first = int(codes.min())
+        if codes.max() + 1 != group.n_bins or np.any(own >= first):
+            return None
+        codes = next((each for each in known if np.array_equal(each, codes - first)), codes - first)
+        basis, scale = _proportional(group.B_unique[first:], bases)
+        last = slice(first, int(group.n_bins))
+        tails[id(group)] = SharedRows(shared, last, codes, basis, scale)
+        known.append(codes)
+        bases.append(basis)
     return tails
 
 

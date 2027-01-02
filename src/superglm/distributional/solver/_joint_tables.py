@@ -1366,10 +1366,9 @@ def _contract(left: _Side, right: _Side, table: NDArray) -> NDArray:
 
 def _shared_levels(left: _Side, right: _Side) -> slice:
     """The levels that two sides of one column both cover; no rows are on both where it is empty."""
-    first = max(left.levels.start, right.levels.start)
-    if left.levels != right.levels:
-        first = max(first, left.gap.stop, right.gap.stop)
-    return slice(first, min(left.levels.stop, right.levels.stop))
+    return slice(
+        max(left.levels.start, right.levels.start), min(left.levels.stop, right.levels.stop)
+    )
 
 
 def _level_contract(left: _Side, right: _Side, sums: NDArray) -> NDArray:
