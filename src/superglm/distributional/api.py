@@ -2571,7 +2571,7 @@ class SuperLSS:
         are on the ``-2 * log_likelihood`` scale, estimating the drop in
         ``-2 * log_likelihood + 2 * effective_df`` on as many new rows from the
         same population with every other curve and parameter held fixed; where
-        the other parameters would move too, a refit saves more than is said.
+        the other parameters would move too, a refit can save more or less than is said.
         Candidate basis sizes and held-off values are evaluated without
         refitting, and ``summary()`` does not run this check.
 

@@ -55,7 +55,7 @@ The omitted `note` column reads `Spline(k=80, knot_strategy="quantile_tempered")
 - `values`: weighted claims over expected per held-off value (mean difference on an identity link; `above` or `below` in `SuperLSS`). Heavy values pull the curve towards themselves, keeping their ratio near 1 (`50` above).
 - `note`: caveats, competing remedies, random-levels advice, or why a term was skipped.
 
-Each row holds the other curves fixed. When correlated columns both flag a pattern, apply the first row, refit, and check again. In a `SuperLSS`, where refitting would move the other parameters too, a refit saves more than is said.
+Each row holds the other curves fixed. When correlated columns both flag a pattern, apply the first row, refit, and check again. In a `SuperLSS`, where refitting would move the other parameters too, a refit can save more or less than is said.
 
 ## Do what it says
 
@@ -90,13 +90,13 @@ Why these 19 values stand apart: on the ordinary French scale, the coefficient r
 
 ### A curve left straight in `SuperLSS`: `fit_reml(X, y, lambdas={...})`
 
-A converged `SuperLSS` `fit_reml()` can still leave a curve straight even when a bent curve on the same basis has a lower REML criterion, because the straight line is its own local minimum. `model.curve_check()` is the way to look: for each eligible curve that came out straight, it prices the curve's own basis at the lowest local REML minimum, confirms any saving above the thresholds with a refit (leaving `model` unchanged), and fills `try` only when that refit converges with a lower REML criterion (reporting the fall in `note`). (`SuperGLM` is not checked this way because its search already looks for a lower minimum itself.)
+A converged `SuperLSS` `fit_reml()` can still leave a curve straight even when a bent curve on the same basis has a lower REML criterion, because the straight line is its own local minimum. `model.curve_check()` is the way to look: for each eligible curve that came out straight, it prices the curve's own basis from the lowest REML minimum it can see, confirms any saving above the thresholds with a refit (leaving `model` unchanged), and fills `try` only when that refit converges with a lower REML criterion (reporting the fall in `note`). (`SuperGLM` is not checked this way because its search already looks for a lower minimum itself.)
 
-When `try` prints, for example, `fit_reml(X, y, lambdas={"scale:temperature#wiggle": 3.5})`, refit a fresh model with that `lambdas=` mapping and repeat all of your other `fit_reml()` arguments (such as `sample_weight=`, `truncation=`, `censored=` or `initial_lambda=`); any `lambdas=` entries from the original fit are already kept in the printed dictionary.
+When `try` prints, for example, `fit_reml(X, y, lambdas={"scale:temperature#wiggle": 3.5})`, refit a fresh model with that `lambdas=` mapping and repeat all of your other `fit_reml()` arguments (such as `sample_weight=`, `truncation=`, `censored=` or `initial_lambda=`); any other `lambdas=` entries from the original fit are already in the printed dictionary.
 
 Judge the refit on held-out rows with `model.compare(refit, X_test, y_test)`. When rows belong to groups (such as repeated sites, subjects or dates), pass `cluster=` to `curve_check(cluster=...)` before acting on it: without `cluster=`, a straight curve can be named only because it fits group noise.
 
-This check skips fits with fixed smoothing (`fit()` or a fixed smoothing parameter on that curve), unconverged fits, models fitted with `cluster=`, curves with a shape rule, `select=True` or multiple penalty orders (`m=(1, 2)`), interactions, and calls that pass `k=`.
+This check skips fits with fixed smoothing (`fit()` or a fixed smoothing parameter on that curve), unconverged fits, models fitted with `cluster=` or with a `change_point()` still to place, curves with a shape rule or more than one penalty (most `select=True` curves and multiple orders, `m=(1, 2)`), interactions, and calls that pass `k=`. Where values differ one by one, the note on places or customers below comes first.
 
 ### Nothing to type, and a note on places or customers
 

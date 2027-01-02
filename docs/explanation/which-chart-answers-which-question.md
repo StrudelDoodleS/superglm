@@ -212,7 +212,7 @@ See [Read the offset check](../how-to/read-the-offset-check.md).
 
 ## 8. Does a curve miss a pattern its rows leave?
 
-A curve with `k` functions can bend only so often, and smoothing only removes bends rather than adding them. Calling `model.curve_check()` reads the fitted rows without refitting and reports, for each curve, what to type and how much deviance that change is estimated to save on as many new rows: a larger curve, better placed knots, or individual values held off the curve. Where values differ one by one, as places or customers do, `try` mostly stays empty and the note names `RandomEffect()` beside the curve with what a random level per value would save. It does not look for step jumps (inspect the curve plot first) or for interactions between columns (run `screen_interactions` on `SuperGLM` once the main curves are settled).
+A curve with `k` functions can bend only so often, and smoothing only removes bends rather than adding them. Calling `model.curve_check()` reads the fitted rows and reports, for each curve, what to type and how much deviance that change is estimated to save on as many new rows: a larger curve, better placed knots, or individual values held off the curve. In a `SuperLSS` it also names a curve the smoothing search left too straight, once a refit has confirmed it. Where values differ one by one, as places or customers do, `try` mostly stays empty and the note names `RandomEffect()` beside the curve with what a random level per value would save. It does not look for step jumps (inspect the curve plot first) or for interactions between columns (run `screen_interactions` on `SuperGLM` once the main curves are settled).
 
 See [Check the size of a curve](../how-to/check-the-size-of-a-curve.md).
 

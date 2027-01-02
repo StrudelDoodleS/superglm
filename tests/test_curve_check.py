@@ -1178,12 +1178,16 @@ def test_every_smooth_term_of_every_parameter_is_a_row(prices):
 
 def _wave_in_one_parameter(case):
     """Return a law, its terms, 1,000 rows and fit settings whose search leaves the three-wave curve of ``x`` straight."""
-    rng = np.random.default_rng(16 if case == "spread" else 10)
+    rng = np.random.default_rng(10 if case == "zeros" else 16)
     x, z = rng.uniform(size=(2, 1_000))
     X, wave = pd.DataFrame({"x": x, "z": z}), np.sin(6 * np.pi * x)
-    if case == "spread":
+    if case != "zeros":
         y = np.sin(6 * z) + np.exp(0.22 * wave) * rng.normal(size=len(x))
         terms = {"location": [sg.s("z", k=10)], "scale": [sg.s("x", k=12)]}
+        if (
+            case == "hour"
+        ):  # A closed curve has no line to fall back on, so the search leaves it flat.
+            terms["scale"] = [sg.s("x", k=12, period=1.0)]
         return GaussianLS(), terms, X, y, {}
     claims = 1.0 + rng.poisson(np.exp(0.5 + 0.3 * np.sin(6 * z)))
     y = np.where(rng.uniform(size=len(x)) < 0.4 + 0.16 * wave, 0.0, claims)
@@ -1192,7 +1196,9 @@ def _wave_in_one_parameter(case):
     return sg.Hurdle(sg.PoissonLS()), terms, X, y, given
 
 
-@pytest.mark.parametrize(("case", "curve"), [("spread", "scale:x"), ("zeros", "zero:x")])
+@pytest.mark.parametrize(
+    ("case", "curve"), [("spread", "scale:x"), ("zeros", "zero:x"), ("hour", "scale:x")]
+)
 def test_a_superlss_curve_lost_to_a_straight_line_is_named_with_the_refit_that_finds_it(
     case, curve, monkeypatch
 ):
