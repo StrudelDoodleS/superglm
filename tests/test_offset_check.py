@@ -9,6 +9,7 @@ log-density for a SuperLSS parameter's slope.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -1262,22 +1263,59 @@ def test_an_unsettled_superlss_recalibration_reads_no_slope(gamma_lss, monkeypat
     assert offset_diagnostics.LINE_SEARCH_NOTE not in check.notes
 
 
-def test_a_bounded_superlss_fit_warns_that_the_check_reads_rows_as_complete():
+@pytest.fixture(scope="module")
+def capped():
+    """A Gaussian fit with an offset on rows capped at 2.2, and the rows before the cap."""
     rng = np.random.default_rng(42)
-    o = rng.uniform(-1, 1, 1_000)
-    latent = 2 + o + rng.normal(0, 0.5, 1_000)
-    X = pd.DataFrame({"o": o})
-    family = sg.GaussianLS()
-    model = sg.SuperLSS(family, family.location(offset="o"), family.scale())
-    model.fit(X, np.minimum(latent, 2.2), censored=latent > 2.2)
-    with pytest.warns(UserWarning) as caught:
-        model.offset_check(X, np.minimum(latent, 2.2))
-    messages = [str(warning.message) for warning in caught]
-    assert any(
-        "censored rows, and offset_check reads every row it is given as complete" in message
-        for message in messages
-    )
-    assert caught[0].filename == __file__
+    X = pd.DataFrame({"o": rng.uniform(-1, 1, 1_000)})
+    whole = 2 + X["o"].to_numpy() + rng.normal(0, 0.5, 1_000)
+    model = sg.SuperLSS(sg.GaussianLS(), location=[sg.offset("o")])
+    return model.fit(X, np.minimum(whole, 2.2), censored=whole > 2.2), X, whole
+
+
+def test_rows_with_limits_are_refused_and_told_the_ways_out(capped):
+    model, X, whole = capped
+    seen, flags = np.minimum(whole, 2.2), whole > 2.2
+    for limits in ({}, {"censored": flags}, {"truncation": (None, 9.0)}):
+        with pytest.raises(NotImplementedError, match=r"sg\.offset_smooth\(\)") as refusal:
+            model.offset_check(X, seen, **limits)
+        assert "truncation=(None, None)" in str(refusal.value)
+
+
+def test_complete_rows_are_checked_after_a_fit_with_limits(capped):
+    """Saying in either form that the rows are complete reads them without a word; with a constant
+    scale the free slope is then least squares' of the errors on the offset."""
+    model, X, whole = capped
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        checks = [
+            model.offset_check(X, whole, **said)
+            for said in ({"truncation": (None, None)}, {"censored": False})
+        ]
+    gamma = np.polyfit(X["o"], whole - model.predict(X), 1)[0]
+    for check in checks:
+        assert check.slope == pytest.approx(1.0 + gamma, rel=1e-9)
+        np.testing.assert_allclose(check.bands["actual"].sum(), whole.sum(), rtol=1e-12)
+
+
+def test_limits_on_rows_of_zero_weight_are_not_the_checks(capped):
+    """Limits on zero-weight rows are ignored, leaving complete positive-weight rows unchanged."""
+    model, X, whole = capped
+    weight = np.where(whole > 2.2, 0.0, 1.0)
+    for limits in (
+        {"censored": whole > 2.2},
+        {"truncation": (None, np.where(whole > 2.2, 9.0, np.inf))},
+    ):
+        check = model.offset_check(X, whole, sample_weight=weight, **limits)
+        alone = model.offset_check(X[weight > 0], whole[weight > 0], truncation=(None, None))
+        assert check.slope == pytest.approx(alone.slope, rel=1e-9)
+    with pytest.raises(TypeError, match="censored="):  # Limits in a wrong form are named as such.
+        model.offset_check(X, whole, censored=np.zeros(len(X), dtype=int))
+
+
+def test_a_superglm_takes_no_limits(poisson_fit):
+    with pytest.raises(TypeError, match="truncation= and censored= are for a SuperLSS"):
+        sg.offset_check(poisson_fit[0], poisson_fit[1], poisson_fit[2], censored=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1289,10 +1327,8 @@ def test_a_splice_is_checked_part_by_part():
     splice = sg.Splice(sg.GammaLS(), threshold=1.0)
     with pytest.raises(TypeError) as refusal:
         sg.offset_check(splice, pd.DataFrame({"x": [1.0]}), np.array([1.0]))
-    assert str(refusal.value) == (
-        "Check a splice's parts on their own rows: splice.body_ and splice.tail_ "
-        "(SuperLSS) and splice.exceedance_ (SuperGLM)"
-    )
+    assert "splice.tail_" in str(refusal.value) and "splice.exceedance_" in str(refusal.value)
+    assert "sg.offset_smooth()" in str(refusal.value)  # The body is truncated at the threshold.
 
 
 def test_a_model_fitted_without_an_offset_has_nothing_to_check():

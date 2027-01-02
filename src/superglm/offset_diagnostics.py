@@ -33,7 +33,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -47,6 +47,9 @@ from superglm._utils import score_bins
 from superglm.diagnostics.separation import _one_slope, response_boundaries
 from superglm.stats._check_scores import ae_interval
 from superglm.stats.intervals import garwood_interval
+
+if TYPE_CHECKING:
+    from superglm.distributional.observation import BoundPair, CensoredRows
 
 #: Bands a check cuts the offset into by default.
 DEFAULT_BANDS = 10
@@ -863,6 +866,29 @@ def _offset_parameter(fitted, offsets: Mapping | None, parameter: str | None) ->
     )
 
 
+def _refuse_limits(fitted, y, kept: NDArray[np.bool_], truncation, censored) -> None:
+    """Refuse censored or truncated rows, or omitted limits after a fit with them.
+
+    Zero-weight rows are ignored here, just as in the rest of the check.
+    """
+    from superglm.evaluation.bounded import rows_bounded, support_floor
+
+    state = fitted.fit_state
+    if truncation is None and censored is None:
+        limited = state.truncated_row_count + state.censored_row_count > 0
+    else:
+        # A finite floor forces full parsing so invalid limits raise ``fit``'s own errors.
+        floor = max(support_floor([fitted.family]), np.finfo(np.float64).min)
+        limited = rows_bounded(truncation, censored, len(kept), kept, floor, y)
+    if limited:
+        raise NotImplementedError(
+            "offset_check compares actual totals, which censored or truncated rows do not have; "
+            "refit with sg.offset_smooth() beside the offset so the fit reads their limits (a "
+            "flat curve confirms the offset), or pass truncation=(None, None) if these rows are "
+            "complete"
+        )
+
+
 def _lss_check(
     model,
     X,
@@ -875,6 +901,8 @@ def _lss_check(
     n_bins: int,
     edges,
     alpha: float,
+    truncation,
+    censored,
 ) -> OffsetCheck:
     import functools
 
@@ -899,7 +927,12 @@ def _lss_check(
             f"{family_label(fitted.family)} {no_mean(fitted.family)}, so offset_check has no "
             "expected total to compare; use calibration() across offset bands instead"
         )
-    model._warn_bounds_unread("offset_check", None, None, stacklevel=None, takes_bounds=False)
+    n_rows = len(as_eager_frame(X))
+    resolved = resolve_likelihood_weights(
+        sample_weight, n_observations=n_rows, contract=fitted.fit_state.weight_contract
+    )
+    kept = np.isin(np.arange(n_rows), resolved.input_positions)
+    _refuse_limits(fitted, y, kept, truncation, censored)
     model._warn_if_weights_left_out(y, sample_weight)
     index = _offset_parameter(fitted, offsets, parameter)
     name = fitted.fit_state.predictor_templates[index].name
@@ -943,11 +976,6 @@ def _lss_check(
         lower, upper, interval = _garwood_limits(actual, expected, band_level)
     table = _band_table(codes, o, source, rows.weights, actual, expected, lower, upper)
 
-    resolved = resolve_likelihood_weights(
-        sample_weight,
-        n_observations=len(as_eager_frame(X)),
-        contract=fitted.fit_state.weight_contract,
-    )
     meat_factor = (
         1.0 / rows.weights if rows.semantics == "frequency" else np.ones_like(rows.weights)
     )
@@ -1034,6 +1062,8 @@ def offset_check(
     n_bins: int = DEFAULT_BANDS,
     edges=None,
     alpha: float = 0.05,
+    truncation: BoundPair = None,
+    censored: CensoredRows = None,
 ) -> OffsetCheck:
     """Check that a fitted model's offset scales its predictions as assumed.
 
@@ -1046,22 +1076,27 @@ def offset_check(
 
     * actual over expected in bands of the offset, each with an interval
       held for the whole graph (Bonferroni over the bands; exact Poisson
-      limits for a Poisson GLM). A band outside its interval is the flag;
+      limits for a Poisson GLM). A band outside its interval shows where the
+      predictions miss and by how much;
     * the free slope, the offset's coefficient refitted with each row's
       prediction held (``eta = eta_hat + a + gamma * offset``, Cox 1958),
       ``1 + gamma`` with an HC0 sandwich standard error. It is a note: a slope
       near 1 can hide one end that misses, which the bands show.
 
     The check says whether the offset's fixed slope fits these data. It does
-    not say why it does not. When the offset is known at the moment of
-    prediction, a departure is fitted by keeping the offset and adding
-    :func:`superglm.offset_smooth` to the model; for a full-year prediction of
-    cover that can end early, keep the plain offset even when the check fails.
+    not say why it does not. A slope other than 1 is information, not a fault:
+    a term may be held fixed on purpose, and bands that all miss beside a slope
+    near 1 point to the overall level. When the offset is known at prediction
+    time, keep it and try :func:`superglm.offset_smooth` beside it; when it is
+    not, such as predicting a full period when observation can end early, keep
+    the plain offset whatever the slope.
 
     Parameters
     ----------
     model : SuperGLM or SuperLSS
-        A fitted model with an offset. A splice is checked part by part.
+        A fitted model with an offset. For a splice, check ``splice.tail_``
+        and, under ``method="split"``, ``splice.exceedance_``, each on its own
+        rows.
     X : pandas or eager Polars DataFrame
         The rows to read.
     y : array-like
@@ -1093,6 +1128,12 @@ def offset_check(
     alpha : float, default 0.05
         The whole graph's level: where the offset is right, every band stays
         inside its interval with probability at least ``1 - alpha``.
+    truncation, censored : optional
+        For a SuperLSS, truncation or censoring bounds as
+        :meth:`superglm.SuperLSS.fit` takes them. Bounded rows have no complete
+        actual total to compare and are refused, as are rows passed without
+        bounds after a bounded fit; pass ``truncation=(None, None)`` for
+        complete rows.
 
     Returns
     -------
@@ -1123,8 +1164,9 @@ def offset_check(
     level = _validated_alpha(alpha)
     if isinstance(model, Splice):
         raise TypeError(
-            "Check a splice's parts on their own rows: splice.body_ and splice.tail_ "
-            "(SuperLSS) and splice.exceedance_ (SuperGLM)"
+            "Check a splice's parts on their own rows: splice.tail_ (SuperLSS) and, with "
+            "method='split', splice.exceedance_ (SuperGLM). Its body is truncated or censored at "
+            "the threshold, so add sg.offset_smooth() beside its offset instead"
         )
     if isinstance(model, SuperLSS):
         if offset is not None:
@@ -1143,11 +1185,13 @@ def offset_check(
             n_bins=n_bins,
             edges=edges,
             alpha=level,
+            truncation=truncation,
+            censored=censored,
         )
-    if offsets is not None or parameter is not None:
+    if any(given is not None for given in (offsets, parameter, truncation, censored)):
         raise TypeError(
-            "A SuperGLM has one offset: pass offset=values; offsets= and parameter= are "
-            "for a SuperLSS"
+            "A SuperGLM takes one offset and treats every row as complete: pass offset=values; "
+            "offsets=, parameter=, truncation= and censored= are for a SuperLSS"
         )
     return _glm_check(
         model,

@@ -2528,13 +2528,17 @@ class SuperLSS:
         n_bins: int = 10,
         edges: Any = None,
         alpha: float = 0.05,
+        truncation: BoundPair = None,
+        censored: CensoredRows = None,
     ):
         """Check one parameter's offset: actual over expected by band, and its free slope.
 
         The same as :func:`superglm.offset_check` on this model. The bands read
         the predicted mean whichever parameter's offset cuts them; the slope is
         that parameter's own. ``parameter`` (a name or a label such as ``"CV"``)
-        defaults to the only parameter with an offset.
+        defaults to the only parameter with an offset. Censored or truncated
+        rows have no complete actual total and are refused; after a bounded fit,
+        pass ``truncation=(None, None)`` for complete rows.
 
         Returns
         -------
@@ -2553,6 +2557,8 @@ class SuperLSS:
             n_bins=n_bins,
             edges=edges,
             alpha=alpha,
+            truncation=truncation,
+            censored=censored,
         )
 
     def curve_check(self, *, k: int | None = None, cluster: Any = None) -> pd.DataFrame:

@@ -1647,9 +1647,9 @@ def test_offset_check_guide_closing_line_fix_and_locked_panel() -> None:
     ):
         assert required in text, f"read-the-offset-check.md missing {required!r}"
 
-    # Red marks only the real model defect (ring 1)
-    assert parsed.note_items[0]["kind"] == "problem"
-    assert [n["kind"] for n in parsed.note_items].count("problem") == 1
+    # A slope other than 1 is information, so no ring is red.
+    assert parsed.note_items[0]["kind"] == "note"
+    assert all(n["kind"] != "problem" for n in parsed.note_items)
 
 
 def test_offset_check_guide_public_apis_execute_on_synthetic_data() -> None:
@@ -1708,6 +1708,30 @@ def test_offset_check_guide_public_apis_execute_on_synthetic_data() -> None:
     # SuperLSS refuses offset_smooth when the offset is a row array rather than one column of X
     with pytest.raises(ValueError, match="column"):
         fam.mean(sg.s("age", k=5), sg.offset_smooth(k=6), offset=log_e)
+
+
+@pytest.mark.pins_behaviour
+def test_offset_check_guide_reads_a_weighted_rate_as_the_count_with_an_offset() -> None:
+    """Pin that counts with a log offset and rates weighted by exposure are one model, whose
+    actual and expected totals by exposure agree within the same edges, as the guide says."""
+    import superglm as sg
+
+    rng = np.random.default_rng(7)
+    exposure = rng.uniform(0.05, 1.0, 2_000)
+    X = pd.DataFrame({"Region": rng.choice(["A", "B"], 2_000)})
+    y = rng.poisson(2.0 * exposure**0.7).astype(float)
+    count, rate = (sg.SuperGLM(family="poisson", terms=[sg.cat("Region")]) for _ in range(2))
+    count.fit_reml(X, y, offset=np.log(exposure))
+    rate.fit_reml(X, y / exposure, sample_weight=exposure)
+    edges = [0.0, 0.3, 0.6, 1.0]
+    bands = count.offset_check(
+        X, y, offset=np.log(exposure), offset_source=pd.Series(exposure, name="e"), edges=edges
+    ).bands
+    table = sg.actual_expected_table(
+        rate, X, y / exposure, by=np.digitize(exposure, edges).astype(str), sample_weight=exposure
+    )
+    for name in ("actual", "expected", "lower", "upper"):
+        np.testing.assert_allclose(getattr(table, name), bands[name], rtol=1e-7)
 
 
 def test_claim_body_choice_guide_covers_ladder_bounded_compare_gg_map_and_limits() -> None:
