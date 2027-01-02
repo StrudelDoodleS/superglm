@@ -19,6 +19,8 @@ _SPLIT_LABELS = {
     "test": "Test",
 }
 
+#: Why a split without rows has no scores and no report.
+NO_ROWS = "There are no rows to check."
 
 _ROWS_IDS = itertools.count(1)
 
@@ -115,7 +117,10 @@ def coerce_dataset(
         raise ValueError(f"{name}_data X and y lengths differ.")
     from superglm.model.input_validation import contract_rows
 
-    y, weights = contract_rows(y, sample_weight, family=family, weight_semantics=weight_semantics)
+    # A validation or test table with no rows has no positive weight to ask for either.
+    empty = name in ("validation", "test") and not n_obs and np.size(sample_weight) == 0
+    given = None if empty else sample_weight
+    y, weights = contract_rows(y, given, family=family, weight_semantics=weight_semantics)
     sample_weight = None if sample_weight is None else weights
     if offset_parameters is not None:
         offset = parameter_offsets(name, offset, offset_parameters, frame)

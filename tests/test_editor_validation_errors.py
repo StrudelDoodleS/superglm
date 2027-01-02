@@ -7,15 +7,25 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from superglm import Categorical, Numeric, SuperGLM
+from superglm import (
+    Categorical,
+    Constraint,
+    GammaLS,
+    Numeric,
+    Spline,
+    SuperGLM,
+    SuperLSS,
+)
 from superglm.editor import EditableTerm, EditorSession, edit
 from superglm.editor.collapse import collapsed_feature_spec
 from superglm.editor.controls import control_curve_after_move
+from superglm.editor.cv import final_fit_datasets, final_fit_reason
 from superglm.editor.diagnose import worst_rows
 from superglm.editor.evaluation import EvaluationDataset
 from superglm.editor.level_order import level_order_for_direction
 from superglm.editor.persistence import serialize_validated_model
 from superglm.editor.refit import fit_refit_model
+from superglm.editor.rule_cost import rule_cost_job
 from superglm.editor.summaries import summary_payload
 from superglm.editor.terms import term_offset_values
 from superglm.links import InverseLink
@@ -29,6 +39,7 @@ from tests._no_mean_fixture import (
     editor_fit,
     negative_power_lss,
 )
+from tests._splice_editor_cases import layer_case
 
 pytestmark = pytest.mark.usefixtures("stub_editor_server")
 
@@ -248,6 +259,59 @@ class _DeclaredTooShortInverse(InverseLink):
 
     def inverse(self, eta):
         return np.where(np.asarray(eta) < 4.0, 1.0 / np.asarray(eta), np.nan)
+
+
+NO_ROWS = "There are no rows to check."
+
+
+@pytest.mark.parametrize("split", ["validation", "test"])
+@pytest.mark.parametrize("kind", ["SuperGLM", "SuperLSS"])
+def test_a_split_with_no_rows_says_so_and_the_rest_goes_on(kind, split):
+    rng = np.random.default_rng(3)
+    X = pd.DataFrame({"x": np.linspace(0.0, 1.0, 200)})
+    y, weight = np.exp(0.5 + X["x"]) * rng.gamma(5.0, 0.2, 200), rng.uniform(0.5, 2.0, 200)
+    y = y.to_numpy()
+    rising = {"x": Spline(kind="cr", k=5, constraint=Constraint.fit.increasing)}
+    if kind == "SuperGLM":
+        model, term = SuperGLM(family="gamma", features=rising), "x"
+    else:
+        model, term = SuperLSS(GammaLS(), mean=rising), "mean:x"
+    model.fit_reml(X, y, sample_weight=weight)
+    empty = {f"{split}_data": (X.iloc[:0], y[:0], weight[:0])}
+    session = edit(model, train_data=(X, y, weight), **empty)
+    widget = session.widget()
+    splits = {row["name"]: row for row in widget._report("validation")["splits"]}
+    assert splits[split]["error"] == NO_ROWS
+    assert all(map(np.isfinite, splits["train"]["metrics"]["edited"].values()))
+    # Final fit and a rule's cost read the training rows alone, as with no validation split.
+    assert final_fit_reason(session) is None
+    assert [rows.name for rows in final_fit_datasets(session)] == ["train"]
+    cost = rule_cost_job(session, term, 0)()
+    assert cost["training"] is not None and cost["validation"] is None
+    if split == "validation" and kind == "SuperGLM":  # The Editor's live score.
+        assert widget._metrics("deviance")["error"] == NO_ROWS
+    elif split == "validation":  # A graph under Assess.
+        assert widget._report("check_ae")["reason"] == NO_ROWS
+
+
+def test_a_splices_split_with_no_rows_says_so():
+    case = layer_case()
+    empty = tuple(None if given is None else given[:0] for given in case.train_data)
+    widget = edit(case.splice, train_data=case.train_data, validation_data=empty).widget()
+    splits = {row["name"]: row for row in widget._report("validation")["splits"]}
+    assert splits["validation"]["error"] == NO_ROWS and "error" not in splits["train"]
+    assert widget._report("check_ae")["reason"] == NO_ROWS
+
+
+@pytest.mark.pins_behaviour
+def test_an_empty_table_still_needs_weights_of_its_own_length_and_training_rows():
+    """Pins the refusals of a weights column left unfiltered and of a training table with no rows."""
+    X, y, weight = pd.DataFrame({"x": np.linspace(0.0, 1.0, 60)}), np.ones(60), np.ones(60)
+    model = SuperGLM(family="poisson", features={"x": Numeric()}).fit(X, y)
+    with pytest.raises(ValueError, match="sample_weight"):
+        edit(model, train_data=(X, y), validation_data=(X.iloc[:0], y[:0], weight))
+    with pytest.raises(ValueError, match="sample_weight must not be all zero"):
+        edit(model, train_data=(X.iloc[:0], y[:0], weight[:0]))
 
 
 def test_an_export_accepts_a_missing_quote_only_outside_the_links_domain():

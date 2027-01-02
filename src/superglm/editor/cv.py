@@ -535,12 +535,12 @@ def run_cv_reason(session) -> str | None:
 
 
 def final_fit_datasets(session) -> tuple[EvaluationDataset, ...]:
-    """Train and validation rows; the test split stays held out."""
+    """Train and validation rows, where a validation split has any; the test split stays held out."""
     train = training_export_dataset(session)
     if train is None:
         return ()
     validation = session._evaluation_data.get("validation")
-    return (train,) if validation is None else (train, validation)
+    return (train, validation) if validation is not None and validation.n_obs else (train,)
 
 
 # Each column Final fit stacks: its attribute, its name in a refusal, and the
@@ -939,6 +939,7 @@ def _on_the_opened_fit(session) -> bool:
 
 def capture_cv_view(session, *, run: CVRun | None, final_fit: FinalFit | None) -> CVTabView:
     """Copy what the tab reads; the caller holds the widget lock."""
+    validation = session._evaluation_data.get("validation")
     return CVTabView(
         supplied=session.cv,
         check=session.cv_check,
@@ -955,7 +956,7 @@ def capture_cv_view(session, *, run: CVRun | None, final_fit: FinalFit | None) -
         replay_note=_replay_note(session),
         final_reason=final_fit_reason(session),
         left_out=_left_out_note(session),
-        has_validation="validation" in session._evaluation_data,
+        has_validation=validation is not None and validation.n_obs > 0,
         has_test="test" in session._evaluation_data,
         metrics=_metrics_of(session.model),
         display=_term_display(session.model),

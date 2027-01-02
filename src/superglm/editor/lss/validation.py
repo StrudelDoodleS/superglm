@@ -36,6 +36,7 @@ from superglm.distributional.weights import (
     resolve_likelihood_weights,
 )
 from superglm.editor.errors import no_quote_message
+from superglm.editor.evaluation import NO_ROWS
 from superglm.editor.lss.view import LSSModelView
 from superglm.features.categorical import Categorical
 from superglm.features.factor_smooth import FactorSmooth
@@ -67,6 +68,8 @@ def lss_split_reason(model: Any, dataset) -> str | None:
     to its family, as scoring does: a family with no law for those weights,
     such as non-unit prior weights on the log-normal, refuses them.
     """
+    if not dataset.n_obs:
+        return NO_ROWS
     lss = _fitted(model)
     y = np.asarray(dataset.y, dtype=np.float64).ravel()
     try:

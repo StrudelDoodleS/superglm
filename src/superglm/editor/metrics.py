@@ -11,6 +11,7 @@ from superglm._weight_units import unit_log_likelihood
 from superglm.editor.apply import model_for_split_scoring
 from superglm.editor.errors import no_quote_message
 from superglm.editor.evaluation import (
+    NO_ROWS,
     EvaluationDataset,
     _validate_evaluation_weights,
     edited_statistics_dataset,
@@ -321,7 +322,7 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: b
     values are the same either way.
 
     Where a SuperGLM gives a weighted row no prediction (``predict`` returns NaN for
-    it), the dataset has no scores: the result is ``{"error": reason}``.
+    it), or the dataset has no rows, it has no scores: the result is ``{"error": reason}``.
 
     ``keep_scores`` returns ``(metrics, scores)``: with a SuperLSS's per-row scores on a
     held-out split (``RowScores``), which ``paired_metrics`` reads, and ``None`` for a
@@ -343,6 +344,8 @@ def compute_dataset_metrics(model, dataset: EvaluationDataset, *, keep_scores: b
 
 def _glm_dataset_metrics(model, dataset: EvaluationDataset) -> dict[str, Any]:
     """``compute_dataset_metrics`` for a SuperGLM, which keeps no per-row scores."""
+    if not dataset.n_obs:
+        return {"error": NO_ROWS}
     validated_weights = _validate_evaluation_weights(
         dataset.sample_weight,
         dataset.n_obs,
